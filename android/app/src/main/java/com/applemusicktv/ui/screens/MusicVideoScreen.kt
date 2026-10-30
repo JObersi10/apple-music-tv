@@ -126,6 +126,14 @@ fun MusicVideoScreen(
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
     fun poke() { poke++; controls = true }
 
+    // Gesture/button Back via OnBackPressedDispatcher. On a PHONE the back gesture never arrives as a
+    // KEYCODE_BACK through Compose onKeyEvent, so the queue/picker could not be closed with Back (and
+    // plain Back would exit the whole player). These intercept first when a panel is open; the base one
+    // exits otherwise. On a TV remote the onKeyEvent Back path above still handles it — harmless overlap.
+    androidx.activity.compose.BackHandler(enabled = showQueue) { vm.hideQueue(); poke() }
+    androidx.activity.compose.BackHandler(enabled = !showQueue && picker != MvPicker.NONE) { picker = MvPicker.NONE; poke() }
+    androidx.activity.compose.BackHandler(enabled = !showQueue && picker == MvPicker.NONE) { onExit() }
+
     Box(
         Modifier
             .fillMaxSize()
@@ -203,10 +211,13 @@ fun MusicVideoScreen(
             },
         contentAlignment = Alignment.Center,
     ) {
-        // Touch: a tap anywhere on the video reveals the transport (and keeps it up) — the D-pad path
-        // is untouched (this only sees pointer taps). Sits UNDER the controls, so taps on the actual
-        // buttons hit those first; taps on empty video just wake the chrome.
-        Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { poke() } })
+        // Touch: a tap on the video TOGGLES the transport — reveal it when hidden, dismiss it when
+        // showing (standard player behaviour; a plain reveal-only tap meant it never came back once the
+        // 3s auto-hide fired). Sits UNDER the controls so taps on the actual buttons hit those first;
+        // taps on empty video toggle the chrome. D-pad path is untouched (this only sees pointer taps).
+        Box(Modifier.fillMaxSize().pointerInput(Unit) {
+            detectTapGestures { if (controls) controls = false else poke() }
+        })
 
         // Cold-load spinner only (nothing on screen yet). Mid-playback buffering + pause are shown
         // inline next to the play-head time in the transport bar (see below).
@@ -317,6 +328,12 @@ fun MusicVideoScreen(
             }
         }
 
+        // Touch: tapping the empty area outside the queue panel dismisses it (phones have no Back
+        // button on screen). Sits above the video/controls but the panel itself draws after, so taps
+        // on the panel land on its rows, not this scrim.
+        if (showQueue) {
+            Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { vm.hideQueue(); poke() } })
+        }
         // (QueueRow is defined below.)
         // ── Up-Next queue panel (right side) — translucent, rounded, slides in ──
         AnimatedVisibility(
@@ -375,6 +392,10 @@ fun MusicVideoScreen(
             }
         }
 
+        // Touch: tap outside the picker to dismiss it (phones have no on-screen Back).
+        if (picker != MvPicker.NONE) {
+            Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { picker = MvPicker.NONE; poke() } })
+        }
         // ── Audio / Quality picker — pops from its button (bottom-right) ──
         AnimatedVisibility(
             visible = picker != MvPicker.NONE,

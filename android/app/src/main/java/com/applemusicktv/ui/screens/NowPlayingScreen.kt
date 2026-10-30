@@ -1151,6 +1151,27 @@ internal fun MotionCover(url: String, idle: Float = 0f, modifier: Modifier = Mod
     // leaving the static cover (which breathes with the Column) on screen. This decouples the video from
     // the breathe transform — a SurfaceView can't follow a Compose graphicsLayer, but it doesn't need to,
     // because it's hidden exactly while the breathe is happening. Production-proven on weak hardware.
+    // Decoder-contention watchdog. This MTK box has very few concurrent video-decoder instances; when
+    // a second MotionCover spins up while another is still alive (the 450ms screensaver cross-dissolve
+    // overlaps the player's cover with the screensaver's), the new ExoPlayer can lose the decoder, error,
+    // and then sit dead — no frame ever renders, so the screensaver motion art "doesn't play". Re-prepare
+    // a few times until a real frame lands; by the second try the outgoing cover has been disposed and
+    // freed its decoder. Stops as soon as ready flips true.
+    LaunchedEffect(url) {
+        var tries = 0
+        while (!ready && tries < 5) {
+            kotlinx.coroutines.delay(900)
+            if (!ready) {
+                tries++
+                runCatching {
+                    exo.setMediaItem(androidx.media3.common.MediaItem.fromUri(url))
+                    exo.prepare()
+                    exo.playWhenReady = true
+                }
+            }
+        }
+    }
+
     val readyFade by animateFloatAsState(
         if (ready) 1f else 0f,
         tween(550, easing = androidx.compose.animation.core.FastOutSlowInEasing),

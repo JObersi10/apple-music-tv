@@ -88,14 +88,28 @@ class MusicVideoViewModel @Inject constructor(
     private val lyricsOffsetPrefs: com.applemusicktv.data.LyricsOffsetPreferences,
     private val serverPrefs: com.applemusicktv.data.ServerPreferences,
     private val standalonePrefs: com.applemusicktv.data.StandalonePreferences,
+    private val webServer: com.applemusicktv.media.InAppWebServer,
 ) : ViewModel() {
+
+    /** Mirror a music-video event into BOTH logcat (tag AMMV) and the in-app/:8080 app log, so the
+     *  bug report actually shows what the video player did. Until now the MV player logged only to
+     *  logcat, so a bug report captured none of its lifecycle — the log looked empty for videos. */
+    private fun mvLog(msg: String) { Log.i("AMMV", msg); webServer.addLog("MV", msg) }
 
     /** MV via proxy: the server decrypts the Widevine video+audio to a plain MP4, so the app plays it
      *  with a NON-secure decoder — no protected surface plane, so the cross-tab library bleed is gone.
      *  Only when the proxy is reachable and standalone is OFF; otherwise fall to the on-device secure
      *  path. The proxy MP4 URL for the current video (null = on-device path). */
     private var curProxyUrl: String? = null
-    private fun useProxyForMv(): Boolean = serverPrefs.serverReachable && !standalonePrefs.isEnabled()
+    // Set when an on-device secure play hits the HDCP wall and the server is reachable: force THIS
+    // video onto the proxy (non-secure MP4, no HDCP, full HD) instead of dropping to 480p on-device.
+    // Cleared whenever a different video loads.
+    private var forceProxyMv = false
+    // Guards the one-shot runtime-error rebuild so a genuinely dead video doesn't loop forever.
+    private var hdcpRetriedId: String? = null
+    private fun useProxyForMv(): Boolean =
+        (serverPrefs.serverReachable && !standalonePrefs.isEnabled()) ||
+        (forceProxyMv && serverPrefs.serverReachable)
 
     private val prefs = context.getSharedPreferences("mv_prefs", Context.MODE_PRIVATE)
 
@@ -114,16 +128,36 @@ class MusicVideoViewModel @Inject constructor(
             am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).any { it.type in btTypes }
         }.getOrDefault(false)
         val btDelta = if (onBt && avAuto) 350L else 0L
-        return (btDelta + lyricsOffsetPrefs.getOffset()).coerceAtLeast(0) * 1000L
+        val totalMs = (btDelta + lyricsOffsetPrefs.getOffset()).coerceAtLeast(0)
+        // Called per frame — log only when the applied value actually changes, so the user can confirm
+        // the BT estimate + extra offset really reach the video renderer (logcat -s AMMV).
+        if (totalMs != lastAvLogMs) {
+            lastAvLogMs = totalMs
+            Log.i("AMMV", "A/V video delay applied: ${totalMs}ms (bt=$btDelta auto=$avAuto onBt=$onBt extra=${lyricsOffsetPrefs.getOffset()})")
+        }
+        return totalMs * 1000L
     }
+    private var lastAvLogMs = Long.MIN_VALUE
     private var qualityHeight = prefs.getInt("quality_height", 1080)
+    // A stable signature of the current display so a persisted HDCP cap only applies to the SAME
+    // output it was learned on — plug into a real HDCP TV and it re-probes instead of staying capped.
+    private fun displaySig(): String = runCatching {
+        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as android.view.DisplayManager
+        val d = dm.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+        "${d?.name}|${d?.displayId}"
+    }.getOrDefault("unknown")
     // HDCP ceiling learned from this display: Apple requires an active HDCP link for protected HD.
     // When a tier fails with "Required output protections are not active" we cap here so the next
-    // video in THIS session starts at a height this HDMI chain can show (no fail-then-reload glitch
-    // every play). It is NOT persisted across launches: a persisted low cap trapped a good TV at
-    // 480p forever after the app had once run on a weak display. Each launch re-probes optimistically;
-    // a genuinely HDCP-limited display just re-learns with one glitch on the first HD play.
-    private var hdcpCap = 4320
+    // video starts at a height this HDMI chain can show (no fail-then-reload glitch every play).
+    // PERSISTED, but keyed to displaySig(): a weak panel (this MTK Fire TV has no HDCP link) is
+    // remembered so it goes straight to SD on every later launch instead of glitching 720→480 once
+    // per boot; a DIFFERENT display clears the cap and re-probes, so a good TV is never trapped at 480.
+    private var hdcpCap =
+        if (prefs.getString("hdcp_display", null) == displaySig()) prefs.getInt("hdcp_cap", 4320)
+        else 4320
+    init {
+        Log.i("AMMV", "HDCP init: cap=${if (hdcpCap >= 4320) "none (HD allowed)" else "${hdcpCap}p"} display=${displaySig()} ceiling=${hdcpCeiling().let { if (it == Int.MAX_VALUE) "MAX" else "${it}p" }}")
+    }
     /** The height we actually request: the user's pick, clamped to what this display can decrypt. */
     private fun effHeight() = minOf(qualityHeight, hdcpCap)
 
@@ -251,6 +285,8 @@ class MusicVideoViewModel @Inject constructor(
     @OptIn(UnstableApi::class)
     private fun playItem(mvId: String, title: String, artist: String) {
         releasePlayer()
+        // A genuinely new video starts fresh — don't carry a previous video's HDCP→proxy override.
+        if (mvId != curMvId) { forceProxyMv = false; hdcpRetriedId = null }
         curMvId = mvId; curTitle = title; curArtist = artist
         _state.value = MvUiState(loading = true, title = title, artist = artist, qualityHeight = qualityHeight)
         viewModelScope.launch {
@@ -266,7 +302,10 @@ class MusicVideoViewModel @Inject constructor(
                 if (useProxyForMv()) {
                     curMv = null; curBearer = bearer; curMut = mut; curAdamId = mvId
                     val base = serverPrefs.effectiveBaseUrl().trimEnd('/')
-                    curProxyUrl = "$base/api/stream/mv/$mvId?h=${effHeight()}"
+                    mvLog("playItem '$title' → PROXY h=$qualityHeight forceProxy=$forceProxyMv")
+                    // Proxy MV is a plain (non-secure) MP4, so HDCP never applies — request the user's
+                    // full quality pick, NOT the HDCP-capped effHeight() (that cap is on-device-only).
+                    curProxyUrl = "$base/api/stream/mv/$mvId?h=$qualityHeight"
                     _state.value = _state.value.copy(availableQualities = qualityTiers(MV_QUALITY_TIERS))
                     buildAndPlayProxy(curProxyUrl!!, mut, seekMs = pendingSeekMs, playWhenReady = !userPaused)
                     pendingSeekMs = 0
@@ -278,9 +317,11 @@ class MusicVideoViewModel @Inject constructor(
                     return@launch
                 }
                 curProxyUrl = null
+                mvLog("playItem '$title' → ON-DEVICE secure h=${effHeight()} (standalone=${standalonePrefs.isEnabled()} serverReachable=${serverPrefs.serverReachable})")
                 // Use the prefetched result if the queue warmed this id ahead of time.
                 val mv = prefetchCache.remove(mvId)
                     ?: withContext(Dispatchers.IO) { appleClient.getMusicVideoPlayback(mvId, bearer, mut, effHeight()) }
+                mvLog("webPlayback ok heights=${mv.heights} adamId=${mv.adamId}")
                 _state.value = _state.value.copy(availableQualities = qualityTiers(mv.heights))
                 curAdamId = mv.adamId   // numeric catalog id for metadata/artist lookups
                 curMv = mv; curBearer = bearer; curMut = mut
@@ -303,6 +344,7 @@ class MusicVideoViewModel @Inject constructor(
                 }
             } catch (e: Exception) {
                 Log.e("AMMV", "MV load failed: ${e.message}", e)
+                mvLog("load FAILED: ${e.javaClass.simpleName}: ${e.message}")
                 _state.value = _state.value.copy(loading = false, error = e.message ?: "Failed to load video")
             }
         }
@@ -334,7 +376,10 @@ class MusicVideoViewModel @Inject constructor(
                     Log.w("AMMV", "No HDCP link (level=$level) → capping on-device MV to 480p to avoid the HDCP error")
                     480
                 }
-                else -> Int.MAX_VALUE   // HDCP_V1+ present → HD allowed
+                else -> {
+                    Log.i("AMMV", "HDCP link present (level=$level) → HD allowed")
+                    Int.MAX_VALUE   // HDCP_V1+ present → HD allowed
+                }
             }
         }.getOrDefault(Int.MAX_VALUE)
     }
@@ -497,6 +542,7 @@ class MusicVideoViewModel @Inject constructor(
                     }
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                         Log.e("AMMV", "MV playback error: ${error.message}", error)
+                        mvLog("playback ERROR code=${error.errorCodeName} msg=${error.message} cause=${error.cause?.message} path=${if (curProxyUrl != null) "proxy" else "on-device"} h=${effHeight()}")
                         // "Required output protections are not active" = this HDMI chain has no active
                         // HDCP link, so Apple blocks protected HD. Learn the ceiling (persist it) so we
                         // stop re-attempting HD on every video — that failed attempt then reload IS the
@@ -504,6 +550,18 @@ class MusicVideoViewModel @Inject constructor(
                         val msg = (error.message.orEmpty() + " " + (error.cause?.message ?: ""))
                         val isHdcp = msg.contains("output protection", ignoreCase = true)
                         val failedAt = effHeight()
+                        // ALTERNATIVE to capping quality on HDCP: the proxy decrypts server-side to a
+                        // plain MP4 (non-secure), so HDCP never applies and FULL HD plays. If the server
+                        // is reachable, escape the HDCP wall by switching THIS video to the proxy at full
+                        // quality instead of dropping to 480p on-device. Only when there's no server do we
+                        // fall back to the SD cap below.
+                        if (isHdcp && curMvId != null && serverPrefs.serverReachable) {
+                            Log.w("AMMV", "HDCP blocked ${failedAt}p on-device → switching to proxy (full quality, no HDCP link needed)")
+                            forceProxyMv = true
+                            pendingSeekMs = player?.currentPosition ?: 0L
+                            playItem(curMvId!!, curTitle, curArtist)
+                            return
+                        }
                         val lower = MV_QUALITY_TIERS.filter { it < failedAt }.maxOrNull()
                         if (lower != null && curMvId != null) {
                             // Cap in-memory so the reload doesn't re-pick the failing height (that would
@@ -512,9 +570,17 @@ class MusicVideoViewModel @Inject constructor(
                             // permanently lower quality.
                             hdcpCap = lower
                             if (isHdcp) {
-                                // Session-only cap — NOT persisted (see the field comment): a persisted
-                                // low cap trapped a good TV at 480p forever. Re-probes next launch.
-                                Log.w("AMMV", "HDCP unavailable for ${failedAt}p → capping this session at ${lower}p")
+                                // Persist, keyed to this display (see the field comment): this panel has
+                                // no HDCP link, so remember it and skip HD straight away next launch —
+                                // no 720→480 glitch per boot. A different display re-probes, so a good
+                                // TV is never trapped.
+                                prefs.edit().putInt("hdcp_cap", lower).putString("hdcp_display", displaySig()).apply()
+                                // Reflect the real ceiling in the quality SELECTOR so it shows 480p as the
+                                // active tier instead of staying stuck on the 720p the user picked but can't get.
+                                qualityHeight = lower
+                                prefs.edit().putInt("quality_height", lower).apply()
+                                _state.value = _state.value.copy(qualityHeight = lower)
+                                Log.w("AMMV", "HDCP unavailable for ${failedAt}p (no server fallback) → capping at ${lower}p and persisting for display ${displaySig()}")
                                 // Tell the user once why HD dropped — the display/HDMI link isn't
                                 // authenticating HDCP, so Apple blocks protected HD (not app-fixable).
                                 android.widget.Toast.makeText(
@@ -527,6 +593,16 @@ class MusicVideoViewModel @Inject constructor(
                             }
                             pendingSeekMs = player?.currentPosition ?: 0L
                             playItem(curMvId!!, curTitle, curArtist)   // reload clamped to effHeight()
+                            return
+                        }
+                        // One-shot recovery for a transient runtime/decoder error (e.g. a fast skip to the
+                        // next video before the previous codec fully tore down → "Unexpected runtime error").
+                        // Rebuild the current video once at its position before surfacing the error.
+                        if (curMvId != null && !hdcpRetriedId.equals(curMvId)) {
+                            hdcpRetriedId = curMvId
+                            Log.w("AMMV", "runtime error (${error.errorCodeName}) → one-shot rebuild of ${curTitle}")
+                            pendingSeekMs = player?.currentPosition ?: 0L
+                            playItem(curMvId!!, curTitle, curArtist)
                             return
                         }
                         _state.value = _state.value.copy(loading = false, error = error.message ?: "Playback failed")
