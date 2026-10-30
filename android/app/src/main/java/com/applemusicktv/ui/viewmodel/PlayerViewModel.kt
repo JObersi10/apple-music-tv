@@ -183,6 +183,8 @@ data class PlayerState(
     val screensaverKeepBackground: Boolean = false,
     /** Show the clock and the queue/lyrics panel hint on Now Playing. Off = a cleaner, art-only view. */
     val showNowPlayingInfo: Boolean = true,
+    /** Lock-screen / notification-shade media controls ("live activity"). Default ON. */
+    val mediaNotification: Boolean = true,
     /** Animated album art. A whole second video decoder — default OFF: it's the biggest per-session
      *  footprint on this Fire TV and the source of the surface errors. Opt in if the device can take it. */
     val motionArtworkEnabled: Boolean = false,
@@ -956,6 +958,7 @@ class PlayerViewModel @Inject constructor(
             nowPlayingBackground = initBg,
             screensaverKeepBackground = prefs.getBoolean("screensaver_keep_bg", false),
             showNowPlayingInfo = prefs.getBoolean("np_info", true),
+            mediaNotification = prefs.getBoolean("media_notification", true),
             motionArtworkEnabled = prefs.getBoolean("motion_art", false),
             rumbleEnabled = prefs.getBoolean("rumble_bass", false),
             hapticStrength = prefs.getInt("haptic_strength", 100),
@@ -973,6 +976,17 @@ class PlayerViewModel @Inject constructor(
         ) }
         player.addListener(playerListener)
         mediaSession = buildMediaSession(player)
+        // Media notification / lock-screen controls: forward its button taps to the real player.
+        viewModelScope.launch {
+            com.applemusicktv.media.PlaybackCommandBus.commands.collect { cmd ->
+                when (cmd) {
+                    com.applemusicktv.media.PlaybackCommandBus.PREV -> prev()
+                    com.applemusicktv.media.PlaybackCommandBus.TOGGLE -> togglePlayPause()
+                    com.applemusicktv.media.PlaybackCommandBus.NEXT -> next()
+                    com.applemusicktv.media.PlaybackCommandBus.STOP -> { /* swipe-away: just let it go */ }
+                }
+            }
+        }
         // Confirm the bundled FFmpeg audio decoder loaded — when true, ExoPlayer
         // prefers it over MediaCodec (EXTENSION_RENDERER_MODE_PREFER) and HE-AAC
         // decodes like the proxy, killing the standalone chop.
@@ -1464,6 +1478,13 @@ class PlayerViewModel @Inject constructor(
         val next = !_state.value.showNowPlayingInfo
         _state.update { it.copy(showNowPlayingInfo = next) }
         prefs.edit { putBoolean("np_info", next) }
+    }
+
+    fun toggleMediaNotification() {
+        val next = !_state.value.mediaNotification
+        _state.update { it.copy(mediaNotification = next) }
+        prefs.edit { putBoolean("media_notification", next) }
+        if (!next) stopNotification()   // take it down immediately when turned off
     }
 
     fun toggleMotionArtwork() {
@@ -2562,6 +2583,65 @@ class PlayerViewModel @Inject constructor(
     private var lastAutoSaveMs = 0L
     private var lastProgressPushMs = 0L
 
+    // ── Media notification / lock-screen controls ───────────────────────────────
+    private var notifStarted = false
+    private var lastNotifSig = ""
+    private var notifArtForId: String? = null
+    /** Keep the system media notification in sync with the audio player. Cheap: only touches the
+     *  service when the (song, play-state) signature actually changes. Driven from pollProgress.
+     *  Default ON; can be turned off in Settings (pref media_notification). A video being on screen
+     *  tears it down — the video has its own transport and the audio player is paused behind it. */
+    private fun syncNotification(playing: Boolean) {
+        val enabled = prefs.getBoolean("media_notification", true)
+        val song = _state.value.currentSong
+        if (!enabled || song == null || song.isMusicVideo) { stopNotification(); return }
+        val sig = "${song.id}|$playing|${song.title}"
+        // Keep the session reference fresh even when the sig is unchanged (it's rebuilt on crossfade).
+        com.applemusicktv.media.NowPlayingNotificationState.session = mediaSession
+        if (sig == lastNotifSig && notifStarted) return
+        lastNotifSig = sig
+        val st = com.applemusicktv.media.NowPlayingNotificationState
+        st.title = song.title
+        st.artist = song.artistName
+        st.isPlaying = playing
+        if (notifArtForId != song.id) { st.art = null; loadNotifArt(song) }
+        runCatching {
+            androidx.core.content.ContextCompat.startForegroundService(
+                context, android.content.Intent(context, com.applemusicktv.media.PlaybackNotificationService::class.java),
+            )
+        }
+        notifStarted = true
+    }
+    private fun stopNotification() {
+        if (!notifStarted) return
+        notifStarted = false; lastNotifSig = ""; notifArtForId = null
+        com.applemusicktv.media.NowPlayingNotificationState.art = null
+        runCatching {
+            context.startService(
+                android.content.Intent(context, com.applemusicktv.media.PlaybackNotificationService::class.java)
+                    .setAction(com.applemusicktv.media.PlaybackNotificationService.ACTION_STOP),
+            )
+        }
+    }
+    /** Best-effort album art for the notification (Coil → software bitmap). Re-posts when it lands. */
+    private fun loadNotifArt(song: Song) {
+        val url = song.artworkUrl(256) ?: return
+        notifArtForId = song.id
+        viewModelScope.launch {
+            val bmp = runCatching {
+                val req = coil.request.ImageRequest.Builder(context).data(url)
+                    .allowHardware(false).size(256).build()
+                val res = coil.ImageLoader(context).execute(req)
+                (res.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+            }.getOrNull()
+            if (bmp != null && _state.value.currentSong?.id == song.id) {
+                com.applemusicktv.media.NowPlayingNotificationState.art = bmp
+                // Force a re-post so the art shows (signature unchanged otherwise).
+                lastNotifSig = ""
+            }
+        }
+    }
+
     private fun pollProgress() = viewModelScope.launch {
         while (true) {
             val now = System.currentTimeMillis()
@@ -2600,6 +2680,7 @@ class PlayerViewModel @Inject constructor(
             val loading = (playState == Player.STATE_BUFFERING) &&
                 (player.playWhenReady || crossfadeInProgress)
             if (loading != _state.value.isLoading) _state.update { it.copy(isLoading = loading) }
+            syncNotification(playing)
             // Guard against a double-advance: after advanceQueue() the player keeps
             // reporting STATE_ENDED for a few ticks while the new (standalone) source builds.
             // awaitingSongStart stays set until the next item is genuinely playing, so we
@@ -2913,6 +2994,8 @@ class PlayerViewModel @Inject constructor(
         lyricsJob?.cancel()
         motionJob?.cancel()
         fadeJob?.cancel()
+        stopNotification()
+        com.applemusicktv.media.NowPlayingNotificationState.session = null
         mediaSession?.release()
         mediaSession = null
         crossfadeExo?.let { cfExoErrListener?.let { l -> it.removeListener(l) }; it.stop(); it.release() }

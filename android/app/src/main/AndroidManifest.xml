@@ -50,6 +50,15 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- Media notification / lock-screen controls. NOT a MediaSessionService and declares NO
+             media-button / MediaSessionService intent-filter, so the SYSTEM can never start it (that
+             auto-start was what crashed the old service). Started only by PlayerViewModel, which calls
+             startForeground() immediately. -->
+        <service
+            android:name=".media.PlaybackNotificationService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
         <!-- Removed AppleMusicPlaybackService: it was a redundant MediaSessionService with a dummy
              idle ExoPlayer. Real playback + its MediaSession live in PlayerViewModel; media buttons
              route through that session and MainActivity.dispatchKeyEvent. The system could start this

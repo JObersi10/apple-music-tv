@@ -328,6 +328,12 @@ fun MusicVideoScreen(
             }
         }
 
+        // Touch: when the chrome is HIDDEN, a top-most full-screen catcher guarantees a tap reveals it
+        // again (the under-the-chrome catcher can be shadowed by the video view on some devices). Only
+        // present while hidden, so when controls show the real buttons receive taps normally.
+        if (!chromeVisible && picker == MvPicker.NONE && !showQueue) {
+            Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { poke() } })
+        }
         // Touch: tapping the empty area outside the queue panel dismisses it (phones have no Back
         // button on screen). Sits above the video/controls but the panel itself draws after, so taps
         // on the panel land on its rows, not this scrim.

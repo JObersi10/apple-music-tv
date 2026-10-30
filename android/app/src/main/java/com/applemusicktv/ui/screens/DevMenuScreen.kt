@@ -230,6 +230,11 @@ fun DevMenuScreen(
                 sub = if (pstate.showNowPlayingInfo) "Display the clock and panel hints" else "Hide them for an art-only view",
                 onToggle = { playerVm.toggleNowPlayingInfo() },
             )
+            Toggle(
+                label = "Media notification", on = pstate.mediaNotification,
+                sub = if (pstate.mediaNotification) "Lock-screen & shade controls while playing" else "No system media controls",
+                onToggle = { playerVm.toggleMediaNotification() },
+            )
             // Intensity is the orb SIZE/reactivity; hidden on Black (no orbs). Remembered per mode.
             if (pstate.nowPlayingBackground.label != "Black") Stepper(
                 label = "Intensity",
