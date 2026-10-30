@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -720,7 +721,11 @@ fun AppShell(modifier: Modifier = Modifier) {
                             val aspect = mvState.videoAspect.takeIf { it > 0f } ?: (16f / 9f)
                             val fitW = if (maxWidth / maxHeight > aspect) maxHeight * aspect else maxWidth
                             val fitH = if (maxWidth / maxHeight > aspect) maxHeight else maxWidth / aspect
+                            // Overscan a hair: the hardware decoder leaves a green chroma strip on the
+                            // bottom edge (visible as a green band behind the transport). Scaling the
+                            // surface just past its bounds pushes that row off-screen where it's clipped.
                             Modifier.align(Alignment.Center).size(fitW, fitH)
+                                .graphicsLayer { scaleX = 1.015f; scaleY = 1.015f }
                         },
                     )
                 }

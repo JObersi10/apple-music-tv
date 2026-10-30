@@ -632,7 +632,10 @@ class PlayerViewModel @Inject constructor(
             am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type in btTypes }
         }.getOrNull()
         val onBt = btDev != null
-        val extra = _state.value.lyricsOffsetMs
+        // Switch the manual offset to this route's own saved value (BT vs speaker/HDMI). Read it back
+        // directly so this recompute uses the right bucket even on the frame the route flips.
+        lyricsOffsetPrefs.setActiveRoute(onBt)
+        val extra = lyricsOffsetPrefs.getOffset()
         val auto = _state.value.avSyncAuto
         val btDelta = if (onBt && auto) BT_DELTA_MS else 0L
         // Beat has NO HDMI baseline (it's aligned already), it only gains the Bluetooth delta.
@@ -913,19 +916,40 @@ class PlayerViewModel @Inject constructor(
         player.volume = 1f; player.playWhenReady = wasPlaying
     }
 
-    private fun buildMediaSession(exo: ExoPlayer): androidx.media3.session.MediaSession =
-        androidx.media3.session.MediaSession.Builder(context, exo)
+    private fun buildMediaSession(exo: ExoPlayer): androidx.media3.session.MediaSession {
+        // Wrap the player so the system media controls (lock screen / shade / quick-settings on 13+,
+        // Bluetooth, Android Auto) drive OUR queue. The real ExoPlayer holds a single item, so its own
+        // next/prev are disabled and play/pause doesn't touch our queue logic — route them here.
+        val controlPlayer = object : androidx.media3.common.ForwardingPlayer(exo) {
+            override fun getAvailableCommands(): Player.Commands =
+                super.getAvailableCommands().buildUpon()
+                    .addAll(
+                        Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                        Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                        Player.COMMAND_PLAY_PAUSE,
+                    ).build()
+            override fun isCommandAvailable(command: Int): Boolean = when (command) {
+                Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> true
+                else -> super.isCommandAvailable(command)
+            }
+            override fun hasNextMediaItem(): Boolean = true
+            override fun hasPreviousMediaItem(): Boolean = true
+            override fun seekToNext() = next()
+            override fun seekToNextMediaItem() = next()
+            override fun seekToPrevious() = prev()
+            override fun seekToPreviousMediaItem() = prev()
+        }
+        return androidx.media3.session.MediaSession.Builder(context, controlPlayer)
             .setCallback(object : androidx.media3.session.MediaSession.Callback {
+                // Accept the system media controller (SystemUI), Bluetooth, Android Auto, etc. The old
+                // self-package-only check rejected SystemUI, so the lock-screen/shade controls did nothing.
                 override fun onConnect(
                     session: androidx.media3.session.MediaSession,
                     controller: androidx.media3.session.MediaSession.ControllerInfo,
-                ): androidx.media3.session.MediaSession.ConnectionResult {
-                    val pkg = controller.packageName
-                    val allowed = pkg == context.packageName
-                    return if (allowed) super.onConnect(session, controller)
-                    else androidx.media3.session.MediaSession.ConnectionResult.reject()
-                }
+                ): androidx.media3.session.MediaSession.ConnectionResult = super.onConnect(session, controller)
             }).build()
+    }
 
     init {
         // Load the lightweight display settings up front so they apply even on a cold launch with

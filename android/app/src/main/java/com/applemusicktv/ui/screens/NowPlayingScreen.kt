@@ -860,7 +860,8 @@ private fun AmbientScreensaver(
                 // Animated cover on top of the static one — same component the player uses, so it
                 // keeps looping through the screensaver.
                 if (motionUrl != null) {
-                    MotionCover(url = motionUrl, modifier = Modifier.fillMaxSize())
+                    // onTop: the screensaver dim + static cover would otherwise hide the overlay-plane video.
+                    MotionCover(url = motionUrl, onTop = true, modifier = Modifier.fillMaxSize())
                 }
             }
             Column {
@@ -1091,7 +1092,7 @@ private fun PlayerProgressBar(
 /** Looping, muted motion album-art video layered over the static cover. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-internal fun MotionCover(url: String, idle: Float = 0f, modifier: Modifier = Modifier) {
+internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var ready by remember(url) { mutableStateOf(false) }
@@ -1186,12 +1187,22 @@ internal fun MotionCover(url: String, idle: Float = 0f, modifier: Modifier = Mod
     androidx.compose.ui.viewinterop.AndroidView(
         factory = { ctx ->
             android.view.SurfaceView(ctx).apply {
-                setZOrderMediaOverlay(true)
+                // onTop (screensaver): draw ABOVE window content. The screensaver paints a full-screen
+                // dim + an opaque static cover, both of which sit over the media-overlay plane and hid
+                // the motion → it looked like it fell back to static. On-top keeps the motion visible.
+                if (onTop) setZOrderOnTop(true) else setZOrderMediaOverlay(true)
+                // Overscan a hair so the decoder's uninitialised bottom chroma row (a green line on this
+                // MTK hardware decoder) falls outside the view bounds and is clipped, like the static cover.
+                scaleX = 1.04f; scaleY = 1.04f
                 exo.setVideoSurfaceView(this)
                 alpha = effAlpha
             }
         },
-        update = { view -> exo.setVideoSurfaceView(view); view.alpha = effAlpha },
+        update = { view ->
+            if (onTop) view.setZOrderOnTop(true) else view.setZOrderMediaOverlay(true)
+            view.scaleX = 1.04f; view.scaleY = 1.04f
+            exo.setVideoSurfaceView(view); view.alpha = effAlpha
+        },
         modifier = modifier,
     )
 }
