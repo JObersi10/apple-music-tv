@@ -2631,7 +2631,9 @@ class PlayerViewModel @Inject constructor(
             val bmp = runCatching {
                 val req = coil.request.ImageRequest.Builder(context).data(url)
                     .allowHardware(false).size(256).build()
-                val res = coil.ImageLoader(context).execute(req)
+                // Reuse the app's shared Coil loader → hits the memory/disk cache Now Playing already
+                // filled, so the notification art is instant instead of a cold network fetch each time.
+                val res = coil.Coil.imageLoader(context).execute(req)
                 (res.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
             }.getOrNull()
             if (bmp != null && _state.value.currentSong?.id == song.id) {

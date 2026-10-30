@@ -364,6 +364,16 @@ class MusicVideoViewModel @Inject constructor(
      */
     private fun hdcpCeiling(): Int {
         if (android.os.Build.VERSION.SDK_INT < 28) return Int.MAX_VALUE
+        // Only pre-cap on a TV (HDMI output that may lack an HDCP link — the Fire TV case). A phone/
+        // tablet has a secure INTERNAL panel: Widevine L1 plays protected HD without any HDCP link, and
+        // connectedHdcpLevel there often reports NO_DIGITAL_OUTPUT (no external HDMI) — which must NOT be
+        // read as "block HD" or the phone gets needlessly stuck at 480p. A genuine phone HDCP block
+        // (e.g. casting to an unprotected sink) still gets caught by the onPlayerError learn path.
+        val isTv = runCatching {
+            val um = context.getSystemService(Context.UI_MODE_SERVICE) as android.app.UiModeManager
+            um.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+        }.getOrDefault(false)
+        if (!isTv) { Log.i("AMMV", "HDCP pre-cap skipped (not a TV → secure internal display, HD allowed)"); return Int.MAX_VALUE }
         return runCatching {
             val drm = android.media.MediaDrm(C.WIDEVINE_UUID)
             val level = drm.connectedHdcpLevel

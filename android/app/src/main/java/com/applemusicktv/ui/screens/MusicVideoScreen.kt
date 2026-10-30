@@ -378,7 +378,7 @@ fun MusicVideoScreen(
                     }
                     // Current track.
                     if (queueIndex in queue.indices) {
-                        item(key = "cur_${queue[queueIndex].id}") { QueueRow(queue[queueIndex], nowPlaying = true, selected = selTarget == queueIndex) }
+                        item(key = "cur_${queue[queueIndex].id}") { QueueRow(queue[queueIndex], nowPlaying = true, selected = selTarget == queueIndex, onTap = { onPickQueueItem(queueIndex); vm.hideQueue(); poke() }) }
                     }
                     // Playing Next (userQueue) — right under the current track, now cursor-selectable.
                     if (userQueue.isNotEmpty()) {
@@ -386,13 +386,13 @@ fun MusicVideoScreen(
                             Text("Playing Next", color = Color(0x99FFFFFF), fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                                 letterSpacing = 0.5.sp, modifier = Modifier.padding(top = 8.dp, bottom = 6.dp))
                         }
-                        itemsIndexed(userQueue, key = { i, s -> "uq_${s.id}_$i" }) { j, song -> QueueRow(song, nowPlaying = false, selected = selTarget == -(j + 1)) }
+                        itemsIndexed(userQueue, key = { i, s -> "uq_${s.id}_$i" }) { j, song -> QueueRow(song, nowPlaying = false, selected = selTarget == -(j + 1), onTap = { onPickUserQueue(j); vm.hideQueue(); poke() }) }
                         item { Spacer(Modifier.height(8.dp)) }
                     }
                     // Upcoming queue (after the current track).
                     items(maxOf(0, queue.size - queueIndex - 1)) { rel ->
                         val i = queueIndex + 1 + rel
-                        QueueRow(queue[i], nowPlaying = false, selected = selTarget == i)
+                        QueueRow(queue[i], nowPlaying = false, selected = selTarget == i, onTap = { onPickQueueItem(i); vm.hideQueue(); poke() })
                     }
                 }
             }
@@ -426,10 +426,12 @@ fun MusicVideoScreen(
 }
 
 @androidx.compose.runtime.Composable
-private fun QueueRow(song: com.applemusicktv.data.model.Song, nowPlaying: Boolean, selected: Boolean) {
+private fun QueueRow(song: com.applemusicktv.data.model.Song, nowPlaying: Boolean, selected: Boolean, onTap: (() -> Unit)? = null) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
             .background(if (selected) Color(0x26FFFFFF) else Color.Transparent)
+            // Touch: tap a queue row to jump to it (D-pad path uses the cursor; this only sees taps).
+            .then(if (onTap != null) Modifier.pointerInput(Unit) { detectTapGestures { onTap() } } else Modifier)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
