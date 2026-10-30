@@ -142,7 +142,7 @@ class MusicVideoViewModel @Inject constructor(
     // A stable signature of the current display so a persisted HDCP cap only applies to the SAME
     // output it was learned on — plug into a real HDCP TV and it re-probes instead of staying capped.
     private fun displaySig(): String = runCatching {
-        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as android.view.DisplayManager
+        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
         val d = dm.getDisplay(android.view.Display.DEFAULT_DISPLAY)
         "${d?.name}|${d?.displayId}"
     }.getOrDefault("unknown")
