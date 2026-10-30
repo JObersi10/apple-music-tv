@@ -535,8 +535,9 @@ fun LyricsView(
                         } else {
                             navIndex = targetIndex
                             navTargetY = targetY
-                            // Smooth off → snap straight to each line (no glide). On → the normal motion.
-                            navSnap = decision.motion == ScrollMotion.SNAP || !scrollConfigUpdated.smooth
+                            // Off = the normal eased glide; On = the longer, gentler spring. Either way a
+                            // real jump (seek / far line) still snaps.
+                            navSnap = decision.motion == ScrollMotion.SNAP
                         }
                         scrollManager.updateScroll(
                             deltaTime, totalContentHeight, navIndex.takeIf { navTargetY != null }, navTargetY,

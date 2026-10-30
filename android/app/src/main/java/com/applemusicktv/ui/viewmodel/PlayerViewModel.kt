@@ -278,7 +278,13 @@ class PlayerViewModel @Inject constructor(
         _state.update { it.copy(rumbleEnabled = next) }
         if (!next) rumble.stop()
         toast(if (next) {
-            if (rumble.hasGamepadRumble()) "Haptics on" else "Haptics on (using phone/device vibration)"
+            when {
+                rumble.hasGamepadRumble() -> "Haptics on"
+                rumble.hasAnyMotor() -> "Haptics on (using device vibration)"
+                // Controller present but the OS exposes no motor (PS pad on Android 11), and no device
+                // vibrator — so nothing will actually buzz here. Say so instead of promising vibration.
+                else -> "Haptics on — but no vibration motor found on this device/controller"
+            }
         } else "Haptics off")
     }
 

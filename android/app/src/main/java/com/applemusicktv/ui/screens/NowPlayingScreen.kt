@@ -247,7 +247,10 @@ fun NowPlayingScreen(
             modifier = Modifier.fillMaxSize(),
             label = "npMode",
         ) { mode -> when (mode) {
-            2 -> AmbientScreensaver(song = song) { screensaverOn = false; lastInteractionMs = System.currentTimeMillis() }
+            2 -> AmbientScreensaver(
+                song = song,
+                motionUrl = if (MOTION_ENABLED && state.motionUrl != null && !state.isInPip && !state.lowPowerMode) state.motionUrl else null,
+            ) { screensaverOn = false; lastInteractionMs = System.currentTimeMillis() }
             1 -> FullScreenLyrics(
                 lyrics = state.lyrics,
                 progressState = smoothProgress,
@@ -809,11 +812,17 @@ private fun BoxScope.NextUpToast(progressState: androidx.compose.runtime.State<L
 }
 
 /**
- * Ambient screensaver — the drifting background (rendered behind) plus a small
- * now-playing chip bottom-left. Grabs focus so any key wakes it back to the player.
+ * Ambient screensaver — the drifting background (rendered behind) plus a now-playing chip
+ * bottom-left. When the song has animated (motion) art, that keeps playing here too, so the motion
+ * cover follows into the screensaver instead of freezing to the static image. Grabs focus so any
+ * key wakes it back to the player.
  */
 @Composable
-private fun AmbientScreensaver(song: com.applemusicktv.data.model.Song, onWake: () -> Unit) {
+private fun AmbientScreensaver(
+    song: com.applemusicktv.data.model.Song,
+    motionUrl: String?,
+    onWake: () -> Unit,
+) {
     val fr = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
     Box(
@@ -831,13 +840,21 @@ private fun AmbientScreensaver(song: com.applemusicktv.data.model.Song, onWake: 
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            if (song.artworkUrl != null) {
-                AsyncImage(
-                    model = song.artworkUrl(160),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(64.dp).clip(RoundedCornerShape(10.dp)),
-                )
+            val coverSize = 96.dp
+            Box(Modifier.size(coverSize).clip(RoundedCornerShape(12.dp))) {
+                if (song.artworkUrl != null) {
+                    AsyncImage(
+                        model = song.artworkUrl(240),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                // Animated cover on top of the static one — same component the player uses, so it
+                // keeps looping through the screensaver.
+                if (motionUrl != null) {
+                    MotionCover(url = motionUrl, modifier = Modifier.fillMaxSize())
+                }
             }
             Column {
                 Text(song.title, maxLines = 1, style = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White, shadow = Shadow(Color.Black.copy(alpha = 0.8f), blurRadius = 10f)))

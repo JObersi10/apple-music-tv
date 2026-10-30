@@ -280,8 +280,12 @@ internal class ScrollManager(
         /** Fixed glide length while D-pad selecting (seconds) — snappy but still a glide, not a snap. */
         const val DPAD_GLIDE_S = 0.16f
         val GLIDE_EASING = CubicBezierEasing(0.4f, 0f, 0f, 1f)
-        /** Smooth Scrolling's spring: critically damped, so it never overshoots the line. */
-        const val SMOOTH_SCROLL_FREQUENCY = 1f
+        /**
+         * Smooth Scrolling's spring: critically damped, so it never overshoots the line. A lower
+         * frequency than the default 1Hz makes the move noticeably longer and gentler than the
+         * plain eased glide — the whole point of the toggle being on.
+         */
+        const val SMOOTH_SCROLL_FREQUENCY = 0.7f
         const val SMOOTH_SCROLL_DAMPING = 1f
         /** The spring is done once this close (px) to the goal and moving slower than this per frame. */
         const val SMOOTH_SCROLL_SETTLE_PX = 0.25f

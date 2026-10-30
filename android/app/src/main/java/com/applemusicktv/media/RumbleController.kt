@@ -29,8 +29,32 @@ class RumbleController(context: Context) {
         return out
     }
 
+    /**
+     * One-shot dump of every input device and whether it exposes a motor, so we can see what a
+     * controller actually reports on this SDK-30 Fire TV (BT-HID gamepad motors are often not
+     * surfaced through InputDevice.vibrator before API 31). Read it: `adb logcat -s AMRUMBLE`.
+     */
+    fun logDevices() {
+        for (id in InputDevice.getDeviceIds()) {
+            val dev = InputDevice.getDevice(id) ?: continue
+            val isGamepad = (dev.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+                (dev.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+            @Suppress("DEPRECATION") val vib = dev.vibrator
+            android.util.Log.i(
+                "AMRUMBLE",
+                "id=$id name='${dev.name}' sources=0x${Integer.toHexString(dev.sources)} " +
+                    "gamepad=$isGamepad hasVibrator=${vib?.hasVibrator()}"
+            )
+        }
+        android.util.Log.i("AMRUMBLE", "hasGamepadRumble=${hasGamepadRumble()} deviceVibrator=${deviceVibrator != null}")
+    }
+
     /** True when at least one attached controller can rumble (used to auto-detect gamepad vs remote). */
     fun hasGamepadRumble(): Boolean = gamepadVibrators().isNotEmpty()
+
+    /** True when SOME motor can fire — a controller's or the device's own. False = nothing will buzz
+     *  (e.g. a PS pad on Android 11, whose rumble the OS doesn't expose, on a motor-less TV box). */
+    fun hasAnyMotor(): Boolean = hasGamepadRumble() || deviceVibrator != null
 
     /** The phone/tablet's own vibrator, used when no game controller is attached (a plain TV box has
      *  none, so it stays a silent no-op there — exactly the gamepad-vs-remote auto-detect). */
@@ -111,7 +135,10 @@ class RumbleController(context: Context) {
      */
     fun test(kind: String) {
         if (strength <= 0f) return
-        val vibs = gamepadVibrators().ifEmpty { listOfNotNull(deviceVibrator) }
+        logDevices()
+        val gamepads = gamepadVibrators()
+        val vibs = gamepads.ifEmpty { listOfNotNull(deviceVibrator) }
+        android.util.Log.i("AMRUMBLE", "test '$kind' → ${if (gamepads.isNotEmpty()) "controller x${gamepads.size}" else "device"} (${vibs.size} motor)")
         if (vibs.isEmpty()) return
         val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) when (kind) {
             // kick: low, round, a little sustain
