@@ -132,14 +132,21 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         // ── Game controller (PS/Xbox) shortcuts, context-independent ──────────────
-        // R1/L1 = next/prev top nav tab; X = the Menu button (Now Playing / toggle the lyrics↔queue
-        // panel); − (Select) = previous song, + (Start) = next song. Handled before the per-screen
-        // branches so they work everywhere.
-        if (event.action == KeyEvent.ACTION_DOWN) {
+        // R1/L1 = next/prev top nav tab; Square = play/pause, Triangle = the Menu button (Now Playing /
+        // toggle the lyrics↔queue panel); − (Select) = previous song, + (Start) = next song. Handled
+        // before the per-screen branches so they work everywhere.
+        // repeatCount == 0 → ignore auto-repeat while a button is HELD, so holding a shoulder/face
+        // button fires its action once instead of brrrp-ing through the whole queue / tab bar. Seek
+        // (R2/L2) deliberately allows repeat below so a held trigger scrubs.
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_BUTTON_R1 -> { navVm.cycleTab(1); return true }
                 KeyEvent.KEYCODE_BUTTON_L1 -> { navVm.cycleTab(-1); return true }
-                KeyEvent.KEYCODE_BUTTON_X -> {
+                KeyEvent.KEYCODE_BUTTON_X -> {   // Square → play/pause
+                    if (navVm.isOnMusicVideo) mvVm.togglePlayPause() else playerVm.togglePlayPause()
+                    return true
+                }
+                KeyEvent.KEYCODE_BUTTON_Y -> {   // Triangle → Menu (Now Playing / toggle lyrics↔queue)
                     if (navVm.isOnNowPlaying) {
                         if (navVm.isOnMusicVideo) mvVm.toggleQueue() else navVm.toggleQueuePanel()
                     } else navVm.navigateToNowPlaying()
@@ -154,13 +161,14 @@ class MainActivity : ComponentActivity() {
         // player. D-pad keys still fall through so the fullscreen video screen (or the UI
         // behind an in-app PiP) can handle them.
         if (navVm.isOnMusicVideo) {
-            if (event.action == KeyEvent.ACTION_DOWN) when (event.keyCode) {
+            // repeatCount == 0 → one action per press; holding never machine-guns through the queue.
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) when (event.keyCode) {
                 KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { mvVm.next(); return true }
                 KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_REWIND -> { mvVm.prev(); return true }
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
-                KeyEvent.KEYCODE_BUTTON_Y -> { mvVm.togglePlayPause(); return true }
-                KeyEvent.KEYCODE_BUTTON_R2 -> { mvVm.next(); return true }
-                KeyEvent.KEYCODE_BUTTON_L2 -> { mvVm.prev(); return true }
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE ->
+                    { mvVm.togglePlayPause(); return true }
+                KeyEvent.KEYCODE_BUTTON_R2 -> { mvVm.seekBy(15_000L); return true }
+                KeyEvent.KEYCODE_BUTTON_L2 -> { mvVm.seekBy(-15_000L); return true }
                 // A video can be the current track while you browse other tabs (it keeps playing).
                 // Only toggle the in-video queue when actually ON the video screen; elsewhere Menu
                 // brings the video fullscreen (Now Playing), same as for audio.
@@ -171,7 +179,7 @@ class MainActivity : ComponentActivity() {
             }
             return super.dispatchKeyEvent(event)
         }
-        if (event.action == KeyEvent.ACTION_DOWN) {
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_MENU -> {
                     if (navVm.isOnNowPlaying) navVm.toggleQueuePanel()
@@ -180,12 +188,11 @@ class MainActivity : ComponentActivity() {
                 }
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                 KeyEvent.KEYCODE_MEDIA_PLAY,
-                KeyEvent.KEYCODE_MEDIA_PAUSE,
-                KeyEvent.KEYCODE_BUTTON_Y -> { playerVm.togglePlayPause(); return true }
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> { playerVm.togglePlayPause(); return true }
                 KeyEvent.KEYCODE_MEDIA_NEXT     -> { playerVm.next(); return true }
                 KeyEvent.KEYCODE_MEDIA_PREVIOUS -> { playerVm.prev(); return true }
-                KeyEvent.KEYCODE_BUTTON_R2      -> { playerVm.next(); return true }
-                KeyEvent.KEYCODE_BUTTON_L2      -> { playerVm.prev(); return true }
+                KeyEvent.KEYCODE_BUTTON_R2      -> { playerVm.seekForward(); return true }
+                KeyEvent.KEYCODE_BUTTON_L2      -> { playerVm.seekBack(); return true }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { playerVm.next(); return true }
                 KeyEvent.KEYCODE_MEDIA_REWIND       -> { playerVm.prev(); return true }
             }

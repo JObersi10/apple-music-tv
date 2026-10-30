@@ -53,6 +53,9 @@ data class MvUiState(
     val qualityHeight: Int = 1080,
     /** The height ACTUALLY decoding right now (from the decoder), so the UI shows real, not requested. */
     val actualHeight: Int = 0,
+    /** Decoded video aspect (w/h, pixel-ratio corrected) so the surface can letterbox-fit instead of
+     *  stretching to the view bounds. Defaults 16:9 until the first frame reports its size. */
+    val videoAspect: Float = 16f / 9f,
     /** The heights THIS video actually offers (from its master), ascending. */
     val availableQualities: List<Int> = emptyList(),
 )
@@ -446,7 +449,14 @@ class MusicVideoViewModel @Inject constructor(
                     override fun onVideoSizeChanged(vs: androidx.media3.common.VideoSize) {
                         // Show the resolution actually decoding, not the tier we asked for (HDCP can
                         // silently cap it). The pill then never reads "1080p" over a 432p picture.
-                        if (vs.height > 0) _state.value = _state.value.copy(actualHeight = vs.height)
+                        if (vs.height > 0) {
+                            val par = if (vs.pixelWidthHeightRatio > 0f) vs.pixelWidthHeightRatio else 1f
+                            val aspect = (vs.width * par) / vs.height
+                            _state.value = _state.value.copy(
+                                actualHeight = vs.height,
+                                videoAspect = if (aspect > 0f) aspect else 16f / 9f,
+                            )
+                        }
                     }
                     override fun onPlaybackStateChanged(state: Int) {
                         if (state == Player.STATE_READY) {

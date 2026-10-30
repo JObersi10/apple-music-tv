@@ -682,7 +682,7 @@ fun AppShell(modifier: Modifier = Modifier) {
                 if (isOnNowPlaying) { surfaceMounted = true; mvVm.resumeVideo() }
                 else { mvVm.hardStopVideo(); surfaceMounted = false }
             }
-            Box(Modifier.fillMaxSize()) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
                 if (surfaceMounted) {
                     // BLEED FIX — render the video to a TextureView, not a (secure) SurfaceView.
                     // This display has no HDCP link, so Widevine already falls back to L3 (software
@@ -710,9 +710,18 @@ fun AppShell(modifier: Modifier = Modifier) {
                         },
                         // Off Now Playing: move it off-screen so the picture isn't visible on other
                         // tabs (a TextureView can't bleed, but it's still a live view — keep it out of
-                        // the way). On Now Playing: fullscreen.
-                        modifier = if (!isOnNowPlaying) Modifier.absoluteOffset(x = 6000.dp).size(1.dp)
-                                   else Modifier.fillMaxSize(),
+                        // the way). On Now Playing: letterbox-fit to the real video aspect (a raw
+                        // TextureView otherwise STRETCHES to its bounds — fine on a 16:9 TV, distorted
+                        // on a phone / non-16:9 window). We size the view to the largest rectangle of
+                        // the video's aspect that fits, centred, so it never stretches or crops.
+                        modifier = if (!isOnNowPlaying) {
+                            Modifier.absoluteOffset(x = 6000.dp).size(1.dp)
+                        } else {
+                            val aspect = mvState.videoAspect.takeIf { it > 0f } ?: (16f / 9f)
+                            val fitW = if (maxWidth / maxHeight > aspect) maxHeight * aspect else maxWidth
+                            val fitH = if (maxWidth / maxHeight > aspect) maxHeight else maxWidth / aspect
+                            Modifier.align(Alignment.Center).size(fitW, fitH)
+                        },
                     )
                 }
                 if (isOnNowPlaying) {

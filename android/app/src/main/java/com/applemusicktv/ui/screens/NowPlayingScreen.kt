@@ -133,17 +133,24 @@ fun NowPlayingScreen(
 
     val artistFocusHolder = remember { FocusRequester() }
 
-    Box(modifier = modifier.fillMaxSize()) {
         // Screensaver state is declared here (not lower down) so the backdrop can react to it: when
         // idle mode kicks in and the user hasn't opted to keep the beat, the backdrop drops to plain
-        // black regardless of the chosen mode.
-        var screensaverOn by remember { mutableStateOf(false) }
-        var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-        // Auto-hide chrome (clock, controls, queue) after a short idle so a steady state is just
-        // artwork + orbs. Only D-pad NAVIGATION brings it back — the media transport keys deliberately
-        // don't, so play/pause/skip from across the room leaves the clean view alone.
-        var chromeVisible by remember { mutableStateOf(true) }
-        var lastNavMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+        // black regardless of the chosen mode. (These are read inside the Box below via closure.)
+    var screensaverOn by remember { mutableStateOf(false) }
+    var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    // Auto-hide chrome (clock, controls, queue) after a short idle so a steady state is just
+    // artwork + orbs. Only D-pad NAVIGATION brings it back — the media transport keys deliberately
+    // don't, so play/pause/skip from across the room leaves the clean view alone.
+    var chromeVisible by remember { mutableStateOf(true) }
+    var lastNavMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    Box(
+        modifier = modifier.fillMaxSize()
+            // Arriving into Now Playing from the top nav with the REMOTE (D-pad focus enters this
+            // screen) wakes the chrome, same as a nav keypress — otherwise you'd land here with the
+            // controls still hidden and have to press again. hasFocus flips false→true when focus
+            // first enters any child; that's the "came in from the nav bar" moment.
+            .onFocusChanged { if (it.hasFocus) { val now = System.currentTimeMillis(); lastNavMs = now; chromeVisible = true } },
+    ) {
         LaunchedEffect(chromeVisible, lastNavMs) {
             if (!chromeVisible) return@LaunchedEffect
             while (isActive) {

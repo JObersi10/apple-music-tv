@@ -1,6 +1,7 @@
 package com.applemusicktv.media
 
 import android.content.Context
+import android.media.AudioManager
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -71,7 +72,19 @@ class RumbleController(context: Context) {
     /** "beat" = steady pulse on every onset; "drums" = sharper, kick-weighted (ignores soft onsets). */
     @Volatile var follow: String = "beat"
 
-    private fun scaleAmp(amp: Int): Int = (amp * strength).toInt().coerceIn(1, 255)
+    private val audio by lazy { appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
+
+    /** Current media volume as 0..1 — so a quiet passage buzzes gently and a loud one hits hard,
+     *  instead of a flat thump that ignores how loud the music actually is. Never drops to 0 (a floor),
+     *  so a low-but-audible volume still gives feedback. */
+    private fun volumeScale(): Float {
+        val am = audio ?: return 1f
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).takeIf { it > 0 } ?: return 1f
+        val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
+        return (0.35f + 0.65f * cur).coerceIn(0f, 1f)
+    }
+
+    private fun scaleAmp(amp: Int): Int = (amp * strength * volumeScale()).toInt().coerceIn(1, 255)
 
     /**
      * Feed the latest beat energy (0..~1). Fires on a rising bass onset with a PS5-style
@@ -102,10 +115,12 @@ class RumbleController(context: Context) {
         val vibs = gamepadVibrators().ifEmpty { listOfNotNull(deviceVibrator) }
         if (vibs.isEmpty()) return
 
-        // Peak amplitude blends absolute level + onset strength → louder, sharper hits punch harder.
-        // Drums mode leans harder on the transient so kicks crack and the body stays quiet.
-        val punch = (if (drums) 0.35f * e + 0.65f * onset else 0.55f * e + 0.45f * onset).coerceIn(0f, 1f)
-        val peak = scaleAmp((45 + punch * 210f).toInt())
+        // Peak amplitude is weighted toward ABSOLUTE bass level (how loud the hit is), not just the
+        // onset delta — the delta alone jumped around (steady beats felt uneven, "all over the place").
+        // "beat" tracks loudness so the groove is consistent; "drums" still leans on the transient so
+        // kicks crack. volumeScale() (in scaleAmp) then ties the whole thing to the media volume.
+        val punch = (if (drums) 0.5f * e + 0.5f * onset else 0.75f * e + 0.25f * onset).coerceIn(0f, 1f)
+        val peak = scaleAmp((40 + punch * 215f).toInt())
         val effect = buildEnvelope(peak, punch)
         for (v in vibs) runCatching {
             if (effect != null) v.vibrate(effect)
