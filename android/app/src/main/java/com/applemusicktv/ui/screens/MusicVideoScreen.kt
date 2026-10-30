@@ -31,6 +31,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -201,6 +203,11 @@ fun MusicVideoScreen(
             },
         contentAlignment = Alignment.Center,
     ) {
+        // Touch: a tap anywhere on the video reveals the transport (and keeps it up) — the D-pad path
+        // is untouched (this only sees pointer taps). Sits UNDER the controls, so taps on the actual
+        // buttons hit those first; taps on empty video just wake the chrome.
+        Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { poke() } })
+
         // Cold-load spinner only (nothing on screen yet). Mid-playback buffering + pause are shown
         // inline next to the play-head time in the transport bar (see below).
         if (state.loading) CircularProgressIndicator(
@@ -253,9 +260,16 @@ fun MusicVideoScreen(
                             Spacer(Modifier.height(3.dp))
                             Text(state.title, color = Color.White, fontSize = 36.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp)
                         }
-                        if (auds.isNotEmpty()) { PillButton("Audio", focus == MvTarget.AUDIO); Spacer(Modifier.width(10.dp)) }
-                        QualityPill(focused = focus == MvTarget.QUALITY); Spacer(Modifier.width(10.dp))
-                        RoundGlyph(GlyphKind.QUEUE, focus == MvTarget.QUEUE, 44.dp)
+                        if (auds.isNotEmpty()) {
+                            PillButton("Audio", focus == MvTarget.AUDIO, onTap = {
+                                poke(); picker = MvPicker.AUDIO; pickCursor = auds.indexOfFirst { it.index == state.audioIndex }.coerceAtLeast(0)
+                            })
+                            Spacer(Modifier.width(10.dp))
+                        }
+                        QualityPill(focused = focus == MvTarget.QUALITY, onTap = {
+                            poke(); picker = MvPicker.QUALITY; pickCursor = qualities.indexOf(state.qualityHeight).coerceAtLeast(0)
+                        }); Spacer(Modifier.width(10.dp))
+                        RoundGlyph(GlyphKind.QUEUE, focus == MvTarget.QUEUE, 44.dp, onTap = { queueCursor = queueIndex.coerceAtLeast(0); poke(); vm.toggleQueue() })
                     }
                     Spacer(Modifier.height(18.dp))
                     // Progress bar
@@ -292,11 +306,11 @@ fun MusicVideoScreen(
                     if (showOnScreenControls) {
                         Spacer(Modifier.height(14.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                            RoundGlyph(GlyphKind.PREV, focus == MvTarget.PREV, 40.dp)
+                            RoundGlyph(GlyphKind.PREV, focus == MvTarget.PREV, 40.dp, onTap = { vm.prev(); poke() })
                             Spacer(Modifier.width(18.dp))
-                            RoundGlyph(if (state.playing) GlyphKind.PAUSE else GlyphKind.PLAY, focus == MvTarget.PLAYPAUSE, 48.dp)
+                            RoundGlyph(if (state.playing) GlyphKind.PAUSE else GlyphKind.PLAY, focus == MvTarget.PLAYPAUSE, 48.dp, onTap = { vm.togglePlayPause(); poke() })
                             Spacer(Modifier.width(18.dp))
-                            RoundGlyph(GlyphKind.NEXT, focus == MvTarget.NEXT, 40.dp)
+                            RoundGlyph(GlyphKind.NEXT, focus == MvTarget.NEXT, 40.dp, onTap = { vm.next(); poke() })
                         }
                     }
                 }
@@ -421,10 +435,11 @@ private fun snapTier(h: Int): Int = MV_QUALITY_TIERS.minByOrNull { kotlin.math.a
 
 /** Quality control: just the sparkles.tv glyph (no resolution readout). */
 @androidx.compose.runtime.Composable
-private fun QualityPill(focused: Boolean) {
+private fun QualityPill(focused: Boolean, onTap: (() -> Unit)? = null) {
     Box(
         Modifier.size(44.dp).clip(RoundedCornerShape(50))
-            .background(if (focused) Color.White else Color(0x2EFFFFFF)),
+            .background(if (focused) Color.White else Color(0x2EFFFFFF))
+            .then(if (onTap != null) Modifier.pointerInput(Unit) { detectTapGestures { onTap() } } else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         com.applemusicktv.ui.components.Icon(
@@ -435,9 +450,11 @@ private fun QualityPill(focused: Boolean) {
 
 /** A translucent rounded pill (audio / quality label). */
 @androidx.compose.runtime.Composable
-private fun PillButton(label: String, focused: Boolean) {
+private fun PillButton(label: String, focused: Boolean, onTap: (() -> Unit)? = null) {
     Box(
-        Modifier.height(44.dp).clip(RoundedCornerShape(50)).background(if (focused) Color.White else Color(0x2EFFFFFF)).padding(horizontal = 18.dp),
+        Modifier.height(44.dp).clip(RoundedCornerShape(50)).background(if (focused) Color.White else Color(0x2EFFFFFF))
+            .then(if (onTap != null) Modifier.pointerInput(Unit) { detectTapGestures { onTap() } } else Modifier)
+            .padding(horizontal = 18.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, color = if (focused) Color.Black else Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -448,10 +465,11 @@ private enum class GlyphKind { PREV, NEXT, PLAY, PAUSE, QUEUE }
 
 /** A round translucent button with a DRAWN glyph — no emoji. */
 @androidx.compose.runtime.Composable
-private fun RoundGlyph(kind: GlyphKind, focused: Boolean, size: androidx.compose.ui.unit.Dp) {
+private fun RoundGlyph(kind: GlyphKind, focused: Boolean, size: androidx.compose.ui.unit.Dp, onTap: (() -> Unit)? = null) {
     val fg = if (focused) Color.Black else Color.White
     Box(
-        Modifier.size(size).clip(RoundedCornerShape(50)).background(if (focused) Color.White else Color(0x2EFFFFFF)),
+        Modifier.size(size).clip(RoundedCornerShape(50)).background(if (focused) Color.White else Color(0x2EFFFFFF))
+            .then(if (onTap != null) Modifier.pointerInput(Unit) { detectTapGestures { onTap() } } else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         // SF Symbol glyphs (same set as the rest of the app).

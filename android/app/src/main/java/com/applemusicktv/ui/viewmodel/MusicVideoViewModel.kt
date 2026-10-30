@@ -313,6 +313,32 @@ class MusicVideoViewModel @Inject constructor(
      *  between a full video player and an audio-only continuation without a fetch. When disableVideo
      *  is true the secure video decoder is never created (no surface, no library-bleed overlay). */
     @OptIn(UnstableApi::class)
+    /**
+     * The highest video height this display's output protection allows, queried from the Widevine CDM
+     * (API 28+). With no HDCP link Apple refuses protected HD and the player would error at 720p+ then
+     * step down one tier per error (the glitchy "HDCP Error" reload). Capping to SD UP FRONT means the
+     * on-device secure path never requests protected HD, so the error never fires — on phone OR Fire TV
+     * (this MTK panel has no HDCP link). Returns MAX when HDCP is present or the level can't be read.
+     */
+    private fun hdcpCeiling(): Int {
+        if (android.os.Build.VERSION.SDK_INT < 28) return Int.MAX_VALUE
+        return runCatching {
+            val drm = android.media.MediaDrm(C.WIDEVINE_UUID)
+            val level = drm.connectedHdcpLevel
+            drm.close()
+            when (level) {
+                // No link / unknown / no digital output → protected HD is blocked; stay SD.
+                android.media.MediaDrm.HDCP_NONE,
+                android.media.MediaDrm.HDCP_LEVEL_UNKNOWN,
+                android.media.MediaDrm.HDCP_NO_DIGITAL_OUTPUT -> {
+                    Log.w("AMMV", "No HDCP link (level=$level) → capping on-device MV to 480p to avoid the HDCP error")
+                    480
+                }
+                else -> Int.MAX_VALUE   // HDCP_V1+ present → HD allowed
+            }
+        }.getOrDefault(Int.MAX_VALUE)
+    }
+
     private fun buildAndPlay(
         mv: com.applemusicktv.media.MusicVideoResult,
         bearer: String, mut: String,
@@ -365,7 +391,7 @@ class MusicVideoViewModel @Inject constructor(
                     // disableVideo starts the player audio-only — used for the off-Now-Playing
                     // continuation so no secure video decoder (and its lingering overlay) exists.
                     parameters = buildUponParameters()
-                        .setMaxVideoSize(3840, effHeight())
+                        .setMaxVideoSize(3840, minOf(effHeight(), hdcpCeiling()))
                         .setPreferredTextLanguage(null)
                         .setSelectUndeterminedTextLanguage(false)
                         .setDisabledTextTrackSelectionFlags(0)

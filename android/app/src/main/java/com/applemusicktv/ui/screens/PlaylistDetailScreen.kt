@@ -115,13 +115,18 @@ fun PlaylistDetailScreen(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize().background(Color(0xFF0A0A0A))) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize().background(Color(0xFF0A0A0A))) {
+    // Narrow the left panel on a phone / small window so the tracklist keeps room (300dp + 56dp
+    // padding would leave almost nothing for the list on a phone).
+    val narrow = maxWidth < 560.dp
+    val leftW = if (narrow) 160.dp else 300.dp
+    val leftHPad = if (narrow) 16.dp else 28.dp
     Row(modifier = Modifier.fillMaxSize()) {
         // Left panel — artwork + info, same familiar layout as an album (album cover
         // is a touch bigger; here the "year" slot becomes the song count and the
         // artist line becomes the playlist maker).
         Column(
-            modifier = Modifier.width(300.dp).fillMaxHeight().padding(horizontal = 28.dp, vertical = 40.dp),
+            modifier = Modifier.width(leftW).fillMaxHeight().padding(horizontal = leftHPad, vertical = 40.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(

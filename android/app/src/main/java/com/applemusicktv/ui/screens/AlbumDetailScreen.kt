@@ -78,11 +78,18 @@ fun AlbumDetailScreen(
         refocusId = null
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
-    Row(modifier = Modifier.fillMaxSize().padding(48.dp), horizontalArrangement = Arrangement.spacedBy(48.dp)) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    // Scale the fixed TV split down on a phone / narrow window so the tracklist isn't crushed off the
+    // edge (260dp art + 2×48dp padding + 48dp gap = 404dp, more than a phone is wide). Side-by-side
+    // is kept — just sized to fit — which reads fine down to ~360dp.
+    val narrow = maxWidth < 560.dp
+    val artW = if (narrow) 130.dp else 260.dp
+    val pad = if (narrow) 20.dp else 48.dp
+    val gap = if (narrow) 20.dp else 48.dp
+    Row(modifier = Modifier.fillMaxSize().padding(pad), horizontalArrangement = Arrangement.spacedBy(gap)) {
         // Left: artwork + info only
-        Column(modifier = Modifier.width(260.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(modifier = Modifier.size(260.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF1A1A2E))) {
+        Column(modifier = Modifier.width(artW), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(modifier = Modifier.size(artW).clip(RoundedCornerShape(12.dp)).background(Color(0xFF1A1A2E))) {
                 if (album.artworkUrl != null) {
                     AsyncImage(
                         model = album.artworkUrl(520),
