@@ -26,6 +26,9 @@ data class Curator(
 /** A titled row of category tiles (Genres, Moods & Activities, Decades). */
 data class CategoryGroup(val title: String, val items: List<Curator>)
 
+/** Animated-artwork URLs for a song: [square] (1:1, default) and [tall] (portrait, lock-screen). */
+data class MotionUrls(val square: String?, val tall: String?)
+
 data class SearchResults(
     val songs:     List<Song>    = emptyList(),
     val albums:    List<Album>   = emptyList(),
@@ -249,8 +252,10 @@ class MusicRepository @Inject constructor(
         runCatching { directLyrics.getLyrics(songId, direct.storefront, title, artist, durationSec) }
     }
 
-    suspend fun getMotion(songId: String) =
-        if (!useProxy) direct.motion(songId) else runCatching { api.getMotion(songId).video }
+    /** Both animated-artwork variants for a song: square (default) and tall (portrait/lock-screen). */
+    suspend fun getMotion(songId: String): Result<MotionUrls> =
+        if (!useProxy) direct.motion(songId)
+        else runCatching { api.getMotion(songId).let { MotionUrls(it.video, it.videoTall) } }
 
     /** Probe a personalized ra.* station's raw payload (standalone only). */
     suspend fun probeStation(id: String): Result<String> =
@@ -267,7 +272,7 @@ class MusicRepository @Inject constructor(
         when {
             id.startsWith("pl.") || type == "playlists" -> getPlaylistMotion(id).getOrNull()
             type == "albums" || id.startsWith("l.")      -> direct.albumMotion(id).getOrNull()
-            type == "songs"                              -> getMotion(id).getOrNull()
+            type == "songs"                              -> getMotion(id).getOrNull()?.square
             else -> null
         }
     }.getOrNull()

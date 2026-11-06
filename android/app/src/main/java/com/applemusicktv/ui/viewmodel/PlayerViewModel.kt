@@ -149,6 +149,8 @@ data class PlayerState(
     val seekFadeComp:     Boolean         = false,
     val isFullStream:     Boolean         = false,
     val motionUrl:        String?         = null,
+    /** Tall (portrait / lock-screen) animated-artwork variant, used in portrait cover stages. */
+    val motionUrlTall:    String?         = null,
     /** A/V-sync EXTRA the user dials on top of everything. 0 normally; the only value shown in the UI. */
     val lyricsOffsetMs:   Long            = 0L,
     /** Automatic A/V sync: add the Bluetooth delta when a BT output is live. */
@@ -1268,7 +1270,8 @@ class PlayerViewModel @Inject constructor(
                     val res = repo.getMotion(song.id)
                     if (_state.value.currentSong?.id != song.id) return@launch
                     if (res.isSuccess) {
-                        _state.update { it.copy(motionUrl = res.getOrNull()) }
+                        val m = res.getOrNull()
+                        _state.update { it.copy(motionUrl = m?.square, motionUrlTall = m?.tall) }
                         return@launch
                     }
                     kotlinx.coroutines.delay(1500)
@@ -2580,12 +2583,12 @@ class PlayerViewModel @Inject constructor(
 
     private fun loadMotion(songId: String) {
         motionJob?.cancel()
-        _state.update { it.copy(motionUrl = null) }
+        _state.update { it.copy(motionUrl = null, motionUrlTall = null) }
         if (!_state.value.motionArtworkEnabled) return   // off → don't even fetch the motion URL
         motionJob = viewModelScope.launch {
-            repo.getMotion(songId).onSuccess { url ->
+            repo.getMotion(songId).onSuccess { m ->
                 if (_state.value.currentSong?.id == songId)
-                    _state.update { it.copy(motionUrl = url) }
+                    _state.update { it.copy(motionUrl = m.square, motionUrlTall = m.tall) }
             }
         }
     }

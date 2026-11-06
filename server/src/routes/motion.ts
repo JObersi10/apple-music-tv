@@ -34,9 +34,10 @@ motion.get("/:songId", async (c) => {
     );
     const ev = res.data?.data?.[0]?.attributes?.editorialVideo;
     const video = pickMotion(ev);
-    return c.json({ video });
+    const videoTall = pickTall(ev);
+    return c.json({ video, videoTall });
   } catch (e: any) {
-    return c.json({ video: null });
+    return c.json({ video: null, videoTall: null });
   }
 });
 
@@ -80,25 +81,34 @@ motion.get("/card/:type/:id", async (c) => {
       `https://amp-api-edge.music.apple.com/v1/catalog/${sf}/${path}?extend=editorialVideo`,
       { headers },
     );
-    return c.json({ video: pickMotion(res.data?.data?.[0]?.attributes?.editorialVideo) });
+    const ev = res.data?.data?.[0]?.attributes?.editorialVideo;
+    return c.json({ video: pickMotion(ev), videoTall: pickTall(ev) });
   } catch {
-    return c.json({ video: null });
+    return c.json({ video: null, videoTall: null });
   }
 });
 
 /** Pick a square motion video URL from an editorialVideo object. */
-function pickMotion(ev: any): string | null {
+function pickSquare(ev: any): string | null {
   if (!ev) return null;
-  const candidates = [
-    ev.motionSquareVideo1x1,
-    ev.motionDetailSquare,
-    ev.motionSquareVideo3x4, // last resort — non-square but still a loop
-    ev.motionDetailTall,
-  ];
-  for (const cand of candidates) {
+  for (const cand of [ev.motionSquareVideo1x1, ev.motionDetailSquare]) {
     if (cand?.video) return cand.video;
   }
   return null;
+}
+
+/** Apple's TALL (portrait, lock-screen/expanded) animated artwork. 3x4 is the closest fallback. */
+function pickTall(ev: any): string | null {
+  if (!ev) return null;
+  for (const cand of [ev.motionDetailTall, ev.motionSquareVideo3x4, ev.motionTallVideo3x4]) {
+    if (cand?.video) return cand.video;
+  }
+  return null;
+}
+
+/** Best square, falling back to tall so a tall-only album still animates. */
+function pickMotion(ev: any): string | null {
+  return pickSquare(ev) ?? pickTall(ev);
 }
 
 async function resolveAlbumId(

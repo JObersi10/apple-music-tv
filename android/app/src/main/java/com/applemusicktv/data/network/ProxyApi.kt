@@ -214,7 +214,7 @@ data class TranslateRequest(val lines: List<String>, val to: String)
 data class TranslateResponse(val lines: List<String> = emptyList(), val to: String? = null)
 
 @JsonClass(generateAdapter = true)
-data class MotionResponse(val video: String? = null)
+data class MotionResponse(val video: String? = null, val videoTall: String? = null)
 
 @JsonClass(generateAdapter = true)
 data class GenreDto(val id: String, val name: String)

@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -172,7 +173,7 @@ fun NowPlayingScreen(
         val chromeAlpha = 1f - idle
         val backgroundMode = if (screensaverOn && !state.screensaverKeepBackground)
             NowPlayingBackground.BLACK else state.nowPlayingBackground
-        DynamicBackground(artworkUrlTemplate = song?.artworkUrl, songKey = song?.id ?: "", beatAnalyzer = playerVm.beatAnalyzer, beatMultiplier = state.beatIntensity, mode = backgroundMode, playing = state.isPlaying, orbSpeed = state.orbSpeed, reduceMotion = state.reduceMotion, lowPower = state.lowPowerMode)
+        DynamicBackground(artworkUrlTemplate = song?.artworkUrl, songKey = song?.id ?: "", appleBgColor = song?.artworkBgColor, beatAnalyzer = playerVm.beatAnalyzer, beatMultiplier = state.beatIntensity, mode = backgroundMode, playing = state.isPlaying, orbSpeed = state.orbSpeed, reduceMotion = state.reduceMotion, lowPower = state.lowPowerMode)
 
         if (song == null) {
             Box(Modifier.fillMaxSize(), Alignment.Center) {
@@ -408,7 +409,12 @@ fun NowPlayingScreen(
                     // the Fire TV's low-memory killer answers by killing us. onDispose releases it.
                     @Suppress("ConstantConditionIf")
                     if (MOTION_ENABLED && state.motionUrl != null && !state.isInPip && !state.lowPowerMode) {
-                        MotionCover(url = state.motionUrl!!, idle = idle, modifier = Modifier.fillMaxSize())
+                        // In portrait, prefer Apple's TALL animated variant (the lock-screen cover) when we
+                        // have it — it's framed for a portrait stage. Landscape (TV) keeps the square loop.
+                        val portrait = LocalConfiguration.current.orientation ==
+                            android.content.res.Configuration.ORIENTATION_PORTRAIT
+                        val motion = if (portrait) (state.motionUrlTall ?: state.motionUrl!!) else state.motionUrl!!
+                        MotionCover(url = motion, idle = idle, modifier = Modifier.fillMaxSize())
                     }
                 }
 
@@ -1382,21 +1388,43 @@ private fun spreadByValue(colors: List<Color>, n: Int, minGap: Float = 0.13f): L
 // Extracted artwork palettes keyed by artwork URL — survives Now Playing remounts so re-entering the
 // screen shows the song's real colours instantly instead of flashing the seeded (greenish) palette.
 private val paletteCache = java.util.concurrent.ConcurrentHashMap<String, List<Color>>()
+
+/** Apple's artwork bgColor is a 6-hex string (no '#'). Parse to HSV; null if blank/invalid. */
+private fun parseHexToHsv(hex: String?): FloatArray? {
+    val h = hex?.trim()?.removePrefix("#")?.takeIf { it.length == 6 } ?: return null
+    return runCatching {
+        val rgb = android.graphics.Color.parseColor("#$h")
+        FloatArray(3).also { android.graphics.Color.colorToHSV(rgb, it) }
+    }.getOrNull()
+}
 private const val SAT_BOOST = 1.55f
 private const val SAT_FLOOR = 0.55f
 private const val VALUE_CEILING = 0.84f
 
 /** Extracts a dark base color + a vibrant accent color from the artwork. */
 @Composable
-private fun rememberArtworkPalette(artworkUrl: String?, seed: String = ""): List<Color> {
+private fun rememberArtworkPalette(artworkUrl: String?, seed: String = "", appleBgColor: String? = null): List<Color> {
     val context = LocalContext.current
     val fallback = listOf(Color(0xFF0A0A0A), Color(0xFF0D0D0D), Color(0xFF0A0A0A), Color(0xFF111111), Color(0xFF080808), Color(0xFF0D0D0D))
     // A song with NO usable artwork (obscure "internet" library tracks) shouldn't sit on a
     // flat grey backdrop. Derive a stable, muted 6-colour set from a hash of the song id so
     // each one gets its own quiet colour instead — real B&W covers still go grey via the
     // monochrome branch below (they DO produce a bitmap).
-    val seeded = remember(seed) {
-        if (seed.isEmpty()) fallback else {
+    // Apple ships a `bgColor` with most artwork — when we have it, seed from THAT hue instead of a
+    // random hash, so the backdrop starts on the song's real colour instantly (no green-flash, and it
+    // works for tall/editorial covers where a bitmap decode may lag or differ). Extraction still refines.
+    val seeded = remember(seed, appleBgColor) {
+        val appleHsv = parseHexToHsv(appleBgColor)
+        if (appleHsv != null) {
+            val baseHue = appleHsv[0]
+            val hsv = FloatArray(3)
+            List(6) { i ->
+                hsv[0] = (baseHue + (i - 2) * 14f + 360f) % 360f           // tight spread around Apple's hue
+                hsv[1] = (appleHsv[1] * SAT_BOOST).coerceIn(SAT_FLOOR, 1f)
+                hsv[2] = (appleHsv[2].coerceAtMost(VALUE_CEILING) - 0.04f + (i % 3) * 0.05f).coerceIn(0.18f, VALUE_CEILING)
+                Color(android.graphics.Color.HSVToColor(hsv))
+            }
+        } else if (seed.isEmpty()) fallback else {
             val h = (seed.hashCode() and 0x7FFFFFFF)
             val baseHue = (h % 360).toFloat()
             val hsv = FloatArray(3)
@@ -1497,7 +1525,7 @@ private fun rememberArtworkPalette(artworkUrl: String?, seed: String = ""): List
  * Beat energy pulses blob radius and alpha.
  */
 @Composable
-private fun DynamicBackground(artworkUrlTemplate: String?, songKey: String, beatAnalyzer: com.applemusicktv.media.BeatAnalyzer, beatMultiplier: Float = 1f, mode: NowPlayingBackground = NowPlayingBackground.DYNAMIC, playing: Boolean = true, orbSpeed: Float = 1f, reduceMotion: Boolean = false, lowPower: Boolean = false) {
+private fun DynamicBackground(artworkUrlTemplate: String?, songKey: String, appleBgColor: String? = null, beatAnalyzer: com.applemusicktv.media.BeatAnalyzer, beatMultiplier: Float = 1f, mode: NowPlayingBackground = NowPlayingBackground.DYNAMIC, playing: Boolean = true, orbSpeed: Float = 1f, reduceMotion: Boolean = false, lowPower: Boolean = false) {
     // BLACK: plain black, no blobs, no beat. Nothing else to compute.
     if (mode == NowPlayingBackground.BLACK) {
         Box(Modifier.fillMaxSize().background(Color.Black))
@@ -1547,7 +1575,7 @@ private fun DynamicBackground(artworkUrlTemplate: String?, songKey: String, beat
     val band2State = animateFloatAsState(rawBands.getOrElse(2) { 0f }.coerceIn(0f, 1f), bandSpring, label = "treble")
 
     val paletteUrl = artworkUrlTemplate?.replace("{w}", "300")?.replace("{h}", "300")?.replace("{f}", "jpg")
-    val palette = rememberArtworkPalette(paletteUrl, seed = songKey)
+    val palette = rememberArtworkPalette(paletteUrl, seed = songKey, appleBgColor = appleBgColor)
     val animatedStates = palette.mapIndexed { i, c ->
         animateColorAsState(c, tween(1500), label = "blob$i")
     }

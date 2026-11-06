@@ -655,19 +655,28 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
      * Returns null rather than failing — a missing loop is not an error.
      */
     @Suppress("UNCHECKED_CAST")
-    suspend fun motion(songId: String): Result<String?> = runCatching {
-        val catSongId = if (isLibraryId(songId)) catalogIdForSong(songId) ?: return@runCatching null else songId
-        val song = api.catalogSong(storefront, catSongId).data.firstOrNull() ?: return@runCatching null
+    suspend fun motion(songId: String): Result<com.applemusicktv.data.repository.MotionUrls> = runCatching {
+        val none = com.applemusicktv.data.repository.MotionUrls(null, null)
+        val catSongId = if (isLibraryId(songId)) catalogIdForSong(songId) ?: return@runCatching none else songId
+        val song = api.catalogSong(storefront, catSongId).data.firstOrNull() ?: return@runCatching none
         val albumId = song.relationships?.albums?.data?.firstOrNull()?.id
             ?: song.relationships?.catalog?.data?.firstOrNull()?.id
-            ?: return@runCatching null
+            ?: return@runCatching none
         val raw = api.catalogAlbumWithMotion(storefront, albumId)
-        val data = (raw["data"] as? List<*>)?.firstOrNull() as? Map<*, *> ?: return@runCatching null
-        val attrs = data["attributes"] as? Map<*, *> ?: return@runCatching null
-        val video = attrs["editorialVideo"] as? Map<*, *> ?: return@runCatching null
-        val square = (video["motionSquareVideo1x1"] ?: video["motionDetailSquare"]) as? Map<*, *>
-            ?: return@runCatching null
-        ((square["video"] as? String))
+        val data = (raw["data"] as? List<*>)?.firstOrNull() as? Map<*, *> ?: return@runCatching none
+        val attrs = data["attributes"] as? Map<*, *> ?: return@runCatching none
+        val ev = attrs["editorialVideo"] as? Map<*, *> ?: return@runCatching none
+        com.applemusicktv.data.repository.MotionUrls(square = evVideo(ev, "motionSquareVideo1x1", "motionDetailSquare"), tall = evVideo(ev, "motionDetailTall", "motionSquareVideo3x4", "motionTallVideo3x4"))
+    }
+
+    /** First present `.video` string among the given editorialVideo variant keys. */
+    @Suppress("UNCHECKED_CAST")
+    private fun evVideo(ev: Map<*, *>, vararg keys: String): String? {
+        for (k in keys) {
+            val v = (ev[k] as? Map<*, *>)?.get("video") as? String
+            if (v != null) return v
+        }
+        return null
     }
 
     /** Motion artwork for an album card directly (l.* resolves to catalog first). Null if none. */
