@@ -2959,6 +2959,7 @@ class PlayerViewModel @Inject constructor(
                             val stepMs = fadeDurationMs / steps
                             val startVol = oldPlayer.volume
                             var tempoLocked = false
+                            if (amOn) webServer.addLog("AMIX", "fade start: equal-power, probing incoming BPM (out=${outProc?.bpm})")
                             // Hand the beat bus to the incoming song once it's the louder
                             // one. Otherwise the visuals pulse to the outgoing song's tail
                             // (often a quiet outro) for the whole crossfade and read as dead.
@@ -3012,6 +3013,9 @@ class PlayerViewModel @Inject constructor(
                                 }
                                 delay(stepMs)
                             }
+                            // AutoMix: if it never tempo-locked, say why (so the log shows WHY it sounded
+                            // like a plain fade — BPM unknown, or the two tracks were > ±8% apart).
+                            if (amOn && !tempoLocked) webServer.addLog("AMIX", "no tempo lock (equal-power only): out=${outProc?.bpm} in=${inProc?.bpm} — bpm unknown or beyond ±8%")
                             // Guarantee the flip even if the loop exited early / never crossed 0.5.
                             flipDisplay()
                             if (!crossfadeInProgress || crossfadeExo == null) {

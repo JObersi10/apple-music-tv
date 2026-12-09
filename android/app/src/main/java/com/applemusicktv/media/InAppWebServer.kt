@@ -325,8 +325,12 @@ class InAppWebServer @Inject constructor(
     }
 
     private fun status() = """{"hasMUT":${prefs.hasMUT()},"mutLen":${prefs.getMUT().length},"url":"${serverUrl()}","hasCrash":${com.applemusicktv.util.CrashReporter.lastCrash(context) != null}}"""
-    private fun logsJson() = "[${getLogs().joinToString(",") { "\"${it.replace("\"","'")}\"" }}]"
-    private fun netLogsJson() = "[${NetworkLog.getAll().joinToString(",") { "\"${it.replace("\"","'")}\"" }}]"
+    // Proper JSON escaping. The old naive concat only swapped " → ', so any log line with a
+    // backslash, newline, tab or control char (a path, the "\u0000advancing" guard sentinel, etc.)
+    // produced MALFORMED JSON → the :8080 page's JSON.parse threw and the whole app-log view went
+    // blank/stale. org.json.JSONArray escapes everything correctly.
+    private fun logsJson() = org.json.JSONArray(getLogs()).toString()
+    private fun netLogsJson() = org.json.JSONArray(NetworkLog.getAll()).toString()
 
     private fun html(): String {
         val has = prefs.hasMUT()
