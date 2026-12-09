@@ -51,7 +51,6 @@ fun DevMenuScreen(
     val state by vm.state.collectAsState()
     val pstate by playerVm.state.collectAsState()
     var pcIpDraft by remember(state.pcServerIp) { mutableStateOf(state.pcServerIp) }
-    var showDev by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
     var showSignIn by remember { mutableStateOf(false) }
     // PC IP is a press-to-edit button, not a live field: a focused BasicTextField pops the
@@ -65,19 +64,16 @@ fun DevMenuScreen(
             ?.hideSoftInputFromWindow(rootView.windowToken, 0)
     }
 
-    // Live network activity — polled from the shared NetworkLog buffer.
+    // Live network activity — polled from the shared NetworkLog buffer while Settings is open.
     var netLogs by remember { mutableStateOf(emptyList<String>()) }
-    LaunchedEffect(showDev) {
-        while (showDev) { netLogs = vm.networkLogs(); kotlinx.coroutines.delay(1000) }
+    LaunchedEffect(Unit) {
+        while (true) { netLogs = vm.networkLogs(); kotlinx.coroutines.delay(1000) }
     }
 
     // tvOS-style split view: a persistent category sidebar on the left, the selected category's
     // settings in a scrolling pane on the right. Categories are focus-to-select (moving the remote
     // onto one shows its pane), like Apple TV Settings.
-    val categories = buildList {
-        add("Playback"); add("Lyrics"); add("Now Playing"); add("Audio & Sync"); add("System")
-        if (showDev) add("Developer")
-    }
+    val categories = listOf("Playback", "Lyrics", "Now Playing", "Audio & Sync", "System", "Developer", "Logs")
     var selectedCat by rememberSaveable { mutableStateOf(0) }
     if (selectedCat > categories.lastIndex) selectedCat = categories.lastIndex
 
@@ -94,13 +90,6 @@ fun DevMenuScreen(
                 modifier = Modifier.padding(start = 10.dp, bottom = 18.dp))
             categories.forEachIndexed { i, label ->
                 SidebarItem(label, selected = selectedCat == i) { selectedCat = i }
-            }
-            Spacer(Modifier.height(18.dp))
-            // Reveal / hide the Developer category. selectOnFocus=false — merely highlighting it must
-            // NOT toggle it (that was the "focusing opens it" finnicky bug); only an OK press does.
-            SidebarItem(if (showDev) "Hide Developer" else "Developer…", selected = false, muted = true, selectOnFocus = false) {
-                showDev = !showDev
-                if (showDev) selectedCat = categories.size   // jump to the newly-added Developer pane
             }
         }
 
@@ -478,13 +467,20 @@ fun DevMenuScreen(
                         Text("Active: ${state.pcServerIp}:3000", fontSize = 10.sp, color = Color(0xFF6BCB77), fontFamily = FontFamily.Monospace)
                 }
 
-                // ── LOGS (app + network) ──────────────────────────────────
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    SectionLabel("Logs")
+                SectionLabel("Danger Zone")
+                ActionBtn("Reset App", Color(0xFF4A1414)) { confirmReset = true }
+                Text("Wipes token, pins & settings, then restarts.", fontSize = 10.sp, color = Color(0xFF775555))
+                Spacer(Modifier.height(20.dp))
+          }
+
+          if (cat == "Logs") {
+                // Dedicated Logs pane — the full app + network log, remote-friendly (one scroll area).
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     ActionBtn("Clear", Color(0xFF2A2A2A), small = true) { vm.clearLogs() }
+                    Text("App (grey/colour) + network (blue), newest first", fontSize = 11.sp, color = Color(0xFF777777))
                 }
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth().height(300.dp)
+                    modifier = Modifier.fillMaxWidth().height(560.dp)
                         .background(Color(0xFF0D0D0D), RoundedCornerShape(8.dp)).padding(12.dp),
                     reverseLayout = true,
                     verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -500,13 +496,8 @@ fun DevMenuScreen(
                             }, lineHeight = 13.sp)
                     }
                 }
-
                 SectionLabel("Bug Report")
                 BugReportRow(state.webServerUrl)
-
-                SectionLabel("Danger Zone")
-                ActionBtn("Reset App", Color(0xFF4A1414)) { confirmReset = true }
-                Text("Wipes token, pins & settings, then restarts.", fontSize = 10.sp, color = Color(0xFF775555))
                 Spacer(Modifier.height(20.dp))
           }
         }
