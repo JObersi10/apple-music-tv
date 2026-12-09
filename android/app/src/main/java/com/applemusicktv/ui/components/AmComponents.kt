@@ -325,8 +325,15 @@ fun AmContextMenu(
     LaunchedEffect(title) { runCatching { firstFocus.requestFocus() } }
     // Touch has no opening OK key-release to swallow (the menu opened on a pointer long-press), so the
     // key-up path below never arms it — a tap would silently do nothing. Arm after a short delay as a
-    // fallback: it outlasts the D-pad long-press release yet is far shorter than the time to read + tap.
-    LaunchedEffect(title) { kotlinx.coroutines.delay(350); armed = true }
+    // fallback. CRITICAL: only on a TOUCH device. On a D-pad/remote the timer was arming the menu while
+    // OK was STILL HELD down (a long-press held > 350 ms), so the eventual OK-release passed through and
+    // auto-fired row 1 — "hold too long in Search → it picks the first option". The key-up guard below
+    // eats the opening OK-release at ANY hold length, so D-pad needs no timer; gating it to touch keeps
+    // taps working without re-introducing the auto-fire on remotes.
+    val inputMode = androidx.compose.ui.platform.LocalInputModeManager.current
+    LaunchedEffect(title) {
+        if (inputMode.inputMode == androidx.compose.ui.input.InputMode.Touch) { kotlinx.coroutines.delay(350); armed = true }
+    }
     fun isOk(k: Key) = k == Key.DirectionCenter || k == Key.Enter || k == Key.NumPadEnter
     // Resolve Apple's {w}x{h}bb.{f} template so the header art shows on every path (library rows
     // carry the raw template; catalog cards arrive pre-resolved — the replace is a no-op there).

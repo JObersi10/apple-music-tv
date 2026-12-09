@@ -329,17 +329,16 @@ fun NowPlayingScreen(
                 npContentFade.animateTo(1f, tween(450))
             }
             Column(
-                // Idle breathe on the WHOLE group (cover + title + artist + controls) so they move and
-                // grow together — grow 1.03 + drift down 40dp. The motion video can't follow a Compose
-                // layer, so instead of fighting to transform the surface (it kept drifting off), the
-                // MotionCover simply FADES OUT as idle rises — leaving the static cover, which breathes
-                // perfectly with the column. No surface transform, nothing to drift.
+                // Idle breathe. The group MOVES UP together (translate only) so title/artist/controls
+                // ride with the cover; the GROW (scale) lives on the cover Box alone — about the Box's
+                // OWN centre. That split is what finally lets the motion SurfaceView follow: a SurfaceView
+                // ignores this Compose layer, so MotionCover replicates the SAME scale (about its centre)
+                // + the SAME translate on its own view. Because both the static cover and the surface now
+                // scale about the identical centre (the cover's), they land exactly on each other — the
+                // old drift came from scaling about the whole COLUMN's centre, which the surface couldn't
+                // match. Translate-here + scale-on-the-Box = zero drift.
                 modifier = Modifier.width(npColW).fillMaxHeight().padding(vertical = 8.dp)
-                    .graphicsLayer {
-                        val s = 1f + 0.03f * idle
-                        scaleX = s; scaleY = s
-                        translationY = 40.dp.toPx() * idle
-                    },
+                    .graphicsLayer { translationY = 40.dp.toPx() * idle },
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -361,6 +360,10 @@ fun NowPlayingScreen(
                 Box(
                     modifier = Modifier
                         .size(npCoverSz)
+                        // GROW about the Box's own centre (pivot defaults to centre). The MotionCover
+                        // SurfaceView applies this same scale about its own centre, so video + static
+                        // cover stay locked together through the breathe.
+                        .graphicsLayer { val s = 1f + 0.03f * idle; scaleX = s; scaleY = s }
                         .clip(RoundedCornerShape(if (state.artworkRounded) 18.dp else 0.dp))
                         .background(Color(0xFF1A1A2E)),
                 ) {
@@ -1184,7 +1187,11 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
         tween(550, easing = androidx.compose.animation.core.FastOutSlowInEasing),
         label = "motionFade",
     )
-    val effAlpha = (readyFade * (1f - idle)).coerceIn(0f, 1f)
+    // The video now FOLLOWS the breathe (scale+translate applied to the SurfaceView's own view below),
+    // so it no longer needs to fade out on idle — it stays fully visible and moves with the cover.
+    val effAlpha = readyFade.coerceIn(0f, 1f)
+    val breatheShiftPx = with(androidx.compose.ui.platform.LocalDensity.current) { 40.dp.toPx() }
+    val breatheScale = 1f + 0.03f * idle
 
     // SurfaceView renders on its own hardware overlay plane — nearly free on the GPU (TextureView had to
     // composite every frame → ~7fps here). setZOrderMediaOverlay keeps it above the window background but
@@ -1197,8 +1204,9 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
                 // dim + an opaque static cover, both of which sit over the media-overlay plane and hid
                 // the motion → it looked like it fell back to static. On-top keeps the motion visible.
                 if (onTop) setZOrderOnTop(true) else setZOrderMediaOverlay(true)
-                // Overscan a hair so the decoder's uninitialised bottom chroma row (a green line on this
-                // MTK hardware decoder) falls outside the view bounds and is clipped, like the static cover.
+                // Overscan a hair (1.04) so the decoder's uninitialised bottom chroma row (a green line on
+                // this MTK hardware decoder) falls outside the view bounds and is clipped, like the static
+                // cover. The breathe scale rides ON TOP of that overscan.
                 scaleX = 1.04f; scaleY = 1.04f
                 exo.setVideoSurfaceView(this)
                 alpha = effAlpha
@@ -1206,7 +1214,11 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
         },
         update = { view ->
             if (onTop) view.setZOrderOnTop(true) else view.setZOrderMediaOverlay(true)
-            view.scaleX = 1.04f; view.scaleY = 1.04f
+            // Match the cover's breathe: scale about the view's OWN centre + the group's upward shift.
+            // Pivot must be the centre or the scale would splay from the top-left and drift off the cover.
+            if (view.width > 0 && view.height > 0) { view.pivotX = view.width / 2f; view.pivotY = view.height / 2f }
+            view.scaleX = 1.04f * breatheScale; view.scaleY = 1.04f * breatheScale
+            view.translationY = breatheShiftPx * idle
             exo.setVideoSurfaceView(view); view.alpha = effAlpha
         },
         modifier = modifier,
