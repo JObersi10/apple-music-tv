@@ -103,6 +103,23 @@ home.get("/", async (c) => {
     } catch (e: any) {
       console.warn("[home] recommendations failed:", e?.response?.status, e?.message);
     }
+
+    // Heavy Rotation — the albums/playlists you've played most (off your Apple play history). Same
+    // shelf Apple's Home shows. Skip stations (not playable as cards yet). Guarded so a miss won't
+    // break the feed. (This is also why playback reporting matters — it's what fills this list.)
+    try {
+      const res = await axios.get(`${APPLE}/v1/me/history/heavy-rotation`, {
+        params: { limit: 20 }, headers: h,
+      });
+      const items = (res.data?.data ?? []).map((item: any) => {
+        if (item.type?.includes("album"))    { const a = normaliseAlbum(item); return a.artworkUrl ? a : null; }
+        if (item.type?.includes("playlist")) { const p = normalisePlaylist(item); return p.artworkUrl ? { ...p, title: p.name, artistName: p.curatorName, type: "playlists" } : null; }
+        return null;
+      }).filter(Boolean);
+      if (items.length > 0) sections.push({ title: "Heavy Rotation", albums: items });
+    } catch (e: any) {
+      console.warn("[home] heavy-rotation failed:", e?.response?.status, e?.message);
+    }
   }
 
   // "Find Your Mood" — Apple's Moods & Activities editorial room, same shelf the web Home shows

@@ -56,6 +56,14 @@ class MusicRepository @Inject constructor(
      */
     private val useProxy get() = serverPrefs.serverReachable && !standalonePrefs.isEnabled()
 
+    /** Love (1) / Dislike (-1) / clear (0) a song (or album/playlist). Proxy path for now; a
+     *  standalone (direct amp-api) mirror is a TODO. Returns false if it couldn't reach the server. */
+    suspend fun setRating(id: String, type: String, value: Int): Boolean {
+        if (!useProxy) return false
+        return runCatching { api.setRating(type, id, com.applemusicktv.data.network.RatingBody(value)); true }
+            .getOrDefault(false)
+    }
+
     private val _authErrorFlow = MutableSharedFlow<Unit>(replay = 0, extraBufferCapacity = 1)
     val authErrorFlow: SharedFlow<Unit> = _authErrorFlow
 

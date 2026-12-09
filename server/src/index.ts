@@ -17,6 +17,7 @@ import homeRoutes from "./routes/home"
 import browseRoutes from "./routes/browse"
 import { identifyRoutes } from "./routes/identify"
 import { translateRoutes } from "./routes/translate"
+import { ratingsRoutes } from "./routes/ratings"
 
 export const music = new AppleMusic({ region: Region.US, authType: AuthType.Scraped })
 await music.init()
@@ -83,6 +84,7 @@ app.route("/api/home",      homeRoutes)
 app.route("/api/browse",    browseRoutes)
 app.route("/api/identify",  identifyRoutes)
 app.route("/api/translate", translateRoutes)
+app.route("/api/ratings",   ratingsRoutes)
 
 app.onError((err, c) => {
   console.error(err)

@@ -626,6 +626,20 @@ class PlayerViewModel @Inject constructor(
         autoMixPrefs.setEnabled(next)   // StateFlow collector mirrors it into the field + state
     }
 
+    /** Love (1) / Dislike (-1) a song — reports the rating to Apple (tunes recommendations). */
+    fun rateSong(song: com.applemusicktv.data.model.Song, value: Int) {
+        logAction("rate ${song.id} = $value")
+        viewModelScope.launch {
+            val ok = repo.setRating(song.id, "songs", value)
+            toast(when {
+                !ok        -> "Couldn't rate — need the server"
+                value > 0  -> "Loved “${song.title}”"
+                value < 0  -> "Disliked “${song.title}”"
+                else       -> "Rating cleared"
+            })
+        }
+    }
+
     /**
      * Orpheon-style tempo lock: stretch ONLY the incoming track to the outgoing one's tempo, trying
      * half/same/double time and keeping the speed closest to 1×, but only if it lands within

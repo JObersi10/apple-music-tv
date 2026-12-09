@@ -414,6 +414,10 @@ fun CardContextMenu(
             add(AmMenuAction("Play Next", Glyph.PLAY_NEXT) { playerVm.playNext(song); onDismiss() })
             add(AmMenuAction("Add to Queue", Glyph.QUEUE_ADD) { playerVm.addToQueue(song); onDismiss() })
             if (isSong) add(AmMenuAction("Add to…", Glyph.ADD_TO) { addTo = true })
+            if (isSong) {
+                add(AmMenuAction("Love", Glyph.STAR) { playerVm.rateSong(song, 1); onDismiss() })
+                add(AmMenuAction("Dislike", Glyph.CLOSE) { playerVm.rateSong(song, -1); onDismiss() })
+            }
         }
         if (showGoToArtist) artistId?.takeIf { it.isNotBlank() }?.let { aid ->
             add(AmMenuAction("Go to Artist", Glyph.ARTIST) { onArtist(aid); onDismiss() })

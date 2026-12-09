@@ -4,6 +4,9 @@ import com.squareup.moshi.JsonClass
 import retrofit2.http.*
 
 @JsonClass(generateAdapter = true)
+data class RatingBody(val value: Int)
+
+@JsonClass(generateAdapter = true)
 data class SongDto(
     val id:             String,
     val type:           String       = "songs",
@@ -288,6 +291,10 @@ interface ProxyApi {
 
     @GET("api/songs/{id}")
     suspend fun getSong(@Path("id") id: String): SongDto
+
+    // Love (value 1) / Dislike (value -1) / clear (0). X-Music-User-Token added by the OkHttp interceptor.
+    @retrofit2.http.PUT("api/ratings/{type}/{id}")
+    suspend fun setRating(@Path("type") type: String, @Path("id") id: String, @Body body: RatingBody)
 
     @GET("api/songs")
     suspend fun getSongs(@Query("ids") ids: String): SongsResponse
