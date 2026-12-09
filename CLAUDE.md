@@ -413,7 +413,15 @@ Earlier reasoning (gamdl 5.x source + our own `stream.ts`), now confirmed by the
 **Branch** `feat/radio-artist-shazam-v2`. **Build = CI GitHub** (push → Actions builds the APK + rolling `dev` pre-release). **Install target = Fire TV `192.168.1.246`** (`adb connect 192.168.1.246:5555` — IP changes). Local SDK is on the **SABRENT** external drive (connected) — local `compileDebugKotlin`/`assembleDebug` work; watch the stale-cache memory `gradle-stale-cache-external-drive`. Server was last on the Mac `192.168.1.42:3000`.
 
 ### UPDATED HANDOFF (motion cover + automix + logger session) — read this, it's the freshest state
-**Commits on `feat/radio-artist-shazam-v2` this session (all pushed, CI green):** `edf85a2` AutoMix+double-play+ACT logger · `8cbc85c` AlbumDetailViewModel `MotionUrls`→String build fix (clean build caught what SABRENT incremental hid) · `209d0b3` motion-cover-follows-breathe (v1) + long-press-all-menus + gradle speed flags · `c102092` motion cover grow-only (dropped the translate) + AutoMix fires with crossfade off · **(pending build `bhwgow1w6`)** AutoMix fade-start/no-lock logging + `:8080` logsJson proper escaping.
+**Commits on `feat/radio-artist-shazam-v2` this session (all pushed, CI green):** `edf85a2` AutoMix+double-play+ACT logger · `8cbc85c` AlbumDetailViewModel `MotionUrls`→String build fix (clean build caught what SABRENT incremental hid) · `209d0b3` motion-cover-follows-breathe (v1) + long-press-all-menus + gradle speed flags · `c102092` motion cover grow-only (dropped the translate) + AutoMix fires with crossfade off · `e10ecef` AutoMix fade/no-lock logging + `:8080` logsJson proper JSON escaping · `11bc44e` **Settings redesign — Developer is now a normal focus-to-select category (killed the finicky "Developer…" reveal row) + new "Logs" category holds the full app+network log + Bug Report; Developer pane trimmed to Account/Connection/Danger Zone** (CONFIRM on device) · `1ac5ac9` docs: play-activity scrobble endpoint found.
+
+**NEW FEATURE LEADS (from the official APK + amp-api scan, 2026-12-09) — worth building:**
+- **Love / Dislike (Favorite) a song** — dex has `LIKE_STATE_DISLIKED`/`DISLIKE`/`AddToFavorites`; amp-api `PUT /v1/me/ratings/songs/{id}` body `{"type":"rating","attributes":{"value":1}}` (1=love, -1=dislike). Dislike tunes recommendations. Easy: a ··· menu action (we already do add-to-library/playlist) + a small server route + standalone mirror. HIGH value.
+- **Recently Played (tracks) shelf** — `GET /v1/me/recent/played/tracks` (dedicated), plus `/v1/me/recent/radio-stations`. A Home shelf.
+- **Heavy Rotation shelf** — amp-api `/v1/me/history/heavy-rotation` (most-played). A Home shelf.
+- **Richer recs** — `/v1/me/recommendations/modules` + `/v1/me/recommendations/suggested` (we use `/me/recommendations`).
+- **Scrobble / play reporting** — endpoint found (see roadmap item in the Mobile-app section); the big one, needs proto+headers+live test.
+- (Social `/v1/me/social/profile` exists but is niche for a lean-back TV.)
 
 **Install:** `adb install --no-streaming -r app/build/outputs/apk/debug/app-debug.apk` to `192.168.1.246` — the box is near-full, PLAIN streamed install fails "not enough space"; `--no-streaming` works (memory `firetv-full-storage-install`). Build fast path now: DAEMON (drop `--no-daemon`) + gradle.properties flags = ~1-3 min incremental.
 
