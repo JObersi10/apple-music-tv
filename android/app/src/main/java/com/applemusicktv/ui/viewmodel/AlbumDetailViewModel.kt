@@ -61,7 +61,7 @@ class AlbumDetailViewModel @Inject constructor(
                 val tracksD  = async { repo.getAlbumTracks(albumId) }
                 val relatedD = async { repo.getRelatedAlbums(albumId) }
                 val tracks = tracksD.await().getOrDefault(emptyList())
-                val motionUrl = tracks.firstOrNull()?.id?.let { repo.getMotion(it).getOrNull() }
+                val motionUrl = tracks.firstOrNull()?.id?.let { repo.getMotion(it).getOrNull() }?.let { it.square ?: it.tall }
                 val album = albumD.await().getOrNull()
                 // Album music videos via the dedicated repo path (proxy route, or artist-feed
                 // derivation on standalone). Best-effort — never fails the page.
