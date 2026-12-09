@@ -2847,7 +2847,10 @@ class PlayerViewModel @Inject constructor(
                     nextIdx >= s.queue.size && s.queue.size > 1
                 val hasNext = s.repeatMode != RepeatMode.One &&
                     (s.userQueue.isNotEmpty() || nextIdx < s.queue.size || wrapsToStart)
-                if (dur > 0 && remaining in 1..crossfadeDurationMs && hasNext && s.crossfadeEnabled) {
+                // AutoMix runs its own beat-matched transition independently of the plain crossfade
+                // toggle — so it fires even when crossfade is OFF (keeps the two features separate; this
+                // is why AutoMix "did nothing" before: the fade was gated on crossfadeEnabled alone).
+                if (dur > 0 && remaining in 1..crossfadeDurationMs && hasNext && (s.crossfadeEnabled || autoMixEnabled)) {
                     val nextSong = s.userQueue.firstOrNull()
                         ?: s.queue.getOrNull(nextIdx)
                         ?: s.queue.firstOrNull().takeIf { wrapsToStart }

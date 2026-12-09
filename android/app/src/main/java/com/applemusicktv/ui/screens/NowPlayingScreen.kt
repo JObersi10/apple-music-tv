@@ -329,16 +329,14 @@ fun NowPlayingScreen(
                 npContentFade.animateTo(1f, tween(450))
             }
             Column(
-                // Idle breathe. The group MOVES UP together (translate only) so title/artist/controls
-                // ride with the cover; the GROW (scale) lives on the cover Box alone — about the Box's
-                // OWN centre. That split is what finally lets the motion SurfaceView follow: a SurfaceView
-                // ignores this Compose layer, so MotionCover replicates the SAME scale (about its centre)
-                // + the SAME translate on its own view. Because both the static cover and the surface now
-                // scale about the identical centre (the cover's), they land exactly on each other — the
-                // old drift came from scaling about the whole COLUMN's centre, which the surface couldn't
-                // match. Translate-here + scale-on-the-Box = zero drift.
-                modifier = Modifier.width(npColW).fillMaxHeight().padding(vertical = 8.dp)
-                    .graphicsLayer { translationY = 40.dp.toPx() * idle },
+                // Idle breathe = GROW ONLY, no translate. The GROW (scale) lives on the cover Box alone,
+                // about the Box's OWN centre, and MotionCover replicates that exact scale about the
+                // SurfaceView's own centre — same centre both sides = the video stays locked on the static
+                // cover. A *translate* was tried and broke it: moving the whole group shifts the static
+                // cover fine (the Box moves as one filled unit) but pushes the fixed video frame down past
+                // its fill, exposing the black Box top (a black bar). So: no group translate at all — the
+                // cover just grows in place; the controls fade (they don't need the cover to move).
+                modifier = Modifier.width(npColW).fillMaxHeight().padding(vertical = 8.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -1190,7 +1188,6 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
     // The video now FOLLOWS the breathe (scale+translate applied to the SurfaceView's own view below),
     // so it no longer needs to fade out on idle — it stays fully visible and moves with the cover.
     val effAlpha = readyFade.coerceIn(0f, 1f)
-    val breatheShiftPx = with(androidx.compose.ui.platform.LocalDensity.current) { 40.dp.toPx() }
     val breatheScale = 1f + 0.03f * idle
 
     // SurfaceView renders on its own hardware overlay plane — nearly free on the GPU (TextureView had to
@@ -1214,11 +1211,13 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
         },
         update = { view ->
             if (onTop) view.setZOrderOnTop(true) else view.setZOrderMediaOverlay(true)
-            // Match the cover's breathe: scale about the view's OWN centre + the group's upward shift.
-            // Pivot must be the centre or the scale would splay from the top-left and drift off the cover.
+            // Match the cover's GROW: scale about the view's OWN centre (same centre as the Box's scale),
+            // so the video stays locked on the static cover. Pivot must be the centre or the scale would
+            // splay from the top-left and drift off. NO translate — a group translate exposed the black
+            // Box top under the video (see the Column comment); the cover only grows in place.
             if (view.width > 0 && view.height > 0) { view.pivotX = view.width / 2f; view.pivotY = view.height / 2f }
             view.scaleX = 1.04f * breatheScale; view.scaleY = 1.04f * breatheScale
-            view.translationY = breatheShiftPx * idle
+            view.translationY = 0f
             exo.setVideoSurfaceView(view); view.alpha = effAlpha
         },
         modifier = modifier,
