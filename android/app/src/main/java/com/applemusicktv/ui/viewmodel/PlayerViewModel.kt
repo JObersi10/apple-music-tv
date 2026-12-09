@@ -54,6 +54,8 @@ enum class RepeatMode { Off, One, All }
 
 /** Rebuffers on one song before standalone is abandoned for it. */
 private const val STUTTER_LIMIT = 3
+/** AutoMix: max speed stretch of the incoming track to tempo-match (Orpheon uses 0.08 = ±8 %). */
+private const val AM_MAX_STRETCH = 0.08f
 /** Sleep timer eases the volume down over this window before pausing. */
 private const val SLEEP_FADE_MS = 5_000L
 
@@ -170,6 +172,8 @@ data class PlayerState(
     val beatIntensity:    Float           = 1.0f,
     val userQueue:        List<Song>      = emptyList(),
     val crossfadeEnabled: Boolean         = true,
+    /** AutoMix: beat-matched, equal-power crossfade. Default OFF — see [com.applemusicktv.data.AutoMixPreferences]. */
+    val autoMixEnabled:  Boolean          = false,
     /** A crossfade is underway (fade loop running, before the display flips). The lyrics panel uses
      *  this to fade the OUTGOING song's lyrics out the instant the crossfade starts, instead of
      *  leaving them scrolling until the midpoint display flip. */
@@ -250,6 +254,7 @@ class PlayerViewModel @Inject constructor(
     private val appleClient: AppleDirectClient,
     private val lyricsOffsetPrefs: LyricsOffsetPreferences,
     private val crossfadePrefs: com.applemusicktv.data.CrossfadePreferences,
+    private val autoMixPrefs: com.applemusicktv.data.AutoMixPreferences,
     private val onboardingPrefs: com.applemusicktv.data.OnboardingPreferences,
     private val standalonePrefs: com.applemusicktv.data.StandalonePreferences,
     private val cachePrefs: com.applemusicktv.data.CachePreferences,
@@ -363,6 +368,10 @@ class PlayerViewModel @Inject constructor(
     private var crossfadeInProgress = false
     /** Mirrors [crossfadePrefs] — read on the polling thread, so keep it a plain field. */
     @Volatile private var crossfadeDurationMs = com.applemusicktv.data.CrossfadePreferences.DEFAULT_MS
+    /** Mirrors [autoMixPrefs] — read on the polling thread. */
+    @Volatile private var autoMixEnabled = false
+    /** The incoming player a tempo-lock speed was applied to; [restoreAutoMixSpeed] glides it back to 1×. */
+    @Volatile private var amSpeedPlayer: ExoPlayer? = null
     private var crossfadeExo: ExoPlayer? = null
     private var cfExoErrListener: Player.Listener? = null  // stored so STATE_ENDED snap can remove it
     private var preloadedForSongId: String? = null
@@ -603,6 +612,53 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             crossfadePrefs.durationMs.collect { crossfadeDurationMs = it }
         }
+        viewModelScope.launch {
+            autoMixPrefs.enabled.collect { on ->
+                autoMixEnabled = on
+                _state.update { it.copy(autoMixEnabled = on) }
+            }
+        }
+    }
+
+    fun toggleAutoMix() {
+        val next = !autoMixEnabled
+        logAction("toggleAutoMix → $next")
+        autoMixPrefs.setEnabled(next)   // StateFlow collector mirrors it into the field + state
+    }
+
+    /**
+     * Orpheon-style tempo lock: stretch ONLY the incoming track to the outgoing one's tempo, trying
+     * half/same/double time and keeping the speed closest to 1×, but only if it lands within
+     * [AM_MAX_STRETCH]. Returns the speed to apply to the incoming player, or null for no lock
+     * (then it's just an equal-power fade). Both BPMs are already folded into one octave.
+     */
+    private fun autoMixSpeed(outBpm: Float, inBpm: Float): Float? {
+        if (outBpm <= 1f || inBpm <= 1f) return null
+        var best = Float.MAX_VALUE
+        for (m in floatArrayOf(0.5f, 1f, 2f)) {
+            val s = outBpm / (inBpm * m)
+            if (kotlin.math.abs(s - 1f) < kotlin.math.abs(best - 1f)) best = s
+        }
+        return if (best in (1f - AM_MAX_STRETCH)..(1f + AM_MAX_STRETCH)) best else null
+    }
+
+    /** Glide [amSpeedPlayer] back to its own tempo (1×) over ~4 s after it becomes the main player. */
+    private fun restoreAutoMixSpeed() {
+        val p = amSpeedPlayer ?: return
+        amSpeedPlayer = null
+        if (player !== p) return
+        viewModelScope.launch {
+            val from = runCatching { p.playbackParameters.speed }.getOrDefault(1f)
+            if (kotlin.math.abs(from - 1f) < 0.001f) return@launch
+            val n = 40
+            repeat(n) { i ->
+                if (player !== p) return@launch
+                val f = (i + 1f) / n
+                runCatching { p.setPlaybackParameters(androidx.media3.common.PlaybackParameters(from + (1f - from) * f)) }
+                delay(100)
+            }
+            runCatching { if (player === p) p.setPlaybackParameters(androidx.media3.common.PlaybackParameters(1f)) }
+        }
     }
 
     fun setLyricsOffset(ms: Long) {
@@ -723,6 +779,7 @@ class PlayerViewModel @Inject constructor(
                         cfExo.volume = 1f
                         player = cfExo
                         promoteCrossfadeBeat()
+                        restoreAutoMixSpeed()   // if the fade tempo-locked cfExo, glide it back to 1×
                         cfExoErrListener?.let { cfExo.removeListener(it) }; cfExoErrListener = null
                         cfExo.addListener(this)
                         webServer.addLog("CFXO", "snap done cfExo.isPlaying=${cfExo.isPlaying} state=${cfExo.playbackState}")
@@ -1319,6 +1376,13 @@ class PlayerViewModel @Inject constructor(
         val s = _state.value
         val pos = player.currentPosition
         webServer.addLog("ADV", "advanceQueue pos=${pos}ms from=${s.currentSong?.title} idx=${s.queueIndex}/${s.queue.size}")
+        // Claim the advance NOW, before any async work. The exhausted-queue branch below fetches
+        // related songs over the network and only calls playQueueItem (which sets awaitingSongStart)
+        // when it returns — so without this, STATE_ENDED keeps polling and re-fires advanceQueue every
+        // ~500ms during the fetch → the next track gets started/paused/restarted several times ("had to
+        // press play twice"). The sentinel makes the pollProgress guard (awaitingSongStart == null) hold
+        // until the next item is genuinely playing; playQueueItem overwrites it with the real song id.
+        awaitingSongStart = "\u0000advancing"
         if (s.sleepAfterSong) { _state.update { it.copy(sleepAfterSong = false) }; player.stop(); webServer.addLog("SLEEP", "sleepAfterSong — stopped"); return }
         // Repeat one: replay current
         if (s.repeatMode == RepeatMode.One) { playQueueItem(s.queueIndex, skipFadeIn = true); return }
@@ -1561,6 +1625,10 @@ class PlayerViewModel @Inject constructor(
         crossfadeInProgress = false
         crossfadeExo?.let { cfExoErrListener?.let { l -> it.removeListener(l) }; try { it.stop(); it.release() } catch (_: Exception) {} }
         crossfadeExo = null; cfExoErrListener = null
+        // AutoMix: a user-driven selection cancels any pending tempo-glide, and the reused player must
+        // not inherit a crossfade's ≤8% speed. (No-op when AutoMix never ran — speed is already 1×.)
+        amSpeedPlayer = null
+        runCatching { if (player.playbackParameters.speed != 1f) player.setPlaybackParameters(androidx.media3.common.PlaybackParameters(1f)) }
 
         val song = q[idx]
         if (song.id in unavailableSongIds) {
@@ -2182,13 +2250,25 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    /** User/controller action log — a single "ACT" tag so every button press is visible together on
+     *  the :8080 / :8081 logs (filter for ACT). Pure logging; changes no behaviour. */
+    fun logAction(a: String) = webServer.addLog("ACT", a)
+
     fun pause() {
+        logAction("pause pwr=${player.playWhenReady} state=${player.playbackState}")
         if (crossfadeInProgress) collapseCrossfade(resumePlaying = false)
         player.pause()
     }
     fun togglePlayPause() {
+        logAction("togglePlayPause pwr=${player.playWhenReady} state=${player.playbackState} cf=$crossfadeInProgress restore=${pendingRestore != null}")
         // First play after a restore actually LOADS the stashed track (deferred so nothing auto-starts).
         if (pendingRestore != null) { startPendingRestore(); return }
+        // Queue genuinely ended (repeat off, nothing more to advance to) — the player sits in ENDED and
+        // a plain play() is a no-op, so the first press did nothing and you had to press again. Restart
+        // the current track from 0 instead.
+        if (!crossfadeInProgress && player.playbackState == Player.STATE_ENDED) {
+            player.seekTo(0L); player.play(); _state.update { it.copy(progressMs = 0L) }; return
+        }
         // Mid-crossfade there are two players; fold to the incoming one first so pause/resume act on
         // a single player and the audio actually stops. Preserve intent from either player's state.
         if (crossfadeInProgress) {
@@ -2208,6 +2288,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun next() {
+        logAction("next radio=$radioActive idx=${_state.value.queueIndex} userQueue=${_state.value.userQueue.size}")
         if (radioActive) return   // live radio is a single continuous stream — no skipping
         val s = _state.value
         webServer.addLog("NAV", "next() pos=${player.currentPosition}ms idx=${s.queueIndex} userQueue=${s.userQueue.size}")
@@ -2230,6 +2311,7 @@ class PlayerViewModel @Inject constructor(
         }
     }
     fun prev() {
+        logAction("prev radio=$radioActive pos=${player.currentPosition}ms idx=${_state.value.queueIndex}")
         if (radioActive) return   // live radio — no skipping back
         val s = _state.value
         val pos = player.currentPosition
@@ -2264,6 +2346,7 @@ class PlayerViewModel @Inject constructor(
      * from the stale anchor and the active lyric line + timestamp don't jump with the audio.
      */
     fun seekToMs(ms: Long) {
+        logAction("seekToMs ${ms}ms")
         val target = ms.coerceAtLeast(0L)
         player.seekTo(target)
         _state.update { it.copy(progressMs = target) }
@@ -2802,6 +2885,9 @@ class PlayerViewModel @Inject constructor(
                         val cfStandalone = useStandalone()
                         val cfExo = buildCrossfadeExo().also { e ->
                             e.volume = 0f
+                            // AutoMix: let the incoming player's beat proc run (onset-only) during the
+                            // vol-0 lead so we have its BPM to tempo-match. buildCrossfadeExo just set cfProc.
+                            if (autoMixEnabled) cfProc?.probe = true
                             if (!cfStandalone) {
                                 e.setMediaItem(buildMediaItem(nextSong, repo.streamUrl(nextSong.id)))
                                 e.prepare()
@@ -2858,10 +2944,18 @@ class PlayerViewModel @Inject constructor(
                         // this both jobs drive the same player's volume — one up, one
                         // down — and the old job is orphaned when the field is reassigned.
                         fadeJob?.cancel()
+                        // AutoMix: equal-power fade + tempo-lock the incoming track. Captured here so
+                        // the fade loop reads a stable snapshot. outProc = the player we're fading OUT
+                        // (currently the active beat proc); cfProc = the incoming one, measuring its BPM
+                        // during this lead because we set probe=true above. Nothing below runs when off.
+                        val amOn = autoMixEnabled
+                        val outProc = mainProc
+                        val inProc = cfProc
                         fadeJob = viewModelScope.launch {
                             val steps = 50
                             val stepMs = fadeDurationMs / steps
                             val startVol = oldPlayer.volume
+                            var tempoLocked = false
                             // Hand the beat bus to the incoming song once it's the louder
                             // one. Otherwise the visuals pulse to the outgoing song's tail
                             // (often a quiet outro) for the whole crossfade and read as dead.
@@ -2886,8 +2980,27 @@ class PlayerViewModel @Inject constructor(
                             val flipFrac = ((fadeDurationMs / 2f - 1000f) / fadeDurationMs).coerceIn(0.12f, 0.5f)
                             for (i in 1..steps) {
                                 val frac = i.toFloat() / steps
-                                oldPlayer.volume = (startVol * (1f - frac)).coerceAtLeast(0f)
-                                cfExo.volume = frac.coerceAtMost(1f)
+                                if (amOn) {
+                                    // Equal-power (sin/cos): constant perceived loudness across the
+                                    // overlap — a linear fade dips ~6 dB at the midpoint.
+                                    val a = frac * (Math.PI.toFloat() / 2f)
+                                    oldPlayer.volume = (startVol * kotlin.math.cos(a)).coerceIn(0f, 1f)
+                                    cfExo.volume = kotlin.math.sin(a).coerceIn(0f, 1f)
+                                    // Tempo-lock once both BPMs are known (cfProc needs a few seconds of
+                                    // the incoming track first). Pitch-preserving via Media3's Sonic.
+                                    if (!tempoLocked) {
+                                        val s = autoMixSpeed(outProc?.bpm ?: 0f, inProc?.bpm ?: 0f)
+                                        if (s != null) {
+                                            runCatching { cfExo.setPlaybackParameters(androidx.media3.common.PlaybackParameters(s)) }
+                                            amSpeedPlayer = cfExo
+                                            tempoLocked = true
+                                            webServer.addLog("AMIX", "tempo lock: out=${outProc?.bpm} in=${inProc?.bpm} → speed=%.3f".format(s))
+                                        }
+                                    }
+                                } else {
+                                    oldPlayer.volume = (startVol * (1f - frac)).coerceAtLeast(0f)
+                                    cfExo.volume = frac.coerceAtMost(1f)
+                                }
                                 if (frac >= flipFrac) {
                                     flipDisplay()
                                     if (!beatPromoted && cfExo.playbackState == Player.STATE_READY) {
@@ -2935,6 +3048,7 @@ class PlayerViewModel @Inject constructor(
                                 cfExo.addListener(playerListener)
                                 player = cfExo; crossfadeExo = null; crossfadeInProgress = false
                                 promoteCrossfadeBeat()
+                                restoreAutoMixSpeed()   // glide a tempo-locked incoming track back to 1×
                                 webServer.addLog("CFXO", "fade complete → cfExo isPlaying=${cfExo.isPlaying}")
                                 mediaSession?.release(); mediaSession = buildMediaSession(cfExo)
                                 _state.update { it.copy(isPlaying = cfExo.isPlaying) }

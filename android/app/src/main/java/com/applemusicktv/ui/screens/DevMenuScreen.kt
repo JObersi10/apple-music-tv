@@ -128,6 +128,12 @@ fun DevMenuScreen(
                 onInc = { vm.setCrossfade(state.crossfadeMs + 500) },
             )
             Toggle(
+                label = "AutoMix", on = pstate.autoMixEnabled,
+                sub = if (pstate.autoMixEnabled) "Beat-matched, equal-power transitions (auto-DJ) — tempo-locks the next track when close"
+                      else "Plain crossfade — no tempo matching",
+                onToggle = { playerVm.toggleAutoMix() },
+            )
+            Toggle(
                 label = "Standalone playback", on = state.standaloneOn,
                 sub = if (state.standaloneOn) "Decode on this device — no PC required" else "Stream through the PC server",
                 onToggle = { vm.toggleStandalone() },

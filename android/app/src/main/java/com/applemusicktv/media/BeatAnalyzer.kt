@@ -109,6 +109,17 @@ class BeatProcessor internal constructor(
     private var channels = 2
     private var sampleRate = 44100
 
+    // --- AutoMix tempo estimate (cheap; only read when AutoMix is on) ---
+    /** When true, run the onset DSP even while this processor is NOT the active one, so the incoming
+     *  crossfade player can have its BPM measured during the fade lead. Orb/band DSP stays skipped. */
+    @Volatile var probe = false
+    /** Latest BPM estimate (0 = not enough onsets yet). Folded into [TEMPO_LO, TEMPO_HI). */
+    @Volatile var bpm: Float = 0f
+    /** Playback-time clock in samples (not wall-clock) so the BPM is right even under a speed change. */
+    private var samplesFed = 0L
+    /** Onset times in ms (playback clock), newest last — kept short for a cheap median. */
+    private val onsetMs = ArrayDeque<Long>()
+
     // --- cascaded one-pole low-pass (bass isolation) ---
     // A single pole rolls off at only -6 dB/oct, so a 130 Hz cutoff still passed
     // most of a vocal fundamental. Three stages => -18 dB/oct, vocals stay out.
@@ -198,8 +209,12 @@ class BeatProcessor internal constructor(
         // DSP_ENABLED gates the whole per-sample analysis loop — a diagnostic to test
         // whether that work on the playback thread is starving the audio decoder
         // (frame-drop chop) on the weak Fire TV.
-        if (DSP_ENABLED && bus.isActive(id)) {
-            bus.capture(inputBuffer)   // diagnostic PCM tap (no-op unless capturing)
+        // Active player: full DSP (onset + orb bands) and publish. Probe-only (incoming crossfade
+        // player while AutoMix is on): run just the cheap onset path for a BPM — skip the heavier
+        // band filter bank and don't publish (publish() is id-gated anyway, so it'd no-op).
+        val active = bus.isActive(id)
+        if (DSP_ENABLED && (active || probe)) {
+            if (active) bus.capture(inputBuffer)   // diagnostic PCM tap (no-op unless capturing)
             val dup = inputBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
             if (isFloat) {
                 val v = dup.asFloatBuffer()
@@ -208,8 +223,8 @@ class BeatProcessor internal constructor(
                     val r = if (channels > 1) v.get() else l
                     var c = 2; while (c < channels) { v.get(); c++ }   // drop surround channels
                     val mid = (l + r) * 0.5f
-                    feed(mid)                          // bass-onset envelope (mono ≈ mid)
-                    feedBands(mid, (l - r) * 0.5f)     // per-band orb levels
+                    feed(mid)                                   // bass-onset envelope (mono ≈ mid)
+                    if (active) feedBands(mid, (l - r) * 0.5f)  // per-band orb levels
                 }
             } else {
                 val v = dup.asShortBuffer()
@@ -219,10 +234,10 @@ class BeatProcessor internal constructor(
                     var c = 2; while (c < channels) { v.get(); c++ }
                     val mid = (l + r) * 0.5f
                     feed(mid)
-                    feedBands(mid, (l - r) * 0.5f)
+                    if (active) feedBands(mid, (l - r) * 0.5f)
                 }
             }
-            drain()
+            if (active) drain()
         }
 
         val out = replaceOutputBuffer(byteCount)
@@ -232,6 +247,7 @@ class BeatProcessor internal constructor(
 
     /** One mono sample: low-pass, accumulate, close the window when full. */
     private fun feed(sample: Float) {
+        samplesFed++                            // playback-time clock for the BPM estimate
         hp += hpAlpha * (sample - hp)          // running DC estimate
         var x = sample - hp                     // high-passed
         for (i in 0 until LP_STAGES) {          // cascaded low-pass
@@ -301,6 +317,30 @@ class BeatProcessor internal constructor(
         else bandPending.addLast(Pair(System.currentTimeMillis() + delay, out))
     }
 
+    /**
+     * Fold a fresh onset time into a BPM estimate: keep a short history, take the median of the
+     * plausible inter-onset intervals, and fold into one octave [TEMPO_LO, TEMPO_HI). Median (not
+     * mean) shrugs off the occasional missed/extra kick. All integer/short-list work — negligible
+     * cost, runs a handful of times a second at most (one per detected onset).
+     */
+    private fun recordOnset(ms: Long) {
+        onsetMs.addLast(ms)
+        while (onsetMs.size > ONSET_HISTORY) onsetMs.pollFirst()
+        if (onsetMs.size < 5) return
+        val iv = ArrayList<Long>(onsetMs.size)
+        var prev = Long.MIN_VALUE
+        for (t in onsetMs) {
+            if (prev != Long.MIN_VALUE) { val d = t - prev; if (d in MIN_IOI_MS..MAX_IOI_MS) iv.add(d) }
+            prev = t
+        }
+        if (iv.size < 4) return
+        iv.sort()
+        var b = 60000f / iv[iv.size / 2].toFloat()
+        while (b < TEMPO_LO) b *= 2f
+        while (b >= TEMPO_HI) b /= 2f
+        bpm = b
+    }
+
     private fun closeWindow(e: Float) {
         val n = hist.size
         val mean = if (n > 0) histSum / n else 0f
@@ -318,6 +358,7 @@ class BeatProcessor internal constructor(
                 val strength = ((e - mean) / (sd + 1e-5f) / 4f).coerceIn(0.4f, 1f)
                 if (strength > level) level = strength
                 windowsSinceBeat = 0
+                recordOnset(samplesFed * 1000L / sampleRate)   // BPM estimate (cheap)
             }
         }
 
@@ -356,6 +397,7 @@ class BeatProcessor internal constructor(
         sVocLoMid = 0f; sVocHiMid = 0f; sVocLoSide = 0f; sVocHiSide = 0f
         bAccBass = 0f; bAccTreb = 0f; bAccVocMid = 0f; bAccVocSide = 0f; bandWinCount = 0
         bandBase.fill(0f); bandLevel.fill(0f); bandPeak.fill(1e-4f)
+        samplesFed = 0L; onsetMs.clear(); bpm = 0f
         bus.publish(id, 0f)
         bus.publishBands(id, floatArrayOf(0f, 0f, 0f))
     }
@@ -388,5 +430,12 @@ class BeatProcessor internal constructor(
         const val BAND_PRESENCE_GATE = 0.35f    // vocal orb lights only when the voice is ≥35% of peak
         const val BAND_ATTACK = 0.42f       // snap up on the hit…
         const val BAND_RELEASE = 0.11f      // …and fall back BETWEEN hits so it visibly pulses
+
+        // --- AutoMix BPM estimate ---
+        const val ONSET_HISTORY = 16        // onsets kept for the median (≈ last 4–12 s)
+        const val MIN_IOI_MS = 250L         // ignore intervals faster than 240 BPM (double-trigger)
+        const val MAX_IOI_MS = 1500L        // …or slower than 40 BPM (a dropped beat)
+        const val TEMPO_LO = 76f            // fold the estimate into one octave [76, 152) BPM
+        const val TEMPO_HI = 152f
     }
 }
