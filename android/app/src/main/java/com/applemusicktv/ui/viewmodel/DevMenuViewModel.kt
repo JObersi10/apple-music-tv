@@ -49,6 +49,7 @@ class DevMenuViewModel @Inject constructor(
     @ApplicationContext context: Context,
     private val repo: MusicRepository,
     private val webServer: InAppWebServer,
+    private val guestQueuePrefs: com.applemusicktv.data.GuestQueuePreferences,
     private val mutPrefs: MutPreferences,
     private val serverPrefs: ServerPreferences,
     private val lyricsOffsetPrefs: LyricsOffsetPreferences,
@@ -72,6 +73,9 @@ class DevMenuViewModel @Inject constructor(
 
     /** Passed to AppleSignInScreen so the :8080/signin phone relay can type into its WebView. */
     val signInWebServer: InAppWebServer get() = webServer
+
+    /** Guest Queue (S6) dialog prefs — level + rotating token. */
+    val guestPrefs: com.applemusicktv.data.GuestQueuePreferences get() = guestQueuePrefs
 
     init {
         refresh()

@@ -184,6 +184,7 @@ data class PlayerState(
     val autoMixTransitionMs: Long         = 10_000L,
     /** Autoplay (∞): when the queue runs out, keep playing with related recommendations. Default ON (Apple). */
     val autoplayEnabled: Boolean          = true,
+    val prefetchEnabled: Boolean          = true,
     /** A crossfade is underway (fade loop running, before the display flips). The lyrics panel uses
      *  this to fade the OUTGOING song's lyrics out the instant the crossfade starts, instead of
      *  leaving them scrolling until the midpoint display flip. */
@@ -272,6 +273,7 @@ class PlayerViewModel @Inject constructor(
     private val standalonePrefs: com.applemusicktv.data.StandalonePreferences,
     private val cachePrefs: com.applemusicktv.data.CachePreferences,
     private val webServer: InAppWebServer,
+    private val guestPrefs: com.applemusicktv.data.GuestQueuePreferences,
     val beatAnalyzer: BeatAnalyzer,
 ) : ViewModel() {
 
@@ -292,6 +294,29 @@ class PlayerViewModel @Inject constructor(
             }
         }
     }
+
+    // Guest Queue (S6): the :8080 /guest* routes call back into the EXISTING queue functions.
+    // Permission level + rotating token are enforced server-side in InAppWebServer before any of
+    // these fire. Transport goes through viewModelScope (Main) — togglePlayPause touches ExoPlayer.
+    init {
+        webServer.guestAddToQueue = { addToQueue(it) }
+        webServer.guestPlayNext = { playNext(it) }
+        webServer.guestMoveUserQueue = { from, to -> moveUserQueueItem(from, to) }
+        webServer.guestTogglePlayPause = { viewModelScope.launch { togglePlayPause() } }
+        webServer.guestStateProvider = {
+            val s = _state.value
+            InAppWebServer.GuestSnapshot(
+                nowTitle = s.currentSong?.title,
+                nowArtist = s.currentSong?.artistName,
+                isPlaying = s.isPlaying,
+                queue = s.userQueue,
+            )
+        }
+    }
+
+    /** Guest Queue dialog (Settings / NP menu) reads level+token from here. */
+    val guestQueuePrefs: com.applemusicktv.data.GuestQueuePreferences get() = guestPrefs
+    fun guestServerUrl(): String = webServer.serverUrl()
 
     /** Settings toggle AND controller R3 both land here. */
     fun toggleRumble() {
@@ -383,6 +408,7 @@ class PlayerViewModel @Inject constructor(
     @Volatile private var crossfadeDurationMs = com.applemusicktv.data.CrossfadePreferences.DEFAULT_MS
     /** Mirrors [autoMixPrefs] — read on the polling thread. */
     @Volatile private var autoMixEnabled = false
+    @Volatile private var prefetchEnabledMirror = prefs.getBoolean("prefetch_enabled", true)
     @Volatile private var autoMixPoint = com.applemusicktv.data.AutoMixPoint.END
     @Volatile private var autoMixMaxStretch = 0.08f
     @Volatile private var autoMixTempoLock = true
@@ -1452,6 +1478,7 @@ class PlayerViewModel @Inject constructor(
             com.applemusicktv.media.GainProcessor.enabled = prefs.getBoolean("volume_leveling", false)
             _state.update { it.copy(currentSong = song, song = song, queue = queue, userQueue = userQueue, queueIndex = idx, isFullStream = full, beatIntensity = beat, crossfadeEnabled = crossfade, screensaverTimeoutMin = screensaverMin, backgroundPlayEnabled = bgPlay, nowPlayingBackground = npBg, screensaverKeepBackground = keepBg, showNowPlayingInfo = npInfo, motionArtworkEnabled = motionArt, singEnabled = prefs.getBoolean("sing_enabled", false), singMix = prefs.getFloat("sing_mix", 0.85f),
                 orbSpeed = prefs.getFloat("orb_speed", 1.0f), lyricsScale = prefs.getFloat("lyrics_scale", 1.0f), artworkRounded = prefs.getBoolean("artwork_rounded", true), reduceMotion = prefs.getBoolean("reduce_motion", false), lowPowerMode = prefs.getBoolean("low_power", false), quitOnExit = prefs.getBoolean("quit_on_exit", false), volumeLeveling = prefs.getBoolean("volume_leveling", false), isShuffled = prefs.getBoolean("shuffle_on", false), repeatMode = repeatFromPrefs(), translateLyrics = prefs.getBoolean("translate_lyrics", false), translateLang = translateLang, translateNonLatinOnly = prefs.getBoolean("translate_non_latin", false), showLyricsCredits = prefs.getBoolean("lyrics_credits_shown", true), lyricsRomanize = prefs.getBoolean("lyrics_romanize", false), autoScrollUnsynced = prefs.getBoolean("auto_scroll_unsynced", true), autoplayEnabled = prefs.getBoolean("autoplay_enabled", true), smoothLyricScroll = prefs.getBoolean("smooth_lyric_scroll", true), earlyScrollMs = prefs.getInt("early_scroll_ms", 0), seekFadeComp = prefs.getBoolean("seek_fade_comp", false), progressMs = posMs) }
+            _state.update { it.copy(prefetchEnabled = prefs.getBoolean("prefetch_enabled", true)) }
             // A restored music video must go to the video player, NOT the audio stream — otherwise
             // it hits /api/stream, 404s ("No playable asset"), and gets skipped as if unavailable.
             if (song.isMusicVideo) {
@@ -2560,6 +2587,17 @@ class PlayerViewModel @Inject constructor(
         }
         _state.update { it.copy(queue = q, queueIndex = newIdx) }
     }
+
+    /** Reorder the guest-managed priority queue (userQueue) — mirror of [moveQueueItem] for the
+     *  list the phone guest page manages. Bounds-checked; no other queue logic changes. */
+    fun moveUserQueueItem(from: Int, to: Int) {
+        val q = _state.value.userQueue.toMutableList()
+        if (from !in q.indices || to !in q.indices || from == to) return
+        val item = q.removeAt(from)
+        q.add(to, item)
+        _state.update { it.copy(userQueue = q) }
+        saveState()
+    }
     /**
      * Seek used by the lyrics (tap/OK a line). Pushes progressMs into state IMMEDIATELY, instead of
      * waiting up to ~1s for pollProgress to catch up — otherwise the smooth clock keeps interpolating
@@ -2579,6 +2617,7 @@ class PlayerViewModel @Inject constructor(
     fun prefetchAudio(song: Song) { if (!song.isMusicVideo) prefetchSong(song) }
 
     private fun prefetchSong(song: Song) {
+        if (!prefetchEnabledMirror) return
         // Warm the next cover into Coil's memory/disk cache so Now Playing doesn't fetch+decode it
         // on the song change (artwork, NOT the motion video — motion has its own heavier path).
         runCatching {
@@ -2779,6 +2818,14 @@ class PlayerViewModel @Inject constructor(
         logAction("toggleAutoplay → $on")
     }
 
+    fun togglePrefetch() {
+        val on = !_state.value.prefetchEnabled
+        prefetchEnabledMirror = on
+        _state.update { it.copy(prefetchEnabled = on) }
+        prefs.edit { putBoolean("prefetch_enabled", on) }
+        logAction("togglePrefetch → $on")
+    }
+
     fun setEarlyScrollMs(ms: Int) {
         val v = ms.coerceIn(0, 600)
         _state.update { it.copy(earlyScrollMs = v) }
@@ -2888,6 +2935,7 @@ class PlayerViewModel @Inject constructor(
 
     /** Warm the lyrics cache for an upcoming song so a track change shows them with no blank flash. */
     private fun prefetchLyrics(song: Song) {
+        if (!prefetchEnabledMirror) return
         if (lyricsCache.containsKey(song.id) || lyricsInFlight.containsKey(song.id)) return
         fetchLyricsShared(song.id, song.title, song.artistName, song.durationMs / 1000)
     }
@@ -3471,6 +3519,11 @@ class PlayerViewModel @Inject constructor(
             runCatching { context.getSystemService(AudioManager::class.java)?.unregisterAudioDeviceCallback(it) }
         }
         audioDeviceCallback = null
+        webServer.guestAddToQueue = null
+        webServer.guestPlayNext = null
+        webServer.guestMoveUserQueue = null
+        webServer.guestTogglePlayPause = null
+        webServer.guestStateProvider = null
         saveState()
         lyricsJob?.cancel()
         motionJob?.cancel()

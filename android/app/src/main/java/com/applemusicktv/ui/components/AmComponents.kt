@@ -408,8 +408,24 @@ fun CardContextMenu(
             if (!alId.isNullOrBlank()) albumId = alId
         }
     }
+    // Pins (S5): generalised hold-to-pin — songs/albums/artists/playlists pin from this menu.
+    // Playlists keep their dedicated hold-to-pin gesture in Library on top of this.
+    // (Resolved before the addTo early-return so hook order stays stable.)
+    val pinsVm: com.applemusicktv.ui.viewmodel.PinsViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+    val pinType = when {
+        isSong || isVideo -> "song"
+        item.type == "artists" -> "artist"
+        item.id.startsWith("pl.") || item.id.startsWith("p.") || item.type.contains("playlist") -> "playlist"
+        else -> "album"
+    }
+    val pinItem = com.applemusicktv.data.PinItem(
+        type = pinType, id = item.id, title = item.title,
+        subtitle = item.artistName, artworkUrl = item.artworkUrl,
+    )
+    val pinned = pinsVm.isPinned(pinType, item.id)
     if (addTo) { AddToDialog(playerVm, song, onDismiss = { addTo = false; onDismiss() }); return }
     val actions = buildList {
+        add(AmMenuAction(if (pinned) "Unpin" else "Pin", Glyph.PIN) { pinsVm.togglePin(pinItem); onDismiss() })
         if (isSong || isVideo) {
             add(AmMenuAction("Play Next", Glyph.PLAY_NEXT) { playerVm.playNext(song); onDismiss() })
             add(AmMenuAction("Add to Queue", Glyph.QUEUE_ADD) { playerVm.addToQueue(song); onDismiss() })

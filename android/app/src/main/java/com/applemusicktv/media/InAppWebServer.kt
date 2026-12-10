@@ -35,6 +35,7 @@ class InAppWebServer @Inject constructor(
     private val serverPrefs: ServerPreferences,
     private val beatAnalyzer: BeatAnalyzer,
     private val appleClient: AppleDirectClient,
+    private val guestPrefs: com.applemusicktv.data.GuestQueuePreferences,
 ) {
     private val logs = ArrayDeque<String>(300)
     private val sseClients = java.util.concurrent.CopyOnWriteArrayList<java.io.OutputStream>()
@@ -66,6 +67,23 @@ class InAppWebServer @Inject constructor(
      * (app on the home screen) is dropped, not queued to pop a dialog later at a weird time.
      */
     val signInRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+
+    // ── Guest Queue (S6) ────────────────────────────────────────────────────
+    // PlayerViewModel registers these (it owns the queue); the /guest* routes below enforce the
+    // TV-set permission level server-side before ever invoking them. Token rotates per QR display.
+    @Volatile var guestAddToQueue: ((com.applemusicktv.data.model.Song) -> Unit)? = null
+    @Volatile var guestPlayNext: ((com.applemusicktv.data.model.Song) -> Unit)? = null
+    @Volatile var guestMoveUserQueue: ((from: Int, to: Int) -> Unit)? = null
+    @Volatile var guestTogglePlayPause: (() -> Unit)? = null
+    @Volatile var guestStateProvider: (() -> GuestSnapshot)? = null
+
+    /** Read-only view of playback for the guest page (now-playing + the guest-managed queue). */
+    data class GuestSnapshot(
+        val nowTitle: String?,
+        val nowArtist: String?,
+        val isPlaying: Boolean,
+        val queue: List<com.applemusicktv.data.model.Song>,
+    )
 
     private val wsPrefs = context.getSharedPreferences("webserver_prefs", Context.MODE_PRIVATE)
     /** User toggle (Dev → Web Server). Default ON. */
@@ -218,6 +236,9 @@ class InAppWebServer @Inject constructor(
                 val len = hdrs["content-length"]?.toIntOrNull() ?: 0
                 val buf = CharArray(len); reader.read(buf, 0, len); body = String(buf)
             }
+            val route = path.substringBefore('?')
+            val query = path.substringAfter('?', "").split('&').filter { it.contains('=') }
+                .associate { it.substringBefore('=') to java.net.URLDecoder.decode(it.substringAfter('='), "UTF-8") }
             when {
                 method == "GET"  && path == "/"            -> send(out, 200, "text/html", html())
                 method == "GET"  && path == "/status"      -> send(out, 200, "application/json", status())
@@ -240,6 +261,13 @@ class InAppWebServer @Inject constructor(
             method == "POST" && path == "/set-server-ip"       -> { applyServerIp(parseField(body, "serverip")); redirect(out, "/") }
                 method == "POST" && path == "/set-volume-leveling" -> { applyVolumeLeveling(parseField(body, "vol")); redirect(out, "/") }
                 method == "POST" && path == "/set-background-play" -> { applyBackgroundPlay(parseField(body, "bg")); redirect(out, "/") }
+                // Guest Queue (S6) — all routes 403 unless level != Off AND the ?t= token is current.
+                method == "GET"  && route == "/guest"          -> if (guestAuthorized(query)) send(out, 200, "text/html", guestHtml(query["t"] ?: ""), "Cache-Control: no-store\r\n") else send(out, 403, "text/plain", "Guest queue is off, or this link expired. Ask the TV to show a fresh QR code.")
+                method == "GET"  && route == "/guest-api"      -> if (guestAuthorized(query)) send(out, 200, "application/json", guestApiJson(), "Cache-Control: no-store\r\n") else send(out, 403, "application/json", "{\"error\":\"forbidden\"}")
+                method == "GET"  && route == "/guest-search"   -> if (guestAuthorized(query)) send(out, 200, "application/json", guestSearchJson(query["q"] ?: ""), "Cache-Control: no-store\r\n") else send(out, 403, "application/json", "{\"error\":\"forbidden\"}")
+                method == "POST" && route == "/guest-add"      -> handleGuestAdd(out, query, body)
+                method == "POST" && route == "/guest-move"     -> handleGuestMove(out, query, body)
+                method == "POST" && route == "/guest-transport" -> handleGuestTransport(out, query, body)
                 else -> send(out, 404, "text/plain", "Not found")
             }
             out.flush(); socket.close()
@@ -344,7 +372,7 @@ class InAppWebServer @Inject constructor(
 
     private fun send(out: BufferedOutputStream, code: Int, type: String, body: String, extra: String = "") {
         val bytes = body.toByteArray()
-        val status = mapOf(200 to "OK", 302 to "Found", 303 to "See Other", 400 to "Bad Request", 404 to "Not Found", 409 to "Conflict")[code] ?: "Error"
+        val status = mapOf(200 to "OK", 302 to "Found", 303 to "See Other", 400 to "Bad Request", 403 to "Forbidden", 404 to "Not Found", 409 to "Conflict", 503 to "Service Unavailable")[code] ?: "Error"
         val resp = "HTTP/1.1 $code $status\r\nContent-Type: $type; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n$extra\r\n"
         out.write(resp.toByteArray()); out.write(bytes)
     }
@@ -358,6 +386,180 @@ class InAppWebServer @Inject constructor(
      * The [text] value is NEVER written to any log (app log, :8081 stream, proxy mirror, bug report):
      * only target + length + enter are recorded.
      */
+    // ── Guest Queue (S6) handlers ────────────────────────────────────────────
+    // Permission level + rotating token are enforced HERE, server-side, on every /guest* route:
+    // Off → 403 everything; stale/missing token → 403; each action additionally checks its level.
+    // Guest input is sanitised (ids/titles length-capped, no HTML/JS reflection of raw strings —
+    // JSON goes out via org.json quoting). The guest page never sees MUT or any app token.
+
+    private fun guestAuthorized(query: Map<String, String>): Boolean {
+        val expected = guestPrefs.token()
+        if (expected.isBlank()) return false
+        if (guestPrefs.level() == com.applemusicktv.data.GuestLevel.OFF) return false
+        return query["t"] == expected
+    }
+
+    private fun guestForbiddenLevel(out: BufferedOutputStream, needed: com.applemusicktv.data.GuestLevel) {
+        send(out, 403, "application/json", "{\"error\":\"forbidden\",\"level\":\"${guestPrefs.level().name}\",\"needed\":\"${needed.name}\"}")
+    }
+
+    private fun guestApiJson(): String {
+        val level = guestPrefs.level()
+        val snap = guestStateProvider?.invoke()
+        val queue = org.json.JSONArray()
+        snap?.queue?.forEach { s ->
+            queue.put(org.json.JSONObject()
+                .put("id", s.id).put("title", s.title).put("artist", s.artistName)
+                .put("durationMs", s.durationMs))
+        }
+        val now = snap?.nowTitle?.let {
+            org.json.JSONObject().put("title", it).put("artist", snap.nowArtist ?: "")
+                .put("playing", snap.isPlaying)
+        } ?: org.json.JSONObject.NULL
+        return org.json.JSONObject()
+            .put("level", level.name)
+            .put("canAdd", level.canAdd).put("canReorder", level.canReorder)
+            .put("canTransport", level.canTransport)
+            .put("now", now).put("queue", queue)
+            .toString()
+    }
+
+    private fun guestSearchJson(q: String): String {
+        val term = q.trim().take(120)
+        if (term.isEmpty()) return "[]"
+        val songs = runBlocking { repo.search(term, 15) }.getOrNull()?.songs.orEmpty()
+        val arr = org.json.JSONArray()
+        songs.forEach { s ->
+            arr.put(org.json.JSONObject()
+                .put("id", s.id).put("title", s.title).put("artistName", s.artistName)
+                .put("albumName", s.albumName).put("artworkUrl", s.artworkUrl(200) ?: "")
+                .put("durationMs", s.durationMs))
+        }
+        return arr.toString()
+    }
+
+    private fun handleGuestAdd(out: BufferedOutputStream, query: Map<String, String>, body: String) {
+        if (!guestAuthorized(query)) { guestForbiddenLevel(out, com.applemusicktv.data.GuestLevel.ADD); return }
+        if (!guestPrefs.level().canAdd) { guestForbiddenLevel(out, com.applemusicktv.data.GuestLevel.ADD); return }
+        val j = runCatching { org.json.JSONObject(body) }.getOrNull()
+            ?: run { send(out, 400, "application/json", "{\"error\":\"bad json\"}"); return }
+        fun capped(key: String, max: Int) = j.optString(key, "").trim().take(max)
+        val id = capped("id", 64)
+        if (id.isBlank()) { send(out, 400, "application/json", "{\"error\":\"missing id\"}"); return }
+        val song = com.applemusicktv.data.model.Song(
+            id = id,
+            title = capped("title", 200).ifBlank { id },
+            artistName = capped("artistName", 200),
+            albumName = capped("albumName", 200),
+            durationMs = j.optLong("durationMs", 0L).coerceIn(0L, 86_400_000L),
+            artworkUrl = capped("artworkUrl", 2000).ifBlank { null },
+            artworkBgColor = null,
+            previewUrl = null,
+        )
+        val handler = if (j.optString("action") == "next") guestPlayNext else guestAddToQueue
+        if (handler == null) { send(out, 503, "application/json", "{\"error\":\"player not ready\"}"); return }
+        handler(song)
+        addLog("GUEST", "add${if (j.optString("action") == "next") "-next" else ""} \"${song.title}\" — ${song.artistName}")
+        send(out, 200, "application/json", "{\"ok\":true}")
+    }
+
+    private fun handleGuestMove(out: BufferedOutputStream, query: Map<String, String>, body: String) {
+        if (!guestAuthorized(query)) { guestForbiddenLevel(out, com.applemusicktv.data.GuestLevel.REORDER); return }
+        if (!guestPrefs.level().canReorder) { guestForbiddenLevel(out, com.applemusicktv.data.GuestLevel.REORDER); return }
+        val j = runCatching { org.json.JSONObject(body) }.getOrNull()
+            ?: run { send(out, 400, "application/json", "{\"error\":\"bad json\"}"); return }
+        val move = guestMoveUserQueue
+        if (move == null) { send(out, 503, "application/json", "{\"error\":\"player not ready\"}"); return }
+        move(j.optInt("from", -1), j.optInt("to", -1))
+        send(out, 200, "application/json", "{\"ok\":true}")
+    }
+
+    private fun handleGuestTransport(out: BufferedOutputStream, query: Map<String, String>, body: String) {
+        if (!guestAuthorized(query)) { guestForbiddenLevel(out, com.applemusicktv.data.GuestLevel.TRANSPORT); return }
+        if (!guestPrefs.level().canTransport) { guestForbiddenLevel(out, com.applemusicktv.data.GuestLevel.TRANSPORT); return }
+        val j = runCatching { org.json.JSONObject(body) }.getOrNull()
+            ?: run { send(out, 400, "application/json", "{\"error\":\"bad json\"}"); return }
+        if (j.optString("action") != "playpause") { send(out, 400, "application/json", "{\"error\":\"unknown action\"}"); return }
+        val transport = guestTogglePlayPause
+        if (transport == null) { send(out, 503, "application/json", "{\"error\":\"player not ready\"}"); return }
+        transport()
+        addLog("GUEST", "transport playpause")
+        send(out, 200, "application/json", "{\"ok\":true}")
+    }
+
+    /** Phone guest page: search → Add / Play Next; queue list with ↑/↓ and (level permitting) play/pause. */
+    private fun guestHtml(token: String): String = """<!DOCTYPE html><html lang=en><head><meta charset=UTF-8>
+<meta name=viewport content="width=device-width, initial-scale=1">
+<title>Guest Queue</title>
+<style>
+body{background:#0a0a0a;color:#eee;font-family:-apple-system,system-ui,sans-serif;margin:0;padding:16px}
+h1{font-size:20px;margin:4px 0 2px} h2{font-size:15px;color:#999;margin:22px 0 8px}
+.sub{color:#888;font-size:13px;margin-bottom:12px}
+input[type=text]{width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid #333;background:#1c1c1e;color:#fff;font-size:16px}
+button{padding:10px 14px;border-radius:10px;border:0;background:#fa233b;color:#fff;font-size:14px;font-weight:600;cursor:pointer}
+button.ghost{background:#2c2c2e} button.small{padding:6px 10px;font-size:13px}
+button:disabled{opacity:.35}
+.row{display:flex;align-items:center;gap:10px;padding:10px 4px;border-bottom:1px solid #222}
+.row img{width:44px;height:44px;border-radius:6px;background:#2a2a2a}
+.grow{flex:1;min-width:0} .t{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.s{font-size:12px;color:#888;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.now{background:#1c1c1e;border-radius:10px;padding:12px;margin-bottom:8px}
+</style></head><body>
+<h1>🎵 Guest Queue</h1>
+<div class=sub id=now>…</div>
+<div id=transportRow style="margin-bottom:12px"></div>
+<input type=text id=q placeholder="Search songs…" autocomplete=off>
+<div id=results></div>
+<h2>Up next (guest queue)</h2>
+<div id=queue></div>
+<script>
+const T = ${org.json.JSONObject.quote(token)};
+let LV = {canAdd:false,canReorder:false,canTransport:false};
+const $ = id => document.getElementById(id);
+async function api(path, opts){ const r = await fetch(path + (path.includes('?')?'&':'?') + 't=' + encodeURIComponent(T), opts); return r.json().catch(()=>({})); }
+function esc(s){ return String(s||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+async function refresh(){
+  const d = await api('/guest-api'); LV = d;
+  $('now').innerHTML = d.now && d.now.title ? ('Now playing: <b>'+esc(d.now.title)+'</b> — '+esc(d.now.artist)) : 'Nothing playing right now';
+  $('transportRow').innerHTML = d.canTransport ? '<button id=tp>⏯ Play / pause</button>' : '';
+  const tp = $('tp'); if (tp) tp.onclick = async () => { await post('/guest-transport', {action:'playpause'}); refresh(); };
+  const q = $('queue'); q.innerHTML = '';
+  (d.queue||[]).forEach((s,i) => {
+    const row = document.createElement('div'); row.className = 'row';
+    row.innerHTML = '<div class=grow><div class=t>'+esc(s.title)+'</div><div class=s>'+esc(s.artist)+'</div></div>'
+      + (d.canReorder ? '<button class="ghost small" data-m="-1">↑</button><button class="ghost small" data-m="1">↓</button>' : '');
+    row.querySelectorAll('button').forEach(b => b.onclick = async () => {
+      const to = i + parseInt(b.dataset.m); if (to < 0 || to >= d.queue.length) return;
+      await post('/guest-move', {from:i, to:to}); refresh();
+    });
+    q.appendChild(row);
+  });
+  if (!(d.queue||[]).length) q.innerHTML = '<div class=s>Queue is empty — search above to add a song.</div>';
+}
+async function post(path, body){
+  const r = await fetch(path + '?t=' + encodeURIComponent(T), {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  return r.json().catch(()=>({}));
+}
+async function search(){
+  const term = $('q').value.trim(); if (!term) return;
+  const songs = await api('/guest-search?q=' + encodeURIComponent(term));
+  const box = $('results'); box.innerHTML = '';
+  (Array.isArray(songs) ? songs : []).forEach(s => {
+    const row = document.createElement('div'); row.className = 'row';
+    row.innerHTML = (s.artworkUrl ? '<img src="'+esc(s.artworkUrl)+'">' : '<img>')
+      + '<div class=grow><div class=t>'+esc(s.title)+'</div><div class=s>'+esc(s.artistName)+'</div></div>'
+      + '<button class="ghost small">Play next</button><button class=small>+ Queue</button>';
+    const [bNext, bAdd] = row.querySelectorAll('button');
+    bAdd.onclick = async () => { await post('/guest-add', {...s, action:'queue'}); refresh(); };
+    bNext.onclick = async () => { await post('/guest-add', {...s, action:'next'}); refresh(); };
+    box.appendChild(row);
+  });
+  if (!box.children.length) box.innerHTML = '<div class=s style="padding:10px 4px">No results.</div>';
+}
+$('q').addEventListener('keydown', e => { if (e.key === 'Enter') search(); });
+refresh();
+</script></body></html>"""
+
     private fun handleRelay(out: BufferedOutputStream, body: String) {
         val (target, text, enter) = try {
             val j = org.json.JSONObject(body)

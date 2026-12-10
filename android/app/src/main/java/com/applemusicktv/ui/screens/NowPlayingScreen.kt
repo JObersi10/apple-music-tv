@@ -439,7 +439,9 @@ fun NowPlayingScreen(
                 var showSleepSubmenu by remember { mutableStateOf(false) }
                 var showAddTo by remember { mutableStateOf(false) }
                 var showGetInfo by remember { mutableStateOf(false) }
+                var showGuestQueue by remember { mutableStateOf(false) }
                 if (showGetInfo) GetInfoDialog(song, playerVm) { showGetInfo = false }
+                if (showGuestQueue) GuestQueueDialog(playerVm.guestQueuePrefs, playerVm.guestServerUrl()) { showGuestQueue = false }
                 if (showAddTo) com.applemusicktv.ui.components.AddToDialog(playerVm, song, onDismiss = { showAddTo = false })
 
                 // Min height = the ⋯ button's 32dp. The button leaves COMPOSITION on idle
@@ -493,6 +495,17 @@ fun NowPlayingScreen(
                 }
                 LaunchedEffect(song.id) {
                     try { playFocus.requestFocus() } catch (_: Exception) {}
+                }
+                // "Mixing" glow pill — only while an AutoMix transition runs. Fixed-height slot so
+                // the block never jumps when it appears/disappears mid-transition.
+                val mixingNow = state.crossfadeActive && state.autoMixEnabled
+                val mixingFade by animateFloatAsState(
+                    if (mixingNow) 1f else 0f, tween(250), label = "mixingFade",
+                )
+                Box(Modifier.fillMaxWidth().height(26.dp), contentAlignment = Alignment.Center) {
+                    if (mixingFade > 0.01f) {
+                        MixingPill(reduceMotion = state.reduceMotion, fade = mixingFade)
+                    }
                 }
                 Row(
                     // The alpha graphicsLayer composites the row into an offscreen buffer sized to
@@ -578,6 +591,7 @@ fun NowPlayingScreen(
                                 if (state.lyrics.isNotEmpty()) NpMenuItem("Translate Lyrics", icon = Glyph.TRANSLATE, checked = state.translateLyrics) { playerVm.toggleTranslateLyrics() }
                                 NpMenuItem("AutoMix", icon = Glyph.WAND_RAYS, checked = state.autoMixEnabled) { playerVm.toggleAutoMix() }
                                 NpMenuItem("Get Info", icon = Glyph.INFO) { playerVm.logAction("MENU get-info open"); showGetInfo = true; showOptionsMenu = false }
+                                NpMenuItem("Guest Queue", icon = Glyph.QUEUE) { playerVm.logAction("MENU guest-queue open"); showGuestQueue = true; showOptionsMenu = false }
                                 NpMenuItem("Start Screensaver", icon = Glyph.MUSIC_NOTE_TV) { lastInteractionMs = System.currentTimeMillis(); screensaverOn = true; showOptionsMenu = false }
                                 if (song.artistId != null) NpMenuItem("Go to Artist", icon = Glyph.ARTIST) { onArtistClick(song.artistId); showOptionsMenu = false }
                                 if (song.albumId != null) NpMenuItem("Go to Album", icon = Glyph.ALBUM) { onAlbumClick(song.albumId); showOptionsMenu = false }
@@ -2838,6 +2852,40 @@ private fun GetInfoRow(label: String, value: String) {
 }
 
 /** Compact icon-only toggle for the ⋯ menu's top strip. Filled red when [active], else neutral. */
+/**
+ * "Mixing" indicator shown while an AutoMix beat-matched transition runs: a small pill under the
+ * artist line whose wand glyph + label glow-pulse (alpha ~0.55↔1, scale ~1↔1.06, 900ms loop).
+ * Deliberately cheap — one graphicsLayer, no progress ring, no percentage. Static when the user
+ * has Reduce Motion on.
+ */
+@Composable
+private fun MixingPill(reduceMotion: Boolean, fade: Float = 1f) {
+    val transition = rememberInfiniteTransition(label = "mixingPill")
+    val pulse by transition.animateFloat(
+        initialValue = if (reduceMotion) 1f else 0f,
+        targetValue = if (reduceMotion) 1f else 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            repeatMode = AnimRepeatMode.Reverse,
+        ),
+        label = "mixingPulse",
+    )
+    val alpha = fade * (if (reduceMotion) 0.9f else 0.55f + 0.45f * pulse)
+    val scale = if (reduceMotion) 1f else 1f + 0.06f * pulse
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color(0x26FFFFFF))
+            .graphicsLayer { this.alpha = alpha; scaleX = scale; scaleY = scale }
+            .padding(horizontal = 12.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        com.applemusicktv.ui.components.Icon(Glyph.WAND_RAYS, size = 14.dp, color = Color.White)
+        Text("Mixing", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+    }
+}
+
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun NpToggleIcon(

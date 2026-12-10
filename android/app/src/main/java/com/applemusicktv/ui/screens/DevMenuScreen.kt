@@ -70,6 +70,7 @@ fun DevMenuScreen(
 
     // Live network activity — polled from the shared NetworkLog buffer while Settings is open.
     var netLogs by remember { mutableStateOf(emptyList<String>()) }
+    var showGuestQueue by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         while (true) { netLogs = vm.networkLogs(); kotlinx.coroutines.delay(1000) }
     }
@@ -148,6 +149,29 @@ fun DevMenuScreen(
                 sub = if (pstate.volumeLeveling) "Even out loudness across tracks" else "Play each track at its own level",
                 onToggle = { playerVm.toggleVolumeLeveling() },
             )
+            Toggle(
+                label = "Prefetch next songs", on = pstate.prefetchEnabled,
+                sub = if (pstate.prefetchEnabled) "Warm up the next tracks in the background (artwork, lyrics, decrypt) so they start instantly"
+                      else "No background warm-up — each track loads when it starts",
+                onToggle = { playerVm.togglePrefetch() },
+            )
+            AmClickBox(
+                onClick = { showGuestQueue = true },
+                shape = RoundedCornerShape(10.dp),
+                containerColor = Color(0xFF161618),
+                focusedColor = Color(0xFF232325),
+                focusedScale = 1.02f,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Guest Queue", fontSize = 15.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                        Text("Phones scan a QR to search and add songs — permission level set here", fontSize = 10.sp, color = Color(0xFF777777), modifier = Modifier.padding(top = 2.dp))
+                    }
+                    Text("›", fontSize = 20.sp, color = Color(0xFF999999))
+                }
+            }
+            if (showGuestQueue) GuestQueueDialog(vm.guestPrefs, state.webServerUrl) { showGuestQueue = false }
             if (state.advanced) {
             Stepper(
                 label = "Crossfade", value = "%.1fs".format(state.crossfadeMs / 1000f),
