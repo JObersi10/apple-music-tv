@@ -355,6 +355,12 @@ fun LyricsView(
         var animStates by remember { mutableStateOf<List<LineAnimState>>(emptyList()) }
         var dynamicYOffsets by remember { mutableStateOf(FloatArray(0)) }
         var lastFrameTimeNanos by remember { mutableLongStateOf(0L) }
+        // FPS cap for this MTK Fire TV: the Canvas lyric renderer + Lava Lamp + blobs were ~92% janky at
+        // 60fps. Process heavy work at ~30fps — spring/word-wipe integration uses the real dt, so halving
+        // the rate keeps the animation correct, just stepped in ~33ms increments, and roughly halves the
+        // per-frame GPU/CPU cost. Skipped frames return early before any stepping or Canvas publish.
+        var lastRenderNanos by remember { mutableLongStateOf(0L) }
+        val minFrameIntervalNanos = 32_000_000L  // ~31fps
         
         // The high-frequency animation loop, restarted with each new document's animator and scroll.
         LaunchedEffect(shownId) {
@@ -371,6 +377,12 @@ fun LyricsView(
                     withTimeoutOrNull(REST_POLL_MS) { wake.receive() }
                 }
                 withFrameNanos { frameTimeNanos ->
+                    // 30fps cap: skip this frame's heavy work if we rendered one too recently. dt (below)
+                    // keys off lastFrameTimeNanos, which only advances on processed frames, so springs
+                    // still integrate correctly across the longer step.
+                    if (lastRenderNanos != 0L && frameTimeNanos - lastRenderNanos < minFrameIntervalNanos)
+                        return@withFrameNanos
+                    lastRenderNanos = frameTimeNanos
                     val previousStates = animStates
                     val previousOffsets = dynamicYOffsets
                     val previousScroll = scrollManager.animScrollY

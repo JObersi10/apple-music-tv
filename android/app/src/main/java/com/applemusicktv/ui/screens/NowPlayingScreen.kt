@@ -18,6 +18,8 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.pointer.pointerInput
@@ -233,6 +235,11 @@ fun NowPlayingScreen(
 
         // Ambient screensaver: after 10 min of no input while playing, drop to just the
         // drifting background + a small now-playing chip. Any key wakes it.
+        // Screensaver can start on a song whose motion URL never loaded (its per-song fetch gave up) —
+        // re-trigger the fetch so motion art appears in the screensaver instead of staying static.
+        LaunchedEffect(screensaverOn, state.currentSong?.id) {
+            if (screensaverOn) playerVm.ensureMotionLoaded()
+        }
         // (screensaverOn / lastInteractionMs are declared above so the backdrop can read them.)
         LaunchedEffect(state.screensaverTimeoutMin, state.isPlaying) {
             if (state.screensaverTimeoutMin <= 0) { screensaverOn = false; return@LaunchedEffect }
@@ -276,10 +283,10 @@ fun NowPlayingScreen(
                 translationsBg = state.lyricsTranslationBg,
                 lyricsScale = state.lyricsScale,
                 richMotion = !state.lowPowerMode && !state.reduceMotion,
-                credits = if (state.showLyricsCredits) state.lyricsCredits else emptyList(),
-                origin = if (state.showLyricsCredits) state.lyricsOrigin else null,
-                maker = if (state.showLyricsCredits) state.lyricsMaker else null,
-                uploader = if (state.showLyricsCredits) state.lyricsUploader else null,
+                credits = state.lyricsCredits,   // always on — Spicy Lyrics requires attribution
+                origin = state.lyricsOrigin,
+                maker = state.lyricsMaker,
+                uploader = state.lyricsUploader,
                 romanize = state.lyricsRomanize,
                 translateNonLatinOnly = state.translateNonLatinOnly,
             )
@@ -345,7 +352,7 @@ fun NowPlayingScreen(
                 // The whole block (cover + title + artist + transport + progress) stays TOGETHER but sits
                 // a bit below centre: a bigger top spacer than bottom biases it down, without pinning the
                 // controls to the extreme bottom (that over-spread it). Tune the 1.35/1f ratio to taste.
-                Spacer(Modifier.weight(1.35f))
+                Spacer(Modifier.weight(2.4f))
                 // Live radio: broadcast-style LIVE badge ABOVE the album art.
                 if (state.isLiveRadio) {
                     Row(
@@ -430,6 +437,8 @@ fun NowPlayingScreen(
                 var showOptionsMenu by remember { mutableStateOf(false) }
                 var showSleepSubmenu by remember { mutableStateOf(false) }
                 var showAddTo by remember { mutableStateOf(false) }
+                var showGetInfo by remember { mutableStateOf(false) }
+                if (showGetInfo) GetInfoDialog(song, playerVm) { showGetInfo = false }
                 if (showAddTo) com.applemusicktv.ui.components.AddToDialog(playerVm, song, onDismiss = { showAddTo = false })
 
                 // Min height = the ⋯ button's 32dp. The button leaves COMPOSITION on idle
@@ -543,25 +552,25 @@ fun NowPlayingScreen(
                                         if (state.repeatMode == RepeatMode.One) Glyph.REPEAT_ONE else Glyph.REPEAT,
                                         active = state.repeatMode != RepeatMode.Off, modifier = Modifier.weight(1f),
                                     ) { playerVm.toggleRepeat() }
-                                    NpToggleIcon(Glyph.INFINITY, active = state.autoMixEnabled, modifier = Modifier.weight(1f)) { playerVm.toggleAutoMix() }
+                                    NpToggleIcon(Glyph.ADD_TO, active = false, modifier = Modifier.weight(1f)) { showAddTo = true; showOptionsMenu = false }
                                     NpToggleIcon(Glyph.HEART, active = false, modifier = Modifier.weight(1f)) { playerVm.rateSong(song, 1); showOptionsMenu = false }
                                     NpToggleIcon(Glyph.HEART_SLASH, active = false, modifier = Modifier.weight(1f)) { playerVm.rateSong(song, -1); showOptionsMenu = false }
                                 }
-                                val timerLabel = when {
-                                    state.sleepAfterSong -> "Sleep: End of Song"
-                                    state.sleepTimerEndsAt != null -> {
-                                        val m = ((state.sleepTimerEndsAt!! - System.currentTimeMillis()) / 60_000).coerceAtLeast(0)
-                                        "Sleep Timer (${m}m left)"
-                                    }
-                                    else -> "Sleep Timer"
-                                }
                                 val timerOn = state.sleepAfterSong || state.sleepTimerEndsAt != null
-                                // Shuffle / Repeat / AutoMix / Love / Dislike now live in the compact icon
-                                // strip above — only the navigational + submenu items remain as rows.
-                                NpMenuItem(timerLabel, icon = Glyph.MOON, checked = timerOn) { showSleepSubmenu = true }
+                                // Second compact row — playback-mode toggles: AutoMix · Autoplay · Sleep.
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    NpToggleIcon(Glyph.WAND_RAYS, active = state.autoMixEnabled, modifier = Modifier.weight(1f)) { playerVm.toggleAutoMix() }
+                                    NpToggleIcon(Glyph.INFINITY, active = state.autoplayEnabled, modifier = Modifier.weight(1f)) { playerVm.toggleAutoplay() }
+                                    NpToggleIcon(Glyph.MOON, active = timerOn, modifier = Modifier.weight(1f)) { showSleepSubmenu = true }
+                                }
+                                Spacer(Modifier.height(4.dp))
                                 if (state.lyrics.isNotEmpty()) NpMenuItem("Full-Screen Lyrics", icon = Glyph.LYRICS) { fullScreenLyrics = true; showOptionsMenu = false }
-                                if (state.lyrics.isNotEmpty()) NpMenuItem("Translate Lyrics", icon = Glyph.LYRICS, checked = state.translateLyrics) { playerVm.toggleTranslateLyrics() }
-                                NpMenuItem("Add to…", icon = Glyph.ADD_TO) { showAddTo = true; showOptionsMenu = false }
+                                if (state.lyrics.isNotEmpty()) NpMenuItem("Translate Lyrics", icon = Glyph.TRANSLATE, checked = state.translateLyrics) { playerVm.toggleTranslateLyrics() }
+                                NpMenuItem("Get Info", icon = Glyph.MUSIC_NOTE) { showGetInfo = true; showOptionsMenu = false }
                                 NpMenuItem("Start Screensaver", icon = Glyph.MUSIC_NOTE_TV) { lastInteractionMs = System.currentTimeMillis(); screensaverOn = true; showOptionsMenu = false }
                                 if (song.artistId != null) NpMenuItem("Go to Artist", icon = Glyph.ARTIST) { onArtistClick(song.artistId); showOptionsMenu = false }
                                 if (song.albumId != null) NpMenuItem("Go to Album", icon = Glyph.ALBUM) { onAlbumClick(song.albumId); showOptionsMenu = false }
@@ -1248,8 +1257,10 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
                 // same outline rounds the corners to match the cover (album 12dp / Now Playing 18dp).
                 outlineProvider = object : android.view.ViewOutlineProvider() {
                     override fun getOutline(v: android.view.View, o: android.graphics.Outline) {
-                        val inset = (v.width * 0.012f).toInt().coerceIn(2, 8)
-                        o.setRoundRect(inset, inset, v.width - inset, v.height - inset, radiusPx)
+                        // No inset — the video must fill the box EXACTLY (an inset cropped the video and
+                        // revealed the static cover as an outer border). Round corners only; a bottom inset
+                        // of 1px just crops the decoder's green chroma row without a visible frame.
+                        o.setRoundRect(0, 0, v.width, v.height - 1, radiusPx)
                     }
                 }
                 clipToOutline = true
@@ -2599,6 +2610,91 @@ private fun NpMenuItem(
             if (checked) com.applemusicktv.ui.components.Icon(
                 com.applemusicktv.ui.components.Glyph.CHECK, size = 14.dp, color = Color(0xFFFA233B))
         }
+    }
+}
+
+/**
+ * Get Info — Apple-Music-style track detail sheet. Shows a live "Now Playing" badge (actual decoded
+ * codec/bitrate/sample-rate/path from the player), then the song's metadata. Focus-trapped Dialog,
+ * scrollable, D-pad dismiss on Back/OK.
+ */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+internal fun GetInfoDialog(
+    song: com.applemusicktv.data.model.Song,
+    playerVm: com.applemusicktv.ui.viewmodel.PlayerViewModel,
+    onDismiss: () -> Unit,
+) {
+    val npState = playerVm.state.collectAsState().value
+    val isActiveSong = npState.currentSong?.id == song.id
+    val fmt = if (isActiveSong) runCatching { playerVm.player.audioFormat }.getOrNull() else null
+    val standalone = npState.standaloneActive
+    androidx.activity.compose.BackHandler(enabled = true) { onDismiss() }
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.width(420.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF1C1C1E))
+                .padding(20.dp).verticalScroll(rememberScrollState()),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                if (song.artworkUrl != null) AsyncImage(
+                    model = song.artworkUrl(160), contentDescription = null, contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(72.dp).clip(RoundedCornerShape(10.dp)),
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(song.title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(song.artistName, fontSize = 13.sp, color = Color(0xFFFA233B), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (song.albumName.isNotBlank()) Text(song.albumName, fontSize = 12.sp, color = Color(0xFF9A9A9E), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            // Live playback badge — the honest decoded stream (AAC via ctrp is the ceiling on this app).
+            // Only shown for the track that is actually playing; a list item has no live format to report.
+            if (isActiveSong) {
+                GetInfoSection("NOW PLAYING")
+                val codec = when {
+                    fmt?.sampleMimeType?.contains("mp4a") == true || fmt?.sampleMimeType?.contains("aac") == true -> "AAC"
+                    fmt?.sampleMimeType != null -> fmt.sampleMimeType!!.substringAfter('/').uppercase()
+                    else -> "—"
+                }
+                GetInfoRow("Source", if (standalone) "On-device (direct)" else "Server (proxy)")
+                GetInfoRow("Codec", codec)
+                if ((fmt?.bitrate ?: -1) > 0) GetInfoRow("Bitrate", "${fmt!!.bitrate / 1000} kbps")
+                if ((fmt?.sampleRate ?: -1) > 0) GetInfoRow("Sample rate", "${fmt!!.sampleRate} Hz")
+                if ((fmt?.channelCount ?: -1) > 0) GetInfoRow("Channels", if (fmt!!.channelCount == 2) "Stereo" else "${fmt.channelCount}")
+                Spacer(Modifier.height(14.dp))
+            }
+            GetInfoSection("TRACK")
+            GetInfoRow("Duration", song.durationFormatted)
+            if (song.genreNames.isNotEmpty()) GetInfoRow("Genre", song.genreNames.joinToString(", "))
+            song.trackNumber?.let { GetInfoRow("Track", "$it") }
+            GetInfoRow("Lyrics", if (song.hasLyrics) "Available" else "—")
+            GetInfoRow("ID", song.id)
+            Spacer(Modifier.height(18.dp))
+            AmClickBox(
+                onClick = onDismiss, shape = RoundedCornerShape(10.dp),
+                containerColor = Color(0xFF2A2A2C), focusedColor = Color(0xFF3A3A3C),
+                modifier = Modifier.fillMaxWidth().focusRequester(remember { FocusRequester() }.also {
+                    LaunchedEffect(Unit) { runCatching { it.requestFocus() } }
+                }),
+            ) { Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), Alignment.Center) {
+                Text("Done", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White)
+            } }
+        }
+    }
+}
+
+@Composable
+private fun GetInfoSection(title: String) {
+    Text(title, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF7A7A7E),
+        letterSpacing = 1.2.sp, modifier = Modifier.padding(bottom = 6.dp))
+}
+
+@Composable
+private fun GetInfoRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, fontSize = 13.sp, color = Color(0xFF9A9A9E))
+        Text(value, fontSize = 13.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 16.dp))
     }
 }
 

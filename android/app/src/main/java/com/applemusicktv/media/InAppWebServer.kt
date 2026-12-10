@@ -11,10 +11,14 @@ import com.applemusicktv.data.NetworkLog
 import com.applemusicktv.data.repository.MusicRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableSharedFlow
 import java.io.*
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.security.KeyStore
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
 import java.text.SimpleDateFormat
 import java.util.*
 import javax.inject.Inject
@@ -44,6 +48,25 @@ class InAppWebServer @Inject constructor(
     val port = 8080
     val eventPort = 8081
 
+    /**
+     * Phone-keyboard relay for the on-TV Apple sign-in WebView (AppleSignInScreen).
+     * While that dialog is open it registers a handler here; the /signin page on this server
+     * POSTs {target, text, enter} to /relay-input and the handler mirrors the text into the
+     * focused web field via JS — so the password is typed on the phone, not mangled by the
+     * Fire TV on-screen keyboard. Returns false when no usable field/WebView exists.
+     * CRITICAL: [text] is a password — never log it (length + target only, see handleRelay).
+     */
+    @Volatile var signInRelay: ((target: String, text: String, enter: Boolean) -> Boolean)? = null
+
+    /**
+     * "Open the Apple sign-in on the TV" requests from the phone page (POST /request-signin).
+     * Onboarding and Dev-menu ViewModels collect this and open their AppleSignInScreen dialog, so
+     * choosing the keyboard option on the phone brings the login up on the TV by itself — the user
+     * never has to hunt for the on-TV button first. Replay 0: a request with nobody listening
+     * (app on the home screen) is dropped, not queued to pop a dialog later at a weird time.
+     */
+    val signInRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+
     private val wsPrefs = context.getSharedPreferences("webserver_prefs", Context.MODE_PRIVATE)
     /** User toggle (Dev → Web Server). Default ON. */
     val isEnabled: Boolean get() = wsPrefs.getBoolean("web_enabled", true)
@@ -61,13 +84,39 @@ class InAppWebServer @Inject constructor(
         if (on) appScope?.let { start(it) } else stop()
     }
 
+    /**
+     * HTTPS listener using the self-signed keystore shipped in assets (server.jks).
+     * The phone browser warns once about the untrusted cert — tap proceed. This stops the
+     * sign-in relay password (and token pastes) travelling the LAN in plaintext; it is NOT
+     * verification-grade TLS (the keystore password is in the APK, so anyone with the APK
+     * could mint a lookalike cert — passive sniffing is what's being prevented).
+     * Falls back to plain HTTP if TLS init fails for any reason, so the page never bricks.
+     */
+    private fun createListenerSocket(): ServerSocket {
+        try {
+            val pw = "amtvtls".toCharArray()
+            // keytool emits PKCS12 by default; Android's default type (BKS) rejects it
+            // with "Wrong version of key store" (seen live 2026-12-10), so ask for PKCS12.
+            val ks = try { KeyStore.getInstance("PKCS12") } catch (_: Exception) { KeyStore.getInstance(KeyStore.getDefaultType()) }
+            context.assets.open("server.jks").use { ks.load(it, pw) }
+            val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+            kmf.init(ks, pw)
+            val sslCtx = SSLContext.getInstance("TLS")
+            sslCtx.init(kmf.keyManagers, null, null)
+            return sslCtx.serverSocketFactory.createServerSocket(port).also { serverSocket = it }
+        } catch (e: Exception) {
+            addLog("WARN", "TLS init failed (${e.message}) — serving plain HTTP")
+            return ServerSocket(port).also { serverSocket = it }
+        }
+    }
+
     fun start(scope: CoroutineScope) {
         if (job?.isActive == true) return
         appScope = scope
         // Stream network-request lines live too, so :8081 and the web page show ALL logs, not just app logs.
         NetworkLog.listener = { line -> broadcastLive(line) }
         job = scope.launch(Dispatchers.IO) {
-            val server = try { ServerSocket(port).also { serverSocket = it } } catch (_: Exception) { return@launch }
+            val server = try { createListenerSocket() } catch (_: Exception) { return@launch }
             while (isActive) {
                 try { val s = server.accept(); launch { handle(s) } } catch (_: Exception) { if (!isActive) break }
             }
@@ -84,7 +133,7 @@ class InAppWebServer @Inject constructor(
             try { server.close() } catch (_: Exception) {}
         }
         addLog("OK", "Web server started — open ${serverUrl()} on your phone")
-        val ip = serverUrl().removePrefix("http://").substringBefore(":")
+        val ip = serverUrl().substringAfter("://").substringBefore(":")
         addLog("OK", "Event stream: curl http://$ip:$eventPort")
     }
 
@@ -146,7 +195,7 @@ class InAppWebServer @Inject constructor(
     fun serverUrl(): String {
         val wm = context.getSystemService(Context.WIFI_SERVICE) as WifiManager
         val ip = wm.connectionInfo.ipAddress
-        return "http://${ip and 0xff}.${ip shr 8 and 0xff}.${ip shr 16 and 0xff}.${ip shr 24 and 0xff}:$port"
+        return "https://${ip and 0xff}.${ip shr 8 and 0xff}.${ip shr 16 and 0xff}.${ip shr 24 and 0xff}:$port"
     }
 
     private fun handle(socket: Socket) {
@@ -176,9 +225,13 @@ class InAppWebServer @Inject constructor(
                 method == "GET"  && path == "/stream"      -> { handleSse(socket, out); return }
 
                 method == "GET"  && path == "/netlogs"     -> send(out, 200, "application/json", netLogsJson())
+                method == "GET"  && path == "/signin"      -> send(out, 200, "text/html", signInHtml(), "Cache-Control: no-store\r\n")
+                method == "GET"  && path == "/relay-status" -> send(out, 200, "application/json", "{\"active\":${signInRelay != null}}", "Cache-Control: no-store\r\n")
                 method == "GET"  && path == "/report"      -> send(out, 200, "text/plain", bugReport(), "Content-Disposition: attachment; filename=\"amtv-bugreport.txt\"\r\n")
                 method == "POST" && path == "/clear-crash"        -> { com.applemusicktv.util.CrashReporter.clear(context); addLog("OK", "Crash log cleared"); redirect(out, "/") }
                 method == "POST" && path == "/set-token"          -> { applyToken(parseField(body, "mut")); redirect(out, "/") }
+                method == "POST" && path == "/relay-input"        -> handleRelay(out, body)
+                method == "POST" && path == "/request-signin"     -> { signInRequests.tryEmit(Unit); redirect(out, "/signin") }
                 method == "POST" && path == "/clear-token"         -> { prefs.setMUT(""); addLog("WARN","Token cleared"); redirect(out, "/") }
                 method == "POST" && path == "/set-lyrics-offset"   -> { applyLyricsOffset(parseField(body, "offset")); redirect(out, "/") }
                 method == "POST" && path == "/set-beat-latency"    -> { applyBeatLatency(parseField(body, "latency")); redirect(out, "/") }
@@ -291,12 +344,107 @@ class InAppWebServer @Inject constructor(
 
     private fun send(out: BufferedOutputStream, code: Int, type: String, body: String, extra: String = "") {
         val bytes = body.toByteArray()
-        val status = mapOf(200 to "OK", 302 to "Found", 303 to "See Other", 400 to "Bad Request", 404 to "Not Found")[code] ?: "Error"
+        val status = mapOf(200 to "OK", 302 to "Found", 303 to "See Other", 400 to "Bad Request", 404 to "Not Found", 409 to "Conflict")[code] ?: "Error"
         val resp = "HTTP/1.1 $code $status\r\nContent-Type: $type; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n$extra\r\n"
         out.write(resp.toByteArray()); out.write(bytes)
     }
 
     private fun redirect(out: BufferedOutputStream, to: String) = send(out, 303, "text/plain", "", "Location: $to\r\n")
+
+    /**
+     * POST /relay-input {target:'email'|'password'|'code', text, enter} — phone page → TV WebView.
+     * 409 (with a human-readable reason) when no sign-in is open on the TV, so the phone page can
+     * say "open Sign In on the TV first" instead of falsely claiming the text was sent.
+     * The [text] value is NEVER written to any log (app log, :8081 stream, proxy mirror, bug report):
+     * only target + length + enter are recorded.
+     */
+    private fun handleRelay(out: BufferedOutputStream, body: String) {
+        val (target, text, enter) = try {
+            val j = org.json.JSONObject(body)
+            Triple(
+                j.optString("target", "email"),
+                j.optString("text", ""),
+                j.optBoolean("enter", false),
+            )
+        } catch (_: Exception) {
+            Triple(parseField(body, "target"), parseField(body, "text"), parseField(body, "enter") == "true")
+        }
+        val kind = if (target in setOf("email", "password", "code")) target else "email"
+        val handler = signInRelay
+        val ok = handler != null && runCatching { handler(kind, text, enter) }.getOrDefault(false)
+        if (!ok) {
+            send(out, 409, "application/json",
+                "{\"ok\":false,\"error\":\"No Apple sign-in is open on the TV. On the TV open Dev → Account → Sign In (or onboarding → Sign in on this TV), then try again.\"}",
+                "Cache-Control: no-store\r\n")
+            return
+        }
+        addLog("OK", "Phone relay → TV sign-in: $kind filled (${text.length} chars${if (enter) ", + Enter" else ""})")
+        send(out, 200, "application/json", "{\"ok\":true}", "Cache-Control: no-store\r\n")
+    }
+
+    /** Phone page served at /signin: type here, it fills the field on the TV's Apple login. */
+    private fun signInHtml(): String = """<!DOCTYPE html><html lang=en><head><meta charset=UTF-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>Apple Music TV — phone sign-in relay</title>
+<style>
+*{box-sizing:border-box}body{font-family:-apple-system,sans-serif;background:#0a0a0a;color:#e5e5e7;padding:20px;max-width:560px;margin:auto}
+h1{font-size:19px;margin-bottom:4px}p{font-size:12px;color:#888;line-height:1.5;margin-bottom:10px}
+label{display:block;font-size:11px;font-weight:600;color:#777;text-transform:uppercase;letter-spacing:.6px;margin:16px 0 6px}
+input{width:100%;background:#1c1c1e;border:1.5px solid #2c2c2e;border-radius:8px;color:#fff;font-size:17px;padding:14px;outline:none}
+input:focus{border-color:#fa233b}
+.row{display:flex;gap:8px;margin-top:8px}
+button{flex:1;padding:13px;border-radius:8px;font-size:14px;font-weight:600;border:none;cursor:pointer;background:#2c2c2e;color:#fff}
+button:active{opacity:.7}button.go{background:#fa233b}
+#st{margin-top:16px;font-size:13px;line-height:1.5;min-height:20px;color:#34c759}
+#st.err{color:#ff453a}#open{color:#ffd60a;font-size:12px;margin-bottom:4px}
+.note{font-size:11px;color:#555;margin-top:14px}
+</style></head><body>
+<h1>Sign in — type on your phone</h1>
+<div id=open>Checking whether a sign-in is open on the TV…</div>
+<form method=POST action=/request-signin style="margin:8px 0 4px"><button type=submit style="width:100%;padding:13px;border-radius:8px;font-size:14px;font-weight:600;border:none;cursor:pointer;background:#fa233b;color:#fff">Ask the TV to open sign-in</button></form>
+<p>Use the red button above (or open <b>Sign In</b> on the TV — Dev → Account → Sign In, or the setup screen) so Apple’s login is on the TV screen.
+Then type below: the text appears in the matching field on the TV screen. Filling a field never submits it —
+<b>Send + Enter</b> presses Return in that field, which is Apple’s Continue / Sign In for <i>that step only</i>.
+After sending a password or code it is cleared from this page.</p>
+<label>Email / Apple ID</label>
+<input id=email type=email autocomplete=username autocapitalize=off autocorrect=off spellcheck=false>
+<div class=row><button onclick="send('email',false)">Fill email on TV</button><button class=go onclick="send('email',true)">Fill + Enter (continue)</button></div>
+<label>Password</label>
+<input id=password type=password autocomplete=current-password>
+<div class=row><button onclick="send('password',false)">Fill password on TV</button><button class=go onclick="send('password',true)">Fill + Enter (sign in)</button></div>
+<label>Verification code (2FA, if the TV asks)</label>
+<input id=code type=text inputmode=numeric autocomplete=one-time-code autocapitalize=off autocorrect=off spellcheck=false>
+<div class=row><button onclick="send('code',false)">Fill code on TV</button><button class=go onclick="send('code',true)">Fill + Enter</button></div>
+<div id=st></div>
+<div class=note>Sent only to your TV on this Wi-Fi, into the sign-in already open there. It is never logged.
+The token itself is captured by the TV — Apple locks it to its own site, which is why the login stays on the TV screen.</div>
+<script>
+function setStatus(msg, err){ var el=document.getElementById('st'); el.textContent=msg||''; el.className=err?'err':''; }
+async function pollOpen(){
+  try {
+    var r = await fetch('/relay-status', {cache:'no-store'});
+    var s = await r.json();
+    document.getElementById('open').textContent = s.active
+      ? '● A sign-in is open on the TV — typing here will fill it.'
+      : '○ No sign-in open on the TV yet — open Sign In on the TV first.';
+  } catch(e) { document.getElementById('open').textContent = 'Could not reach the TV server.'; }
+}
+setInterval(pollOpen, 3000); pollOpen();
+async function send(target, enter){
+  var el = document.getElementById(target);
+  var text = el.value;
+  if (!text) { setStatus('That field is empty — type something first.', true); return; }
+  setStatus('Sending…');
+  try {
+    var r = await fetch('/relay-input', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({target:target, text:text, enter:enter})});
+    var s = await r.json().catch(function(){ return {}; });
+    if (!r.ok || !s.ok) { setStatus(s.error || ('TV rejected it (HTTP ' + r.status + ')'), true); return; }
+    if (target !== 'email') el.value = '';
+    setStatus('Sent ' + target + ' (' + text.length + ' chars)' + (enter ? ' + Enter — watch the TV for the next step.' : ' — watch it appear on the TV.'));
+  } catch(e) { setStatus('Could not reach the TV. Is its web server on and are you on the same Wi-Fi?', true); }
+}
+</script>
+</body></html>"""
 
     private fun parseField(body: String, field: String) =
         body.split("&").find { it.startsWith("$field=") }?.removePrefix("$field=")
@@ -324,7 +472,7 @@ class InAppWebServer @Inject constructor(
         }
     }
 
-    private fun status() = """{"hasMUT":${prefs.hasMUT()},"mutLen":${prefs.getMUT().length},"url":"${serverUrl()}","hasCrash":${com.applemusicktv.util.CrashReporter.lastCrash(context) != null}}"""
+    private fun status() = """{"hasMUT":${prefs.hasMUT()},"mutLen":${prefs.getMUT().length},"url":"${serverUrl()}","signInOpen":${signInRelay != null},"hasCrash":${com.applemusicktv.util.CrashReporter.lastCrash(context) != null}}"""
     // Proper JSON escaping. The old naive concat only swapped " → ', so any log line with a
     // backslash, newline, tab or control char (a path, the "\u0000advancing" guard sentinel, etc.)
     // produced MALFORMED JSON → the :8080 page's JSON.parse threw and the whole app-log view went
@@ -428,18 +576,20 @@ function legacyCopy(text,done,b){
 </div>
 
 <div class=card>
-<h2>Sign in</h2>
-<div style="font-size:12px;color:#aaa">On the TV: <b>Dev → Account → Sign In</b>. It opens Apple's real login right on the TV and grabs your token automatically. Tip: use the <b>Amazon Fire TV app</b> on your phone as a keyboard to type your Apple ID with your thumbs.</div>
-<div style="font-size:10px;color:#555;margin-top:8px">(A phone-only web sign-in isn't possible without a paid Apple Developer account — Apple locks the token to its own site.)</div>
-</div>
-
-<div class=card>
-<h2>Set Token (manual)</h2>
+<h2>Connect Apple Music — pick one</h2>
+<div style="font-size:13px;color:#aaa;line-height:1.55"><b style="color:#fff">Option 1 — Paste your Music-User-Token.</b>
+Get it from the AM MUT Extractor app, or from <code>music.apple.com</code> in a desktop browser (see “How to get your token” below), then paste it here:</div>
 <form method=POST action=/set-token>
 <textarea name=mut placeholder="eyJra… paste your Music-User-Token here"></textarea>
 <button class="btn btn-p" type=submit>Save Token</button>
 </form>
 ${if(has)"<form method=POST action=/clear-token><button class='btn btn-s' type=submit>Clear Token</button></form>" else ""}
+<div style="font-size:13px;color:#aaa;line-height:1.55;margin-top:16px"><b style="color:#fff">Option 2 — Type your Apple ID on this phone.</b>
+Press the button and Apple’s real sign-in opens <b>on the TV</b>. Then type your email / password / code on the next page here — it fills the TV screen, and the TV grabs the token itself. (The login has to happen on the TV: Apple locks the token to its own site, so a phone-only sign-in isn’t possible.)</div>
+<form method=POST action=/request-signin>
+<button class="btn btn-p" type=submit>Open sign-in on the TV, then type here</button>
+</form>
+<div style="font-size:10px;color:#555;margin-top:8px">No phone handy? On the TV: Dev → Account → Sign In opens the same Apple login, typed with the remote.</div>
 </div>
 
 <div class=card>

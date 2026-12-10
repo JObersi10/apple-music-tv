@@ -184,37 +184,49 @@ class LibraryViewModel @Inject constructor(
             _state.value = LibraryState(hasMut = false)
             return
         }
+        // Keep showing the cached lists while refreshing; only swap a section when it ACTUALLY changed, so
+        // reopening Library never blanks or re-decodes identical covers (the "covers refresh" flicker).
         _state.update { it.copy(isLoading = true, hasMut = true) }
         // Fetch each section independently — each shows up the moment it arrives.
         val job = viewModelScope.launch {
             launch {
                 repo.getLibraryPlaylists().onSuccess { p ->
-                    _state.update { it.copy(playlists = p) }
-                    cachePrefs.edit { putString("playlists", playlistsAdapter.toJson(p)) }
+                    if (p != _state.value.playlists) {
+                        _state.update { it.copy(playlists = p) }
+                        cachePrefs.edit { putString("playlists", playlistsAdapter.toJson(p)) }
+                    }
                 }
             }
             launch {
                 repo.getLibraryAlbums().onSuccess { a ->
-                    _state.update { it.copy(albums = a) }
-                    cachePrefs.edit { putString("albums", albumsAdapter.toJson(a)) }
+                    if (a != _state.value.albums) {
+                        _state.update { it.copy(albums = a) }
+                        cachePrefs.edit { putString("albums", albumsAdapter.toJson(a)) }
+                    }
                 }
             }
             launch {
                 repo.getLibraryArtists().onSuccess { art ->
-                    _state.update { it.copy(artists = art) }
-                    cachePrefs.edit { putString("artists", artistsAdapter.toJson(art)) }
+                    if (art != _state.value.artists) {
+                        _state.update { it.copy(artists = art) }
+                        cachePrefs.edit { putString("artists", artistsAdapter.toJson(art)) }
+                    }
                 }
             }
             launch {
                 repo.getLibrarySongs().onSuccess { s ->
-                    _state.update { it.copy(songs = s) }
-                    cachePrefs.edit { putString("songs", songsAdapter.toJson(s)) }
+                    if (s != _state.value.songs) {
+                        _state.update { it.copy(songs = s) }
+                        cachePrefs.edit { putString("songs", songsAdapter.toJson(s)) }
+                    }
                 }
             }
             launch {
                 repo.getLibraryMusicVideos().onSuccess { v ->
-                    _state.update { it.copy(videos = v) }
-                    cachePrefs.edit { putString("videos", songsAdapter.toJson(v)) }
+                    if (v != _state.value.videos) {
+                        _state.update { it.copy(videos = v) }
+                        cachePrefs.edit { putString("videos", songsAdapter.toJson(v)) }
+                    }
                 }
             }
         }

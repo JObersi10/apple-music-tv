@@ -42,3 +42,5 @@ scratchpad/
 
 # Reverse-engineering reference sources (local only — large APK + 3rd-party src)
 inspo : source codes/
+temp/gamdl-5x/
+temp/gamdl-ref/

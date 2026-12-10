@@ -53,6 +53,10 @@ fun DevMenuScreen(
     var pcIpDraft by remember(state.pcServerIp) { mutableStateOf(state.pcServerIp) }
     var confirmReset by remember { mutableStateOf(false) }
     var showSignIn by remember { mutableStateOf(false) }
+    // Phone page (:8080) asked for the sign-in to open on the TV — honor it here too.
+    LaunchedEffect(state.openSignIn) {
+        if (state.openSignIn) { showSignIn = true; vm.consumeSignInRequest() }
+    }
     // PC IP is a press-to-edit button, not a live field: a focused BasicTextField pops the
     // Fire TV IME by itself the moment D-pad focus lands on it.
     var pcIpEditing by remember { mutableStateOf(false) }
@@ -188,12 +192,7 @@ fun DevMenuScreen(
                       else "Off — scroll no-timing lyrics by hand",
                 onToggle = { playerVm.setAutoScrollUnsynced(!pstate.autoScrollUnsynced) },
             )
-            Toggle(
-                label = "Lyrics credits", on = pstate.showLyricsCredits,
-                sub = if (pstate.showLyricsCredits) "Show the “Written by / Provided by / Made by” footer under lyrics"
-                      else "Hide the lyrics credits footer",
-                onToggle = { playerVm.toggleLyricsCredits() },
-            )
+            // Lyrics credits toggle removed — Spicy Lyrics requires attribution, so the footer is always on.
             Stepper(
                 label = "Translate lyrics",
                 value = if (!pstate.translateLyrics) "Off"
@@ -403,6 +402,8 @@ fun DevMenuScreen(
                         AppleSignInScreen(
                             onToken = { token -> vm.setMUT(token); showSignIn = false; onDataRefresh() },
                             onClose = { showSignIn = false },
+                            webServer = vm.signInWebServer,
+                            fetchDevToken = { vm.developerToken() },
                         )
                     }
                 }

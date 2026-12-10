@@ -247,22 +247,21 @@ private fun DrawScope.drawInactiveText(
     cssPx: Float,
 ) {
     val blur = if (suppressBlur) 0f else plan.blurRadius * cssPx
-    if (blur <= 0.5f) {
-        // No distance blur (a line that JUST went inactive is at distance 0 → blur 0, or blur is off).
-        // Draw the text SOLID at its dim alpha. The blurred path below draws a TRANSPARENT glyph plus a
-        // shadow; with a ~0 blur radius that shadow renders nothing, so the line vanished for ~1 frame at
-        // the active→inactive handoff (the "one-frame flash"). Solid draw is visually identical where the
-        // 0-blur shadow did show, and fixes the frame where it didn't.
-        drawText(
-            textLayoutResult = layoutResult,
-            color = Color.White.copy(alpha = plan.alpha),
-            topLeft = Offset(xPos, yPos),
-        )
-    } else {
+    // ALWAYS draw the solid dim glyph first. The old code drew a TRANSPARENT glyph + a blurred shadow for
+    // any blurred line, so the shadow was the ONLY thing rendering it — and on this MTK GPU a dropped/again
+    // not-yet-rasterised shadow frame during a FAST line flip made the whole line vanish for ~1 frame (the
+    // "flicker mid-animation"). A solid base layer guarantees the text is never missing; the blur rides on
+    // top as a soft halo for the distance-depth look.
+    drawText(
+        textLayoutResult = layoutResult,
+        color = Color.White.copy(alpha = plan.alpha),
+        topLeft = Offset(xPos, yPos),
+    )
+    if (blur > 0.5f) {
         drawText(
             textLayoutResult = layoutResult,
             color = Color.Transparent,
-            shadow = Shadow(color = Color.White.copy(alpha = plan.alpha), blurRadius = blur),
+            shadow = Shadow(color = Color.White.copy(alpha = plan.alpha * 0.6f), blurRadius = blur),
             topLeft = Offset(xPos, yPos),
         )
     }

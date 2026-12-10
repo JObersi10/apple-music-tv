@@ -56,6 +56,10 @@ enum class RepeatMode { Off, One, All }
 private const val STUTTER_LIMIT = 3
 /** AutoMix: max speed stretch of the incoming track to tempo-match (Orpheon uses 0.08 = ±8 %). */
 private const val AM_MAX_STRETCH = 0.08f
+/** AutoMix mix length — INDEPENDENT of the crossfade setting. The beat-matched blend runs over the last
+ *  ~10s of the song; the start can snap up to [AUTOMIX_BEAT_ARM_MS] earlier onto a strong beat. */
+private const val AUTOMIX_FADE_MS = 10_000L
+private const val AUTOMIX_BEAT_ARM_MS = 2_500L
 /** Sleep timer eases the volume down over this window before pausing. */
 private const val SLEEP_FADE_MS = 5_000L
 
@@ -174,6 +178,8 @@ data class PlayerState(
     val crossfadeEnabled: Boolean         = true,
     /** AutoMix: beat-matched, equal-power crossfade. Default OFF — see [com.applemusicktv.data.AutoMixPreferences]. */
     val autoMixEnabled:  Boolean          = false,
+    /** Autoplay (∞): when the queue runs out, keep playing with related recommendations. Default ON (Apple). */
+    val autoplayEnabled: Boolean          = true,
     /** A crossfade is underway (fade loop running, before the display flips). The lyrics panel uses
      *  this to fade the OUTGOING song's lyrics out the instant the crossfade starts, instead of
      *  leaving them scrolling until the midpoint display flip. */
@@ -1330,7 +1336,7 @@ class PlayerViewModel @Inject constructor(
             val motionArt = prefs.getBoolean("motion_art", false)
             com.applemusicktv.media.GainProcessor.enabled = prefs.getBoolean("volume_leveling", false)
             _state.update { it.copy(currentSong = song, song = song, queue = queue, userQueue = userQueue, queueIndex = idx, isFullStream = full, beatIntensity = beat, crossfadeEnabled = crossfade, screensaverTimeoutMin = screensaverMin, backgroundPlayEnabled = bgPlay, nowPlayingBackground = npBg, screensaverKeepBackground = keepBg, showNowPlayingInfo = npInfo, motionArtworkEnabled = motionArt,
-                orbSpeed = prefs.getFloat("orb_speed", 1.0f), lyricsScale = prefs.getFloat("lyrics_scale", 1.0f), artworkRounded = prefs.getBoolean("artwork_rounded", true), reduceMotion = prefs.getBoolean("reduce_motion", false), lowPowerMode = prefs.getBoolean("low_power", false), quitOnExit = prefs.getBoolean("quit_on_exit", false), volumeLeveling = prefs.getBoolean("volume_leveling", false), isShuffled = prefs.getBoolean("shuffle_on", false), repeatMode = repeatFromPrefs(), translateLyrics = prefs.getBoolean("translate_lyrics", false), translateLang = translateLang, translateNonLatinOnly = prefs.getBoolean("translate_non_latin", false), showLyricsCredits = prefs.getBoolean("lyrics_credits_shown", true), lyricsRomanize = prefs.getBoolean("lyrics_romanize", false), autoScrollUnsynced = prefs.getBoolean("auto_scroll_unsynced", true), smoothLyricScroll = prefs.getBoolean("smooth_lyric_scroll", true), earlyScrollMs = prefs.getInt("early_scroll_ms", 0), seekFadeComp = prefs.getBoolean("seek_fade_comp", false), progressMs = posMs) }
+                orbSpeed = prefs.getFloat("orb_speed", 1.0f), lyricsScale = prefs.getFloat("lyrics_scale", 1.0f), artworkRounded = prefs.getBoolean("artwork_rounded", true), reduceMotion = prefs.getBoolean("reduce_motion", false), lowPowerMode = prefs.getBoolean("low_power", false), quitOnExit = prefs.getBoolean("quit_on_exit", false), volumeLeveling = prefs.getBoolean("volume_leveling", false), isShuffled = prefs.getBoolean("shuffle_on", false), repeatMode = repeatFromPrefs(), translateLyrics = prefs.getBoolean("translate_lyrics", false), translateLang = translateLang, translateNonLatinOnly = prefs.getBoolean("translate_non_latin", false), showLyricsCredits = prefs.getBoolean("lyrics_credits_shown", true), lyricsRomanize = prefs.getBoolean("lyrics_romanize", false), autoScrollUnsynced = prefs.getBoolean("auto_scroll_unsynced", true), autoplayEnabled = prefs.getBoolean("autoplay_enabled", true), smoothLyricScroll = prefs.getBoolean("smooth_lyric_scroll", true), earlyScrollMs = prefs.getInt("early_scroll_ms", 0), seekFadeComp = prefs.getBoolean("seek_fade_comp", false), progressMs = posMs) }
             // A restored music video must go to the video player, NOT the audio stream — otherwise
             // it hits /api/stream, 404s ("No playable asset"), and gets skipped as if unavailable.
             if (song.isMusicVideo) {
@@ -1459,7 +1465,13 @@ class PlayerViewModel @Inject constructor(
         webServer.addLog("PLR", "advance → idx=$nextIdx / ${s.queue.size}")
         if (nextIdx >= s.queue.size) {
             if (s.repeatMode == RepeatMode.All) { playQueueItem(0); return }
-            // Queue exhausted — fetch related songs and continue
+            // Autoplay OFF → stop at the end of the queue instead of continuing with recommendations.
+            if (!_state.value.autoplayEnabled) {
+                webServer.addLog("ADV", "queue exhausted + autoplay off — stopping")
+                _state.update { it.copy(isPlaying = false) }
+                return
+            }
+            // Queue exhausted — fetch related songs and continue (Autoplay ∞)
             val lastSong = s.queue.lastOrNull()
             if (lastSong != null) {
                 viewModelScope.launch {
@@ -2606,6 +2618,14 @@ class PlayerViewModel @Inject constructor(
         prefs.edit { putBoolean("smooth_lyric_scroll", on) }
     }
 
+    /** Autoplay (∞): keep playing related recommendations once the queue runs out. */
+    fun toggleAutoplay() {
+        val on = !_state.value.autoplayEnabled
+        _state.update { it.copy(autoplayEnabled = on) }
+        prefs.edit { putBoolean("autoplay_enabled", on) }
+        logAction("toggleAutoplay → $on")
+    }
+
     fun setEarlyScrollMs(ms: Int) {
         val v = ms.coerceIn(0, 600)
         _state.update { it.copy(earlyScrollMs = v) }
@@ -2717,6 +2737,14 @@ class PlayerViewModel @Inject constructor(
     private fun prefetchLyrics(song: Song) {
         if (lyricsCache.containsKey(song.id) || lyricsInFlight.containsKey(song.id)) return
         fetchLyricsShared(song.id, song.title, song.artistName, song.durationMs / 1000)
+    }
+
+    /** Re-trigger a motion-art fetch for the current song if it hasn't landed — used when the screensaver
+     *  starts on a song whose motion URL never loaded (the per-song fetch had already given up). */
+    fun ensureMotionLoaded() {
+        if (!_state.value.motionArtworkEnabled) return
+        if (_state.value.motionUrl != null) return
+        _state.value.currentSong?.id?.let { loadMotion(it) }
     }
 
     private fun loadMotion(songId: String) {
@@ -2905,7 +2933,15 @@ class PlayerViewModel @Inject constructor(
                 // AutoMix runs its own beat-matched transition independently of the plain crossfade
                 // toggle — so it fires even when crossfade is OFF (keeps the two features separate; this
                 // is why AutoMix "did nothing" before: the fade was gated on crossfadeEnabled alone).
-                if (dur > 0 && remaining in 1..crossfadeDurationMs && hasNext && (s.crossfadeEnabled || autoMixEnabled)) {
+                // AutoMix uses its OWN window (last ~10s), NOT the crossfade duration — the two are fully
+                // separate. Within a 2.5s arm band above that it starts early on a strong beat onset, so the
+                // blend lands "on the beat". Plain crossfade still uses crossfadeDurationMs.
+                val amBeatStart = autoMixEnabled &&
+                    remaining in (AUTOMIX_FADE_MS + 1)..(AUTOMIX_FADE_MS + AUTOMIX_BEAT_ARM_MS) &&
+                    beatAnalyzer.energy.value > 0.22f
+                val fireWindow = if (autoMixEnabled) AUTOMIX_FADE_MS else crossfadeDurationMs
+                if (dur > 0 && hasNext && (s.crossfadeEnabled || autoMixEnabled) &&
+                    (remaining in 1..fireWindow || amBeatStart)) {
                     val nextSong = s.userQueue.firstOrNull()
                         ?: s.queue.getOrNull(nextIdx)
                         ?: s.queue.firstOrNull().takeIf { wrapsToStart }
@@ -2996,7 +3032,8 @@ class PlayerViewModel @Inject constructor(
                         // lyrics while you still heard the outgoing song ("playing Ice Cube with Michael
                         // Jackson on screen"). The display + queue flip happens at the fade MIDPOINT below,
                         // once the incoming track is the louder one (same point the beat bus hands over).
-                        val fadeDurationMs = remaining.coerceIn(300L, crossfadeDurationMs)
+                        val fadeDurationMs = if (autoMixEnabled) remaining.coerceIn(300L, AUTOMIX_FADE_MS + AUTOMIX_BEAT_ARM_MS)
+                                             else remaining.coerceIn(300L, crossfadeDurationMs)
                         // Cancel the song-start fade-in first. On a track shorter than
                         // ~2x the crossfade length the two windows overlap, and without
                         // this both jobs drive the same player's volume — one up, one

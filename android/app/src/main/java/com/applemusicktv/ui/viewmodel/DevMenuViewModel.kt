@@ -35,6 +35,8 @@ data class DevMenuState(
     val crossfadeMs:    Long           = 7_000L,
     val beatLatencyMs:  Long           = 0L,
     val logs:           List<LogEntry> = emptyList(),
+    /** The phone page asked the TV to open the Apple sign-in (keyboard relay option). */
+    val openSignIn:     Boolean        = false,
 )
 
 @HiltViewModel
@@ -59,7 +61,22 @@ class DevMenuViewModel @Inject constructor(
     ))
     val state: StateFlow<DevMenuState> = _state
 
-    init { refresh() }
+    /** Passed to AppleSignInScreen so the :8080/signin phone relay can type into its WebView. */
+    val signInWebServer: InAppWebServer get() = webServer
+
+    init {
+        refresh()
+        // Phone chose "type my Apple ID here" on :8080 → bring the sign-in up on this TV.
+        viewModelScope.launch {
+            webServer.signInRequests.collect { _state.update { it.copy(openSignIn = true) } }
+        }
+    }
+
+    /** The screen has acted on a phone sign-in request (dialog opened or already open). */
+    fun consumeSignInRequest() { _state.update { it.copy(openSignIn = false) } }
+
+    /** Developer token used to init MusicKit JS in the on-TV "Connect to Apple Music" WebView. */
+    suspend fun developerToken(): String? = runCatching { repo.getDeveloperToken() }.getOrNull()
 
     fun refresh(onDone: () -> Unit = {}) = viewModelScope.launch {
         _state.update { it.copy(webServerUrl = webServer.serverUrl()) }

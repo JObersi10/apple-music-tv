@@ -125,8 +125,11 @@ class LyricsAnimator(
         const val SUNG_LETTER_GLOW = 0.2f
 
         // Distance blur (Shared.ts).
-        const val BLUR_MULTIPLIER = 1.25f
-        val MAX_BLUR = BLUR_MULTIPLIER * 5f + BLUR_MULTIPLIER * 0.465f  // 6.83125
+        // Lowered for this MTK Fire TV GPU: inactive lines draw as a transparent glyph + a text Shadow,
+        // and the hardware shadow rasteriser STREAKS ("warps") at large radii — the far lines smeared into
+        // vertical bars. A gentle gradient capped ~2.6px keeps the depth cue without the artifact.
+        const val BLUR_MULTIPLIER = 0.7f
+        val MAX_BLUR = 2.6f
 
         /** Dots collapse this long before their line ends (lyrics.ts preHiddenDotLineMs). */
         const val PRE_HIDDEN_DOT_LINE_MS = 500L

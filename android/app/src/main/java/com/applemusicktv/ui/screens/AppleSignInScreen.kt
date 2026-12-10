@@ -39,6 +39,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.tv.material3.Button
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
+import com.applemusicktv.media.InAppWebServer
 import kotlinx.coroutines.delay
 
 /**
@@ -67,10 +68,18 @@ fun AppleSignInScreen(
     /** Fetches the MusicKit developer token (scraped web bearer) from the proxy. Null → fall back to
      *  loading the full music.apple.com login site instead of the "Connect" page. */
     fetchDevToken: (suspend () -> String?)? = null,
+    /** When set, the phone page at `<server>/signin` can type into this WebView (see
+     *  [InAppWebServer.signInRelay]). Registered while this screen is alive, cleared on dispose. */
+    webServer: InAppWebServer? = null,
 ) {
     var status by remember { mutableStateOf("Loading Apple Music…") }
     var captured by remember { mutableStateOf(false) }
     var webView by remember { mutableStateOf<WebView?>(null) }
+    // The relay handler registered in the AndroidView factory, kept here so DisposableEffect can
+    // clear exactly that instance (never a newer dialog's handler).
+    val relayRef = remember { object { var handler: ((String, String, Boolean) -> Boolean)? = null } }
+    // Popup WebView reference for token polling (see poller below) — set in onCreateWindow.
+    var popupWv by remember { mutableStateOf<WebView?>(null) }
     // Resolve the developer token before building the WebView so the factory knows which page to load.
     var devToken by remember { mutableStateOf<String?>(null) }
     var devTokenResolved by remember { mutableStateOf(fetchDevToken == null) }
@@ -96,6 +105,9 @@ fun AppleSignInScreen(
                 Column(Modifier.weight(1f)) {
                     Text("Connect to Apple Music", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     Text(status, color = Color(0xFFAAAAAA), fontSize = 12.sp)
+                    if (webServer != null) {
+                        Text("Phone keyboard: ${webServer.serverUrl()}/signin", color = Color(0xFF6BCB77), fontSize = 11.sp)
+                    }
                 }
                 Button(onClick = onClose) { Text("Close") }
             }
@@ -196,6 +208,47 @@ fun AppleSignInScreen(
                         wv.evaluateJavascript(INPUT_HOOK_JS, null)
                     }
 
+                    // ── Phone relay (webServer :8080/signin) ───────────────────────────────────
+                    // Called on the webserver's IO thread. activeWv is checked synchronously for the
+                    // Boolean reply; the actual JS runs as one atomic page-side __amRelay call (find
+                    // the field BY TYPE → focus → set → optional Enter) so a password can never land
+                    // in the email field just because D-pad focus was elsewhere. The evaluate callback
+                    // (UI thread) then syncs the native EditText mirror + status — note the text value
+                    // itself is never logged anywhere, only its length/kind.
+                    val relayHandler: (String, String, Boolean) -> Boolean = relayHandler@{ target, text, enter ->
+                        val wv = activeWv ?: return@relayHandler false
+                        val kindJson = org.json.JSONObject.quote(target)
+                        val textJson = org.json.JSONObject.quote(text)
+                        wv.post {
+                            wv.evaluateJavascript(
+                                "window.__amRelay ? window.__amRelay($kindJson, $textJson, $enter) : false"
+                            ) { raw ->
+                                if (raw?.trim() == "true") {
+                                    syncing = true
+                                    nativeInput.setText(text)
+                                    nativeInput.setSelection(text.length)
+                                    syncing = false
+                                    nativeInput.visibility = android.view.View.VISIBLE
+                                    status = "Phone relay: $target filled (${text.length} chars)" +
+                                        if (enter) " + Enter — follow the next step on screen" else " — Send + Enter on your phone to continue"
+                                } else {
+                                    // Probe which document actually ran this: tells apart "hook not
+                                    // injected in the popup" from "ran in the main page" from
+                                    // "form not rendered yet" in one line.
+                                    wv.evaluateJavascript(
+                                        "(function(){var f='';try{f=[].slice.call(document.querySelectorAll('input')).map(function(e){return e.type+'#'+e.id}).join(',')}catch(e){f='ERR'}return location.href.split('/')[2]+' inputs='+document.querySelectorAll('input').length+' hook='+typeof window.__amRelay+' fields='+f})()"
+                                    ) { probe ->
+                                        android.util.Log.i("AMConnect", "relay probe target=$target raw=$raw probe=$probe")
+                                        status = "Phone relay: no $target field yet — if the TV shows a Connect button, press it first, then retry [$probe]"
+                                    }
+                                }
+                            }
+                        }
+                        true
+                    }
+                    relayRef.handler = relayHandler
+                    webServer?.signInRelay = relayHandler
+
                     val main = NoExtractWebView(ctx)
                     configure(main)
                     main.addJavascriptInterface(bridge, "AMNative")
@@ -225,10 +278,22 @@ fun AppleSignInScreen(
                             configure(popup)
                             popup.addJavascriptInterface(bridge, "AMNative")
                             popup.webViewClient = object : WebViewClient() {
-                                override fun onPageFinished(view: WebView?, url: String?) { hookInputs(popup) }
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    android.util.Log.i("AMConnect", "popup finished ${runCatching { java.net.URI(url).host + java.net.URI(url).path }.getOrDefault("?")}")
+                                    hookInputs(popup)
+                                }
                             }
                             popup.webChromeClient = object : WebChromeClient() {
+                                // Same console logging as main — without this, relay diagnostics
+                                // from the popup (where the form actually is) never reach logcat.
+                                override fun onConsoleMessage(cm: android.webkit.ConsoleMessage?): Boolean {
+                                    cm ?: return false
+                                    android.util.Log.i("AMConnect", "[js-popup] ${cm.message()} @${cm.sourceId()}:${cm.lineNumber()}")
+                                    return true
+                                }
                                 override fun onCloseWindow(window: WebView?) {
+                                    android.util.Log.i("AMConnect", "popup onCloseWindow")
+                                    popupWv = null
                                     runCatching { root.removeView(popup); popup.destroy() }
                                     activeWv = main
                                 }
@@ -236,6 +301,7 @@ fun AppleSignInScreen(
                             root.addView(popup, android.widget.FrameLayout.LayoutParams(
                                 android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                                 android.view.ViewGroup.LayoutParams.MATCH_PARENT))
+                            popupWv = popup
                             transport.webView = popup
                             resultMsg.sendToTarget()
                             activeWv = popup
@@ -271,7 +337,11 @@ fun AppleSignInScreen(
         val wv = webView ?: return@LaunchedEffect
         while (!captured) {
             delay(1500)
-            wv.evaluateJavascript(TOKEN_JS) { raw ->
+            // Poll main AND the auth popup: after approval the popup may complete the flow
+            // while the Connect page's authorize() promise never resolves (opener postMessage
+            // across WebView windows is unreliable — observed on-device 2026-12-10).
+            for (target in listOfNotNull(wv, popupWv)) {
+            target.evaluateJavascript(TOKEN_JS) { raw ->
                 val token = raw?.trim('"')?.replace("\\\"", "\"").orEmpty()
                 if (!captured && token.isNotBlank() && token != "null" && token.length > 20) {
                     captured = true
@@ -280,11 +350,17 @@ fun AppleSignInScreen(
                     onToken(token)
                 }
             }
+            }
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
+            // Stop the phone relay with this dialog — a stale handler would report success into a
+            // destroyed WebView. Only clear if it's still ours (a newer dialog may have replaced it).
+            val ws = webServer
+            if (ws != null && ws.signInRelay === relayRef.handler) ws.signInRelay = null
+            relayRef.handler = null
             webView?.apply { stopLoading(); destroy() }
             webView = null
         }
@@ -324,7 +400,8 @@ private const val INPUT_HOOK_JS = """
   window.__amSet = function(v){
     var el=window.__amTarget; if(!el) return;
     try {
-      var proto = el.tagName==='TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+      var view = (el.ownerDocument && el.ownerDocument.defaultView) ? el.ownerDocument.defaultView : window;
+      var proto = el.tagName==='TEXTAREA' ? view.HTMLTextAreaElement.prototype : view.HTMLInputElement.prototype;
       var d = Object.getOwnPropertyDescriptor(proto,'value');
       if (d && d.set) d.set.call(el, v); else el.value = v;
     } catch(e){ el.value = v; }
@@ -338,16 +415,150 @@ private const val INPUT_HOOK_JS = """
     });
     if (el.form && el.form.requestSubmit) { try { el.form.requestSubmit(); } catch(e){} }
   };
-  document.addEventListener('focusin', function(e){
+  // Phone relay entry point. Finds the field of the requested KIND (never just the currently
+  // focused one), focuses it (which re-points __amTarget via focusin), sets the value, and only
+  // presses Enter when asked. Returns false when no such field exists on this step, so the TV
+  // side can tell the phone instead of writing a password into the wrong box.
+  // Apple's sign-in nests the real form in a same-origin idmsa IFRAME inside the top document
+  // (verified on-device via the relay probe: top doc has only hidden inputs). evaluateJavascript
+  // only runs in the top frame, but same-origin frame documents are reachable from there, so
+  // the finder searches the whole frame tree.
+  function docList(){
+    var docs=[document]; var queue=[document]; var guard=0;
+    while(queue.length && guard++<32){
+      var d=queue.shift();
+      var fs=d.querySelectorAll('iframe');
+      for(var i=0;i<fs.length;i++){
+        try {
+          var idoc=fs[i].contentDocument;
+          if(idoc && docs.indexOf(idoc)<0){ docs.push(idoc); queue.push(idoc); }
+        } catch(e){}
+      }
+    }
+    return docs;
+  }
+  function findField(kind){
+    var els=[];
+    docList().forEach(function(d){
+      els = els.concat([].slice.call(d.querySelectorAll('input,textarea')));
+    });
+    els = els.filter(function(el){
+      return isText(el) && !el.disabled && el.getClientRects().length>0;
+    });
+    function type(el){ return (el.type||'text').toLowerCase(); }
+    function hint(el){
+      return ((el.getAttribute('autocomplete')||'')+' '+(el.getAttribute('inputmode')||'')+' '+(el.name||'')+' '+(el.id||'')+' '+(el.placeholder||'')).toLowerCase();
+    }
+    if (kind==='password') {
+      return els.filter(function(el){ return type(el)==='password'; })[0] || null;
+    }
+    if (kind==='email') {
+      return els.filter(function(el){ return type(el)==='email' || hint(el).indexOf('username')>=0 || hint(el).indexOf('email')>=0; })[0]
+          || els.filter(function(el){ return type(el)!=='password'; })[0] || null;
+    }
+    // 'code' (2FA): prefer the focused numeric/tel box, else a tel/number box, else any
+    // single-char OTP box, else the focused field.
+    var cur=window.__amTarget;
+    if (cur && els.indexOf(cur)>=0 && (type(cur)==='tel' || type(cur)==='number')) return cur;
+    return els.filter(function(el){ return type(el)==='tel' || type(el)==='number'; })[0]
+        || els.filter(function(el){ return el.maxLength===1; })[0]
+        || (cur && els.indexOf(cur)>=0 ? cur : null);
+  }
+  function desc(el){
+    if(!el) return 'none';
+    return el.tagName+' type='+(el.type||'')+' name='+(el.name||'')+' id='+(el.id||'')+' ac='+(el.getAttribute('autocomplete')||'')+' ph='+(el.placeholder||'')+' maxlen='+el.maxLength+' doc='+((el.ownerDocument&&el.ownerDocument.location)?el.ownerDocument.location.host:'?');
+  }
+  // Apply a value the way real typing would: focus, select-all, insertText (fires the native
+  // input pipeline), falling back to the prototype-setter __amSet. Apple's framework-controlled
+  // fields can reset a bare prototype-set value on their next render, so callers also re-check.
+  function applyValue(el, val){
+    window.__amTarget=el;
+    try { el.focus(); } catch(e){}
+    window.__amTarget=el;
+    var done=false;
+    try {
+      if (el.select) el.select();
+      done=(el.ownerDocument||document).execCommand('insertText', false, val);
+    } catch(e){}
+    console.log('[amrelay] execCommand insertText='+done+' into '+desc(el));
+    if(!done){ window.__amSet(val); }
+  }
+  window.__amRelay = function(kind, v, enter){
+    var el=findField(kind);
+    console.log('[amrelay] kind='+kind+' found='+desc(el)+' len='+v.length);
+    if(!el) return false;
+    if (kind==='code' && el.maxLength===1 && v.length>1) {
+      // Split-box OTP (one digit per box): fill this box and the following ones, char by char.
+      var els=[];
+      docList().forEach(function(d){ els = els.concat([].slice.call(d.querySelectorAll('input'))); });
+      els = els.filter(function(x){
+        return x.getClientRects().length>0 && !x.disabled;
+      });
+      var start=els.indexOf(el);
+      for (var i=0;i<v.length;i++){
+        var box=els[start+i]; if(!box) break;
+        applyValue(box, v[i]);
+      }
+      console.log('[amrelay] otp afterSet firstBoxLen='+el.value.length);
+    } else {
+      applyValue(el, v);
+      console.log('[amrelay] afterSet len='+el.value.length+' match='+(el.value===v));
+      // Framework-controlled fields (Apple's login) may re-render from their model a tick after
+      // focus and wipe the value. Re-check shortly after; re-apply once if it was reset.
+      setTimeout(function(){
+        console.log('[amrelay] after300ms len='+el.value.length+' match='+(el.value===v));
+        if (el.value!==v) {
+          console.log('[amrelay] value was RESET, re-applying');
+          applyValue(el, v);
+          console.log('[amrelay] afterReapply len='+el.value.length+' match='+(el.value===v));
+        }
+      }, 300);
+    }
+    if (enter) setTimeout(function(){ window.__amEnter(); }, 450);
+    return true;
+  };
+  function onFocusIn(e){
     if (isText(e.target)) {
       window.__amTarget = e.target;
       var t=(e.target.type||'text').toLowerCase();
       try { AMNative.onFieldFocus(t, e.target.value||''); } catch(err){}
     }
-  }, true);
-  document.addEventListener('focusout', function(e){
+  }
+  function onFocusOut(e){
     if (isText(e.target)) { try { AMNative.onFieldBlur(); } catch(err){} }
-  }, true);
+  }
+  // Hook the top document AND any same-origin sign-in iframe that appears later (Apple's form
+  // frame), re-scanning periodically since iframes mount after onPageFinished.
+  function hookDoc(d){
+    if (!d || d.__amHookedDoc) return;
+    try {
+      d.addEventListener('focusin', onFocusIn, true);
+      d.addEventListener('focusout', onFocusOut, true);
+      d.__amHookedDoc = true;
+    } catch(e){}
+  }
+  hookDoc(document);
+  setInterval(function(){ docList().forEach(hookDoc); }, 1500);
+  // After 2FA, idmsa asks "Trust this browser?" — nobody wants that prompt on a TV, and the
+  // flow only completes (auth code back to MusicKit -> MUT) once it's answered. Auto-click
+  // ONLY "Don't Trust" (never "Trust", never anything else), once per element.
+  function autoDontTrust(){
+    docList().forEach(function(d){
+      try {
+        d.querySelectorAll('button,a,[role="button"],input[type="submit"],input[type="button"]').forEach(function(el){
+          if (el.__amClicked) return;
+          var txt=((el.innerText||el.value||el.textContent||'')+'').trim().toLowerCase()
+            .replace(/[\u2018\u2019\u02BC]/g,"'");
+          if (txt==="don't trust" || txt==="do not trust" || txt==="don\u2019t trust") {
+            el.__amClicked=true;
+            console.log('[amrelay] auto-click dont-trust');
+            try { el.click(); } catch(e){}
+          }
+        });
+      } catch(e){}
+    });
+  }
+  setInterval(autoDontTrust, 1200);
 })();
 """
 

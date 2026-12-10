@@ -153,9 +153,18 @@ fun OnboardingScreen(vm: OnboardingViewModel, onDone: () -> Unit, modifier: Modi
 @Composable
 @OptIn(ExperimentalTvMaterial3Api::class)
 private fun StepAccount(vm: OnboardingViewModel, s: com.applemusicktv.ui.viewmodel.OnboardingState, narrow: Boolean = false) {
-    StepHeader("Sign in", "Your Apple Music token is pasted from your phone — it's too long to type with a remote.")
+    StepHeader("Sign in", "Scan with your phone — it gets two ways to connect and nothing needs typing on this TV.")
 
     val ctx = androidx.compose.ui.platform.LocalContext.current
+
+    // The on-TV sign-in dialog's state lives here (not inside textContent) so the phone page can
+    // ask for it: choosing "type my Apple ID on my phone" at :8080/signin opens this dialog on
+    // the TV by itself, ready for the relay. Until then this step is just the QR code.
+    var showSignInWarn by remember { mutableStateOf(false) }
+    var showSignIn by remember { mutableStateOf(false) }
+    LaunchedEffect(s.openSignIn) {
+        if (s.openSignIn) { showSignInWarn = false; showSignIn = true; vm.consumeSignInRequest() }
+    }
 
     // On a phone the text column + a 250dp QR don't fit side by side — stack them in a Column
     // instead of a Row (a Row clipped the text off the right edge on a narrow screen).
@@ -170,7 +179,9 @@ private fun StepAccount(vm: OnboardingViewModel, s: com.applemusicktv.ui.viewmod
             )
             Spacer(Modifier.height(18.dp))
             Text(
-                "Easiest: install the AM MUT Extractor phone app, sign into Apple Music there, and paste the token onto this :8080 page. Or sign in on this TV below (best with a touchscreen / cursor).",
+                "On that page, pick one:\n" +
+                    "1. Paste a Music-User-Token (from the AM MUT Extractor app), or\n" +
+                    "2. Type your Apple ID on the phone — Apple’s sign-in opens right here on the TV and fills in as you type, and the TV grabs the token itself.",
                 fontSize = 14.sp, color = Color(0xFF888888), lineHeight = 19.sp,
             )
             Spacer(Modifier.height(6.dp))
@@ -178,7 +189,7 @@ private fun StepAccount(vm: OnboardingViewModel, s: com.applemusicktv.ui.viewmod
                 when {
                     s.hasMut && s.tokenPresetOnEntry -> "You already have a token saved. Paste a new one to replace it, or just press Continue."
                     s.hasMut -> "Token received."
-                    else -> "Waiting for a token…"
+                    else -> "Waiting for your phone…"
                 },
                 fontSize = 14.sp,
                 color = if (s.hasMut) Color(0xFF6BCB77) else Color(0xFF666666),
@@ -189,9 +200,7 @@ private fun StepAccount(vm: OnboardingViewModel, s: com.applemusicktv.ui.viewmod
             // On-TV WebView sign-in: works best with a touchscreen or a cursor remote. On a plain
             // D-pad remote the Apple Music login fields are hard/impossible to fill — the phone token
             // method above is the reliable path. We warn first, then open the in-app WebView.
-            var showSignInWarn by remember { mutableStateOf(false) }
-            var showSignIn by remember { mutableStateOf(false) }
-            OnbButton("Sign in on this TV", onClick = { showSignInWarn = true })
+            OnbButton("Sign in on this TV instead", onClick = { showSignInWarn = true })
             if (showSignInWarn) {
                 androidx.compose.ui.window.Dialog(onDismissRequest = { showSignInWarn = false }) {
                     Column(
@@ -199,9 +208,10 @@ private fun StepAccount(vm: OnboardingViewModel, s: com.applemusicktv.ui.viewmod
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         Text("Sign in on this device?", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                        Text("This opens the Apple Music login in the app. It works best with a touchscreen " +
-                            "or a cursor — on a plain D-pad remote the password field may not fill. If it won't " +
-                            "work, use the phone token method instead.",
+                        Text("This opens the Apple Music login in the app. Easiest on a plain D-pad remote: " +
+                            "open ${s.phoneUrl} on your phone and pick “type my Apple ID here” — this login " +
+                            "opens on the TV and fills as you type on the phone. Typing here directly works " +
+                            "best with a touchscreen or a cursor.",
                             fontSize = 13.sp, color = Color(0xFF999999), lineHeight = 18.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             OnbButton("Cancel", onClick = { showSignInWarn = false })
@@ -218,6 +228,8 @@ private fun StepAccount(vm: OnboardingViewModel, s: com.applemusicktv.ui.viewmod
                     AppleSignInScreen(
                         onToken = { token -> vm.signInWithToken(token); showSignIn = false },
                         onClose = { showSignIn = false },
+                        webServer = vm.signInWebServer,
+                        fetchDevToken = { vm.developerToken() },
                     )
                 }
             }

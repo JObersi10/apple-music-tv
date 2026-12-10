@@ -88,6 +88,7 @@ fun PlaylistDetailScreen(
 
     var menuSongState by remember { mutableStateOf<Song?>(null) }
     var addToSong by remember { mutableStateOf<Song?>(null) }
+    var infoSong by remember { mutableStateOf<Song?>(null) }
     var lastDismissMs by remember { mutableStateOf(0L) }
     // Per-row focus requesters so closing the context menu lands focus back on the song the
     // user long-pressed (not the top of the list). Keyed by song id, created lazily per row.
@@ -212,12 +213,16 @@ fun PlaylistDetailScreen(
                 add(com.applemusicktv.ui.components.AmMenuAction("Add to…", com.applemusicktv.ui.components.Glyph.ADD_TO) { addToSong = s; dismissMenu() })
                 add(com.applemusicktv.ui.components.AmMenuAction("Love", com.applemusicktv.ui.components.Glyph.STAR) { playerVm.rateSong(s, 1); dismissMenu() })
                 add(com.applemusicktv.ui.components.AmMenuAction("Dislike", com.applemusicktv.ui.components.Glyph.CLOSE) { playerVm.rateSong(s, -1); dismissMenu() })
+                add(com.applemusicktv.ui.components.AmMenuAction("Get Info", com.applemusicktv.ui.components.Glyph.MUSIC_NOTE) { infoSong = s; dismissMenu() })
                 s.artistId?.let { aid -> add(com.applemusicktv.ui.components.AmMenuAction("Go to Artist", com.applemusicktv.ui.components.Glyph.ARTIST) { onArtistClick(aid); dismissMenu() }) }
                 s.albumId?.let  { alid -> add(com.applemusicktv.ui.components.AmMenuAction("Go to Album", com.applemusicktv.ui.components.Glyph.ALBUM) { onAlbumClick(alid); dismissMenu() }) }
             },
         )
     }
 
+    infoSong?.let { s ->
+        com.applemusicktv.ui.screens.GetInfoDialog(s, playerVm) { infoSong = null }
+    }
     addToSong?.let { s ->
         com.applemusicktv.ui.components.AddToDialog(playerVm, s, onDismiss = { addToSong = null })
     }
