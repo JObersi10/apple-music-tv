@@ -544,32 +544,34 @@ fun NowPlayingScreen(
                                 // Compact toggle strip at the top — Shuffle / Repeat / AutoMix as icon-only
                                 // buttons (state shown by the icon + a filled highlight), plus Love / Dislike.
                                 // Replaces five full-width text rows → far less vertical space.
+                                // Fixed 44dp squares (see NpToggleIcon) — NOT weight(1f): dividing the
+                                // menu width by 5 here vs 3 below made the 2nd row's pills much wider.
                                 Row(
                                     Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    NpToggleIcon(Glyph.SHUFFLE, active = state.isShuffled, modifier = Modifier.weight(1f).focusRequester(menuFocus)) { playerVm.toggleShuffle() }
+                                    NpToggleIcon(Glyph.SHUFFLE, active = state.isShuffled, modifier = Modifier.focusRequester(menuFocus)) { playerVm.toggleShuffle() }
                                     NpToggleIcon(
                                         if (state.repeatMode == RepeatMode.One) Glyph.REPEAT_ONE else Glyph.REPEAT,
-                                        active = state.repeatMode != RepeatMode.Off, modifier = Modifier.weight(1f),
+                                        active = state.repeatMode != RepeatMode.Off, modifier = Modifier,
                                     ) { playerVm.toggleRepeat() }
-                                    NpToggleIcon(Glyph.ADD_TO, active = false, modifier = Modifier.weight(1f)) { showAddTo = true; showOptionsMenu = false }
-                                    NpToggleIcon(Glyph.HEART, active = false, modifier = Modifier.weight(1f)) { playerVm.rateSong(song, 1); showOptionsMenu = false }
-                                    NpToggleIcon(Glyph.HEART_SLASH, active = false, modifier = Modifier.weight(1f)) { playerVm.rateSong(song, -1); showOptionsMenu = false }
+                                    NpToggleIcon(Glyph.ADD_TO, active = false, modifier = Modifier) { showAddTo = true; showOptionsMenu = false }
+                                    NpToggleIcon(Glyph.HEART, active = false, modifier = Modifier) { playerVm.rateSong(song, 1); showOptionsMenu = false }
+                                    NpToggleIcon(Glyph.HEART_SLASH, active = false, modifier = Modifier) { playerVm.rateSong(song, -1); showOptionsMenu = false }
                                 }
                                 val timerOn = state.sleepAfterSong || state.sleepTimerEndsAt != null
                                 // Second compact row — playback-mode toggles: Sing · Autoplay · Sleep.
                                 Spacer(Modifier.height(4.dp))
                                 Row(
                                     Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     // Sing on/off lives here in the ⋯ menu; the amount slider is on
                                     // the Now Playing screen itself (shown only while Sing is on).
                                     // AutoMix on/off is the full-width checkmark row below.
-                                    NpToggleIcon(Glyph.MIC_SING, active = state.singEnabled, modifier = Modifier.weight(1f)) { playerVm.toggleSing() }
-                                    NpToggleIcon(Glyph.INFINITY, active = state.autoplayEnabled, modifier = Modifier.weight(1f)) { playerVm.toggleAutoplay() }
-                                    NpToggleIcon(Glyph.MOON, active = timerOn, modifier = Modifier.weight(1f)) { showSleepSubmenu = true }
+                                    NpToggleIcon(Glyph.MIC_SING, active = state.singEnabled, modifier = Modifier) { playerVm.toggleSing() }
+                                    NpToggleIcon(Glyph.INFINITY, active = state.autoplayEnabled, modifier = Modifier) { playerVm.toggleAutoplay() }
+                                    NpToggleIcon(Glyph.MOON, active = timerOn, modifier = Modifier) { showSleepSubmenu = true }
                                 }
                                 Spacer(Modifier.height(4.dp))
                                 if (state.lyrics.isNotEmpty()) NpMenuItem("Full-Screen Lyrics", icon = Glyph.LYRICS) { fullScreenLyrics = true; showOptionsMenu = false }
@@ -2846,7 +2848,8 @@ private fun NpToggleIcon(
 ) {
     AmClickBox(
         onClick = onClick,
-        modifier = modifier.height(44.dp),
+        // Fixed square — same size in the 5-icon and 3-icon strips (callers must not weight()).
+        modifier = modifier.size(44.dp),
         shape = RoundedCornerShape(10.dp),
         containerColor = if (active) Color(0x33FA233B) else Color(0xFF2A2A2C),
         focusedColor = if (active) Color(0x55FA233B) else Color(0xFF3A3A3C),

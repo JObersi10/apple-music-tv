@@ -12,16 +12,17 @@ import kotlin.math.tanh
  * Apple Music Sing-style vocal attenuator — a centre-channel subtraction, not a stem separator.
  *
  * Proper mid/side per stereo sample: `mid = 0.5(L+R)`, `side = 0.5(L−R)`. Vocals are centre-panned
- * → they live in the mid. Band-pass the MID around the vocal range (TWO one-pole LPs cascaded
- * on each side for a steeper 12 dB/oct skirt: `lpHigh2` at 9 kHz, `lpLow2` at 120 Hz, so
- * `midBand = lpHigh2 − lpLow2` is the 120 Hz–9 kHz content of the mid) and subtract ONLY that
- * from the mid: `midOut = mid − mix*midBand`, then
+ * → they live in the mid. Band-pass the MID around the vocal range as a SERIES cascade —
+ * 2× RBJ biquad high-pass at 120 Hz feeding 2× RBJ biquad low-pass at 9 kHz (4th-order
+ * Butterworth, Q=0.7071 per stage) — and subtract ONLY that band from the mid:
+ * `midOut = mid − mix*midBand`, then
  * `L = midOut + side`, `R = midOut − side` — the stereo side (wide instruments/reverb) is left
  * fully intact. At mix=1.0 centred vocals in-band cancel strongly while the stereo field stays,
- * which sounds like vocal removal rather than a flat volume drop. The wider band bites harder on
- * sibilance/air than the original 200 Hz–4 kHz recipe, at the cost of thinning more centre
- * content — it can still never be stem-quality separation. ~6 multiplies per sample, zero
- * allocation on the hot path.
+ * which sounds like vocal removal rather than a flat volume drop. Series HP→LP (vs subtracting
+ * two low-pass outputs) avoids the crossover overshoot of the old one-pole difference: measured
+ * band gain is ~0.17 at 80 Hz (bass/kick body survives) vs ~0.97 before, ~1.00 across
+ * 300 Hz–3.4 kHz, 0.94 at 5 kHz (sibilance). It can still never be stem-quality separation.
+ * ~20 multiplies per sample on the mono mid only, zero allocation on the hot path.
  *
  * Limits (inherent to mid/side subtraction, no way around them without real stems): centre-panned
  * bass/kick/snare in the 120 Hz–9 kHz range thins out with the vocal, hard-panned or heavily
@@ -47,16 +48,13 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
     private var channels = 2
     private var sampleRate = 44100
 
-    // One-pole coefficients a = 1 - exp(-2π·fc/Fs), recomputed per format in onConfigure.
-    private var aHigh = 0f
-    private var aLow = 0f
     private var mixRamp = 0f
 
-    // Band-pass state on the mono mid (2 poles per side), plus the click-free ramped mix.
-    private var lpHigh = 0f
-    private var lpHigh2 = 0f
-    private var lpLow = 0f
-    private var lpLow2 = 0f
+    // RBJ biquad cascade on the mono mid: stages 0–1 = HP 120 Hz, stages 2–3 = LP 9 kHz
+    // (Q = 0.7071 each). Coefficients [b0,b1,b2,a1,a2] (a0 normalised to 1) recomputed in
+    // onConfigure; per-stage state [x1,x2,y1,y2]. Zero allocation after configure.
+    private val bqCoeffs = Array(4) { FloatArray(5) }
+    private val bqState = Array(4) { FloatArray(4) }
     private var smoothedMix = 0f
     private var lastLoggedActive: Boolean? = null
 
@@ -66,10 +64,24 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
                 isFloat = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
                 channels = inputAudioFormat.channelCount.coerceAtLeast(1)
                 sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
-                fun a(hz: Float) = 1f - exp(-2f * Math.PI.toFloat() * hz / sampleRate)
-                aHigh = a(9000f)
-                aLow = a(120f)
-                mixRamp = a(10f)   // ~16 ms time constant — fast enough to feel instant, slow enough not to click
+                fun loOperator(hz: Float): Float = 1f - exp(-2f * Math.PI.toFloat() * hz / sampleRate)
+                mixRamp = loOperator(10f)   // ~16 ms time constant — fast enough to feel instant, slow enough not to click
+                // RBJ audio-EQ cookbook, Q = 1/√2 (Butterworth per stage).
+                fun biquad(stage: Int, fcHz: Float, highPass: Boolean) {
+                    val w0 = 2f * Math.PI.toFloat() * fcHz / sampleRate
+                    val alpha = kotlin.math.sin(w0) / (2f * 0.70710678f)
+                    val cos = kotlin.math.cos(w0)
+                    val (b0, b1, b2) = if (highPass)
+                        Triple((1f + cos) / 2f, -(1f + cos), (1f + cos) / 2f)
+                    else
+                        Triple((1f - cos) / 2f, 1f - cos, (1f - cos) / 2f)
+                    val a0 = 1f + alpha; val a1 = -2f * cos; val a2 = 1f - alpha
+                    val c = bqCoeffs[stage]
+                    c[0] = b0 / a0; c[1] = b1 / a0; c[2] = b2 / a0; c[3] = a1 / a0; c[4] = a2 / a0
+                    bqState[stage].fill(0f)
+                }
+                biquad(0, 120f, highPass = true); biquad(1, 120f, highPass = true)
+                biquad(2, 9000f, highPass = false); biquad(3, 9000f, highPass = false)
                 inputAudioFormat
             }
             else -> AudioProcessor.AudioFormat.NOT_SET
@@ -95,7 +107,7 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
         if (target == 0f && smoothedMix < MIX_EPSILON) {
             // Straight pass-through; drop stale filter state so re-enabling doesn't burst.
             smoothedMix = 0f
-            lpHigh = 0f; lpHigh2 = 0f; lpLow = 0f; lpLow2 = 0f
+            for (s in bqState) s.fill(0f)
             out.put(inputBuffer); out.flip(); return
         }
 
@@ -134,15 +146,18 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
         out.flip()
     }
 
-    /** Mono mid → 120 Hz–9 kHz vocal band: two one-pole LPs cascaded per side (steeper skirts
-     *  than a single pole pair, so more of the vocal band cancels at mix=1 while bass/body below
-     *  120 Hz and air above 9 kHz stay), difference taken. */
+    /** Mono mid → 120 Hz–9 kHz vocal band: HP 120 Hz ×2 → LP 9 kHz ×2 RBJ biquads in series
+     *  (4th-order Butterworth magnitude; no subtraction-topology overshoot at the crossovers,
+     *  so sub-bass stays in the mid instead of being cancelled with the vocal). */
     private fun bandPass(mid: Float): Float {
-        lpHigh += aHigh * (mid - lpHigh)
-        lpHigh2 += aHigh * (lpHigh - lpHigh2)
-        lpLow += aLow * (lpHigh2 - lpLow)
-        lpLow2 += aLow * (lpLow - lpLow2)
-        return lpHigh2 - lpLow2
+        var x = mid
+        for (stage in 0 until 4) {
+            val c = bqCoeffs[stage]; val s = bqState[stage]
+            val y = c[0] * x + c[1] * s[0] + c[2] * s[1] - c[3] * s[2] - c[4] * s[3]
+            s[1] = s[0]; s[0] = x; s[3] = s[2]; s[2] = y
+            x = y
+        }
+        return x
     }
 
     /** Soft limiter, same as [GainProcessor]'s: linear until [KNEE], then compresses toward ±1
@@ -157,7 +172,7 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
         // Track change / seek / stop: drop filter ringing from the outgoing audio. smoothedMix is
         // kept so a mid-track toggle-off ramp (or a Sing-allowed → Sing-allowed track change) stays
         // click-free across the flush.
-        lpHigh = 0f; lpHigh2 = 0f; lpLow = 0f; lpLow2 = 0f
+        for (s in bqState) s.fill(0f)
     }
 
     companion object {

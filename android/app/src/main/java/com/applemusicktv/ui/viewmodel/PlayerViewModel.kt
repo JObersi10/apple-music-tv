@@ -3257,6 +3257,7 @@ class PlayerViewModel @Inject constructor(
                             fun flipDisplay() {
                                 if (displayFlipped) return
                                 displayFlipped = true
+                                webServer.addLog("AMIX", "display flip → ${nextSong.title}")
                                 _state.update { it.copy(
                                     currentSong = nextSong, song = nextSong, lyrics = emptyList(), motionUrl = null,
                                     queue = newQueue, queueIndex = actualNextIdx, userQueue = newUserQueue,
@@ -3303,7 +3304,11 @@ class PlayerViewModel @Inject constructor(
                             // Flip the visuals ~1s BEFORE the audio midpoint — the on-screen song was
                             // changing a touch late. Clamp so very short fades still flip around their
                             // middle (never at step 0).
-                            val flipFrac = ((effectiveFadeMs / 2f - 1000f) / effectiveFadeMs).coerceIn(0.12f, 0.5f)
+                            // ~1s before the equal-power midpoint (sin=cos at 0.5), clamped so
+                            // even very long mix-now fades flip around the perceptual handover —
+                            // never at the very end. (Was coerceIn(0.12,0.5): a 0.12 floor let
+                            // short effective fades flip early, and nothing logged the moment.)
+                            val flipFrac = ((effectiveFadeMs / 2f - 1000f) / effectiveFadeMs).coerceIn(0.35f, 0.5f)
                             for (i in 1..steps) {
                                 val frac = i.toFloat() / steps
                                 if (amOn) {
