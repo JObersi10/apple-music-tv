@@ -559,7 +559,7 @@ fun NowPlayingScreen(
                                 if (state.lyrics.isNotEmpty()) NpMenuItem("Full-Screen Lyrics", icon = Glyph.LYRICS) { fullScreenLyrics = true; showOptionsMenu = false }
                                 if (state.lyrics.isNotEmpty()) NpMenuItem("Translate Lyrics", icon = Glyph.LYRICS, checked = state.translateLyrics) { playerVm.toggleTranslateLyrics() }
                                 NpMenuItem("Add to…", icon = Glyph.ADD_TO) { showAddTo = true; showOptionsMenu = false }
-                                NpMenuItem("Start Screensaver", icon = Glyph.STAR) { lastInteractionMs = System.currentTimeMillis(); screensaverOn = true; showOptionsMenu = false }
+                                NpMenuItem("Start Screensaver", icon = Glyph.MUSIC_NOTE_TV) { lastInteractionMs = System.currentTimeMillis(); screensaverOn = true; showOptionsMenu = false }
                                 if (song.artistId != null) NpMenuItem("Go to Artist", icon = Glyph.ARTIST) { onArtistClick(song.artistId); showOptionsMenu = false }
                                 if (song.albumId != null) NpMenuItem("Go to Album", icon = Glyph.ALBUM) { onAlbumClick(song.albumId); showOptionsMenu = false }
                             }
@@ -637,7 +637,11 @@ fun NowPlayingScreen(
                 }
                 val lyricProgress = remember {
                     androidx.compose.runtime.derivedStateOf {
-                        if (shownSongId == state.currentSong?.id && !state.crossfadeActive)
+                        // Hold while the current song is still loading/decrypting: progressMs can read a
+                        // transient non-zero before the track is actually READY, which made the new song's
+                        // lyrics "pre-roll" (advance a few lines) and then snap back once it loaded. Only
+                        // feed the live clock once it's playing for real.
+                        if (shownSongId == state.currentSong?.id && !state.crossfadeActive && !state.isLoading)
                             smoothProgress.value else frozenLyricMs
                     }
                 }

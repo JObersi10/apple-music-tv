@@ -819,12 +819,12 @@ class PlayerViewModel @Inject constructor(
                         player = buildExoPlayer().also { it.addListener(this) }
                         mediaSession?.release()
                         mediaSession = buildMediaSession(player)
-                        advanceQueue()
+                        advanceQueue("crossfade-snap: cfExo unusable")
                     }
                 } catch (e: Exception) {
                     webServer.addLog("CFXO", "snap exception: ${e.message}")
                     crossfadeInProgress = false
-                    advanceQueue()
+                    advanceQueue("crossfade-snap exception")
                 }
             }
         }
@@ -866,7 +866,7 @@ class PlayerViewModel @Inject constructor(
                 if (cur != null) unavailableSongIds.add(cur.id)
                 webServer.addLog("ERR", "unavailable (404) song=$song — skipping, won't retry")
                 toast("\"$song\" isn't available any more")
-                advanceQueue()
+                advanceQueue("unavailable (404)")
                 return
             }
 
@@ -927,7 +927,7 @@ class PlayerViewModel @Inject constructor(
                 if (!serverPrefs.serverReachable) {
                     webServer.addLog("PLR", "standalone failed for $song and no server — skipping (toggle kept on)")
                     toast("Can't play \"$song\" on-device, and no server to fall back to")
-                    advanceQueue()
+                    advanceQueue("standalone failed, no server")
                     return
                 }
                 // If it fails repeatedly it's not the track, it's the device or the
@@ -977,7 +977,7 @@ class PlayerViewModel @Inject constructor(
                         } else {
                             webServer.addLog("PLR", "on-device fallback failed for $song — skipping")
                             toast("Can't reach the server")
-                            advanceQueue()
+                            advanceQueue("proxy down + on-device fallback failed")
                         }
                     }
                     return
@@ -992,7 +992,7 @@ class PlayerViewModel @Inject constructor(
                 // Final give-up: neither standalone retry nor a 404 owned this — say why we skipped.
                 toast(if (serverPrefs.serverReachable) "Couldn't play \"$song\" — skipping"
                       else "Can't reach the server")
-                advanceQueue()
+                advanceQueue("playback error: ${error.errorCodeName}")
             }
         }
     }
@@ -1008,7 +1008,7 @@ class PlayerViewModel @Inject constructor(
         if (!serverPrefs.serverReachable) {
             webServer.addLog("PLR", "on-device failed for $songTitle and no server — skipping")
             toast("Can't play \"$songTitle\" on-device, and no server to fall back to")
-            advanceQueue()
+            advanceQueue("on-device retry failed, no server")
             return
         }
         webServer.addLog("PLR", "on-device exhausted for $songTitle — retrying via proxy (#$standaloneFailures)")
@@ -1422,10 +1422,14 @@ class PlayerViewModel @Inject constructor(
 
     fun playFromQueue(idx: Int) = playQueueItem(idx)
 
-    private fun advanceQueue() {
+    private fun advanceQueue(reason: String = "song ended") {
         val s = _state.value
         val pos = player.currentPosition
-        webServer.addLog("ADV", "advanceQueue pos=${pos}ms from=${s.currentSong?.title} idx=${s.queueIndex}/${s.queue.size}")
+        val durMs = player.duration
+        // reason tags WHY we auto-advanced — so a mystery skip ("it jumped to the next song on its own")
+        // shows the cause (natural end vs error vs crossfade-snap vs proxy-down). A near-zero pos with a
+        // tiny/unset duration here = a premature end (the song never really buffered), not a real finish.
+        webServer.addLog("ADV", "advanceQueue reason=$reason pos=${pos}ms dur=${durMs}ms from=${s.currentSong?.title} idx=${s.queueIndex}/${s.queue.size}")
         // Claim the advance NOW, before any async work. The exhausted-queue branch below fetches
         // related songs over the network and only calls playQueueItem (which sets awaitingSongStart)
         // when it returns — so without this, STATE_ENDED keeps polling and re-fires advanceQueue every
