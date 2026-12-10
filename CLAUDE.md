@@ -30,6 +30,10 @@ Native Android TV / Fire TV Apple Music client.
 
 **STILL OPEN / verify next device loop:** AutoMix tempo-lock actually engaging; AutoMix-on-SKIP (next() triggering the beat-mix + 2nd-skip hard-cut — NOT built, needs the fade engine callable from next()); NP centering eyeball; lyrics flicker confirm; motion zoom/placement; MV prefetch (first segment — deferred, needs server partial support).
 
+**⚠️ INSTALL GOTCHA (2026-12-10, cost real confusion):** several `adb install --no-streaming -r` calls this session printed `Performing Push Install` but the output was cut before `Success` and the install SILENTLY did not land — the Fire TV stayed on an older build, so every "fixed" change looked unchanged on device. ALWAYS confirm after install: `adb -s 192.168.1.246:5555 shell dumpsys package com.applemusicktv | grep lastUpdateTime` and check it's fresh. The full v2 batch was finally confirmed installed at `lastUpdateTime=2026-12-10 00:35:55`. So AutoMix-independent-of-crossfade / flicker / menu reorg / Get Info etc. were only ACTUALLY on the device from that point — re-verify them from scratch.
+
+**NEXT UP (user approved 2026-12-10): build ALL of `temp/extras.md` (S1-S9) — delegate to Muse (`meta/muse-ember-1.1:free`) feature-by-feature, review here, build/install.** Also AutoMix-on-SKIP. S8 (play reporting) blocked on mitm, S9 (Atmos) dead — document, don't build blind.
+
 ## Key paths
 - Android: `android/app/src/main/java/com/applemusicktv/`
 - Server: `server/src/`
