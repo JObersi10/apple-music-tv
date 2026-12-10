@@ -180,15 +180,10 @@ class MainActivity : ComponentActivity() {
             return super.dispatchKeyEvent(event)
         }
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            // Log every hardware/remote media key at the entry point — so a skip that came from the
-            // remote shows a KEY line, and a skip with NO KEY line is provably automatic (crossfade/
-            // error advance), not a phantom button press.
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
-                KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_STOP,
-                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_REWIND ->
-                    runCatching { playerVm.logAction("KEY ${KeyEvent.keyCodeToString(event.keyCode)}") }
-            }
+            // Log EVERY remote/hardware key at the entry point (Fire TV remotes have no media-transport
+            // keys, so a media-only filter logged nothing). Now any press shows a KEY line, so a skip
+            // with NO preceding KEY line is provably automatic (crossfade/error advance), not the remote.
+            runCatching { playerVm.logAction("KEY ${KeyEvent.keyCodeToString(event.keyCode)}") }
             when (event.keyCode) {
                 KeyEvent.KEYCODE_MENU -> {
                     if (navVm.isOnNowPlaying) navVm.toggleQueuePanel()

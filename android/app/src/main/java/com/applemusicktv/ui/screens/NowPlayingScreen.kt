@@ -340,9 +340,12 @@ fun NowPlayingScreen(
                 // its fill, exposing the black Box top (a black bar). So: no group translate at all — the
                 // cover just grows in place; the controls fade (they don't need the cover to move).
                 modifier = Modifier.width(npColW).fillMaxHeight().padding(vertical = 8.dp),
-                verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                // The whole block (cover + title + artist + transport + progress) stays TOGETHER but sits
+                // a bit below centre: a bigger top spacer than bottom biases it down, without pinning the
+                // controls to the extreme bottom (that over-spread it). Tune the 1.35/1f ratio to taste.
+                Spacer(Modifier.weight(1.35f))
                 // Live radio: broadcast-style LIVE badge ABOVE the album art.
                 if (state.isLiveRadio) {
                     Row(
@@ -418,7 +421,7 @@ fun NowPlayingScreen(
                         val portrait = LocalConfiguration.current.orientation ==
                             android.content.res.Configuration.ORIENTATION_PORTRAIT
                         val motion = if (portrait) (state.motionUrlTall ?: state.motionUrl!!) else state.motionUrl!!
-                        MotionCover(url = motion, idle = idle, modifier = Modifier.fillMaxSize())
+                        MotionCover(url = motion, idle = idle, cornerRadius = if (state.artworkRounded) 18.dp else 0.dp, modifier = Modifier.fillMaxSize())
                     }
                 }
 
@@ -579,6 +582,8 @@ fun NowPlayingScreen(
                         player = playerVm.player,
                     )
                 }
+                // Smaller bottom spacer than the top one → the whole block sits just below centre.
+                Spacer(Modifier.weight(1f))
             }
 
             // Right — lyrics or queue. Lyrics are content, not chrome, so they stay put on idle;
@@ -1235,21 +1240,20 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
                 // dim + an opaque static cover, both of which sit over the media-overlay plane and hid
                 // the motion → it looked like it fell back to static. On-top keeps the motion visible.
                 if (onTop) setZOrderOnTop(true) else setZOrderMediaOverlay(true)
-                // Round the overlay plane to match a rounded cover box (album view = 12dp). clipToOutline
-                // clips the 1.04 overscan into the rounded rect so the square video doesn't poke past the
-                // card's corners. radiusPx 0 → square (Now Playing cover), no outline cost.
-                if (radiusPx > 0f) {
-                    outlineProvider = object : android.view.ViewOutlineProvider() {
-                        override fun getOutline(v: android.view.View, o: android.graphics.Outline) {
-                            o.setRoundRect(0, 0, v.width, v.height, radiusPx)
-                        }
+                // The overlay plane is NOT clipped by the Compose cover Box (it's a separate SurfaceFlinger
+                // layer), so any scale past 1.0 pokes past the box — that was the old 1.04 "overscan"
+                // making the video 4% bigger than the static cover at rest. Fix: NO overscan — the plane
+                // sits exactly on the cover (scaleX/Y = breatheScale, 1.0 at idle). The decoder's green
+                // bottom chroma row is cropped by INSETTING the clip outline a couple px instead, and the
+                // same outline rounds the corners to match the cover (album 12dp / Now Playing 18dp).
+                outlineProvider = object : android.view.ViewOutlineProvider() {
+                    override fun getOutline(v: android.view.View, o: android.graphics.Outline) {
+                        val inset = (v.width * 0.012f).toInt().coerceIn(2, 8)
+                        o.setRoundRect(inset, inset, v.width - inset, v.height - inset, radiusPx)
                     }
-                    clipToOutline = true
                 }
-                // Overscan a hair (1.04) so the decoder's uninitialised bottom chroma row (a green line on
-                // this MTK hardware decoder) falls outside the view bounds and is clipped, like the static
-                // cover. The breathe scale rides ON TOP of that overscan.
-                scaleX = 1.04f; scaleY = 1.04f
+                clipToOutline = true
+                scaleX = 1f; scaleY = 1f
                 exo.setVideoSurfaceView(this)
                 alpha = effAlpha
             }
@@ -1261,7 +1265,7 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
             // splay from the top-left and drift off. NO translate — a group translate exposed the black
             // Box top under the video (see the Column comment); the cover only grows in place.
             if (view.width > 0 && view.height > 0) { view.pivotX = view.width / 2f; view.pivotY = view.height / 2f }
-            view.scaleX = 1.04f * breatheScale; view.scaleY = 1.04f * breatheScale
+            view.scaleX = breatheScale; view.scaleY = breatheScale   // no overscan — sit exactly on the cover
             view.translationY = 0f
             exo.setVideoSurfaceView(view); view.alpha = effAlpha
         },
