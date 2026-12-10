@@ -1,0 +1,1240 @@
+# Reverse Engineering Dynamic Lyrics: ShazamKit Recognition, Playback Position & Lyrics Synchronization
+
+Technical research notes · macOS · Swift · ShazamKit · Apple Music / Live Radio integration
+
+## 1. Research objective
+
+The purpose of this investigation is to understand how the macOS application Dynamic Lyrics recognizes music through Shazam and, more importantly, how it determines the exact playback position of a recognized song.
+
+The ultimate goal is to use these findings as a reference for implementing similar functionality in another application, particularly:
+
+- Apple Music Radio integration.
+- Live local radio recognition.
+- Automatic song identification.
+- Accurate lyrics synchronization.
+- Tracking the current playback position of a song even when the audio source is a live broadcast.
+
+The central question is:
+
+How does Dynamic Lyrics know not only which song is playing, but also exactly where in that song the audio currently is?
+
+This investigation examined the application's executable, embedded libraries, Swift symbols, ShazamKit references, network connections, and available Apple documentation.
+
+# 2. Main findings
+
+The investigation provides strong evidence that Dynamic Lyrics uses Apple's ShazamKit framework through `SHManagedSession`.
+
+It does not appear to implement its own complete music fingerprinting and recognition system.
+
+Instead, the application appears to delegate audio recognition to ShazamKit and then uses the resulting matched media information to manage playback state.
+
+The most important discoveries are:
+
+| Finding                                                      | Evidence                                                        | Confidence |
+| ------------------------------------------------------------ | --------------------------------------------------------------- | ---------- |
+| Dynamic Lyrics uses ShazamKit                                | Framework linkage and Swift symbols                             | Confirmed  |
+| It creates an `SHManagedSession`                             | Swift symbol metadata                                           | Confirmed  |
+| It stores an `SHMatchedMediaItem`                            | `matchedItem` property                                          | Confirmed  |
+| It references `predictedCurrentMatchOffset`                  | String found in executable and widget                           | Confirmed  |
+| It has an internal playback position                         | `playbackTime: Double`                                          | Confirmed  |
+| It maintains Shazam matching state                           | `isMatching` property                                           | Confirmed  |
+| It updates its playback state                                | `updatePlayerState()` and `updatePlayerStateSync()`             | Confirmed  |
+| It tracks the last recognition result                        | `lastResult` property                                           | Confirmed  |
+| It tracks playback-state update time                         | `lastPlayStateUpdateTime`                                       | Confirmed  |
+| It has a Shazam timer in the widget                          | `shazamTimer`                                                   | Confirmed  |
+| The timer periodically updates lyrics position               | Suggested by symbols, not proven                                | Likely     |
+| It uses `predictedCurrentMatchOffset` as its lyrics position | Strongly suggested, but actual property access not disassembled | Likely     |
+
+An important distinction: finding a symbol or string proves that the application contains a reference to it. It does not, by itself, prove precisely how the application uses that reference.
+
+# 3. Application structure
+
+The application examined was:
+
+```
+/Applications/Dynamic Lyrics.app
+```
+
+The main executable:
+
+```
+/Applications/Dynamic Lyrics.app/Contents/MacOS/Dynamic Lyrics
+```
+
+The lyrics widget extension:
+
+```
+/Applications/Dynamic Lyrics.app/Contents/PlugIns/lyricsWidgetExtension.appex/Contents/MacOS/lyricsWidgetExtension
+```
+
+The application also contains:
+
+```
+/Applications/Dynamic Lyrics.app/Contents/Frameworks/macked.app.dylib
+```
+
+The investigation focused primarily on the main executable and the widget extension.
+
+## 3.1 Framework dependencies
+
+Running `otool -L` on the main executable revealed dependencies on several Apple frameworks, including:
+
+- `CFNetwork.framework`
+- `Foundation.framework`
+- `AVFoundation.framework`
+- `MusicKit.framework`
+- `ShazamKit.framework`
+
+It also links against:
+
+```
+/usr/lib/swift/libswiftShazamKit.dylib
+```
+
+This confirms that ShazamKit is a direct part of the application's architecture.
+
+The presence of ShazamKit is especially important because it means we do not necessarily need to recreate Shazam's fingerprinting system ourselves.
+
+Apple provides a framework that can perform audio recognition and return matched media information.
+
+# 4. ShazamKit implementation
+
+One of the most important discoveries was the presence of:
+
+```
+ShazamKit.SHManagedSession
+```
+
+The application imports symbols associated with:
+
+```
+SHManagedSession
+SHMatchedMediaItem
+```
+
+These are two important ShazamKit types.
+
+## 4.1 SHManagedSession
+
+The main executable contains the following symbols:
+
+```
+ShazamKit.SHManagedSession.init()
+```
+
+```
+ShazamKit.SHManagedSession.result()
+```
+
+This strongly indicates that Dynamic Lyrics creates and uses a managed ShazamKit session.
+
+Conceptually, its implementation is likely similar to:
+
+```
+let session = SHManagedSession()
+```
+
+The session handles the recognition process.
+
+A managed session is useful because ShazamKit manages the audio capture and matching workflow rather than requiring the application to manually create every audio signature.
+
+The exact configuration and audio-input handling used by Dynamic Lyrics have not yet been established.
+
+## 4.2 SHMatchedMediaItem
+
+The application also references:
+
+```
+_OBJC_CLASS_$_SHMatchedMediaItem
+```
+
+More importantly, the demangled Swift symbols revealed:
+
+```
+MusicPlayer.MusicPlayers.Shazam.matchedItem
+```
+
+Its type is:
+
+```
+SHMatchedMediaItem?
+```
+
+This indicates that the application's Shazam player maintains an optional matched media item.
+
+Conceptually:
+
+```
+var matchedItem: SHMatchedMediaItem?
+```
+
+This is significant because `SHMatchedMediaItem` contains the information returned by ShazamKit after successfully identifying audio.
+
+That information includes the matched media's metadata and timing information.
+
+# 5. The most important discovery: predictedCurrentMatchOffset
+
+The most valuable discovery in this entire investigation was finding:
+
+```
+predictedCurrentMatchOffset
+```
+
+This string appeared in both:
+
+```
+Dynamic Lyrics.app/Contents/MacOS/Dynamic Lyrics
+```
+
+and:
+
+```
+Dynamic Lyrics.app/Contents/PlugIns/lyricsWidgetExtension.appex/Contents/MacOS/lyricsWidgetExtension
+```
+
+The output was:
+
+```
+===== Dynamic Lyrics =====
+
+So18SHMatchedMediaItemCSg
+
+predictedCurrentMatchOffset
+
+
+===== lyricsWidgetExtension =====
+
+So18SHMatchedMediaItemCSg
+
+predictedCurrentMatchOffset
+```
+
+This is particularly interesting because `predictedCurrentMatchOffset` is an actual ShazamKit property.
+
+## 5.1 What does predictedCurrentMatchOffset do?
+
+Apple documents this property on:
+
+```
+SHMatchedMediaItem
+```
+
+It represents the predicted position in the matched reference recording corresponding to the current playback position of the query audio.
+
+In simpler terms:
+
+It tells you where the currently playing audio is within the identified song.
+
+For example, imagine a radio station is playing a song.
+
+The song starts at:
+
+```
+00:00
+```
+
+A few seconds later, Shazam recognizes it.
+
+The recognition result might indicate that the audio corresponds to approximately:
+
+```
+Song position: 01:24
+```
+
+The application can then use the predicted current match position to determine where the song is currently playing.
+
+This is fundamentally different from simply recording the time at which recognition succeeded.
+
+The property is designed to provide a position in the matched recording, rather than just the time elapsed since the application recognized the song.
+
+## 5.2 matchOffset versus predictedCurrentMatchOffset
+
+ShazamKit also provides:
+
+```
+matchOffset
+```
+
+These two properties have different purposes.
+
+| Property                      | Meaning                                                                                         |
+| ----------------------------- | ----------------------------------------------------------------------------------------------- |
+| `matchOffset`                 | Position in the reference recording corresponding to the beginning of the matched query audio   |
+| `predictedCurrentMatchOffset` | Predicted position in the reference recording corresponding to the current query audio position |
+
+For lyrics synchronization, the second property is particularly interesting.
+
+A recognition result might initially identify a match at:
+
+```
+matchOffset = 82.0
+```
+
+This means the beginning of the matched query audio corresponds to approximately 82 seconds into the reference song.
+
+However, the application needs to know where the audio is now, not just where the query started.
+
+That is where:
+
+```
+matchedItem.predictedCurrentMatchOffset
+```
+
+becomes useful.
+
+It provides the predicted current song position.
+
+### Important distinction
+
+The application was found to reference `predictedCurrentMatchOffset`, but we have not yet disassembled its recognition-result handling code to prove exactly how it reads or applies the property.
+
+Nevertheless, this is a very strong lead.
+
+# 6. Dynamic Lyrics' internal playback system
+
+Another important discovery was the existence of a dedicated Shazam player implementation.
+
+The demangled symbols revealed:
+
+```
+MusicPlayer.MusicPlayers.Shazam
+```
+
+This appears to be a custom player implementation inside Dynamic Lyrics.
+
+It is not simply a standalone Shazam recognition screen.
+
+The application appears to integrate Shazam recognition into its own music-player abstraction.
+
+## 6.1 Internal properties
+
+The following properties were identified.
+
+| Property                  | Type / purpose                                   |
+| ------------------------- | ------------------------------------------------ |
+| `isAuthorized`            | Authorization state                              |
+| `isConnected`             | Connection state                                 |
+| `isMatching`              | Whether matching is active                       |
+| `currentTrack`            | Current recognized track                         |
+| `currentArtworkImage`     | Current artwork                                  |
+| `playbackState`           | Current playback state                           |
+| `playbackTime`            | Current playback position                        |
+| `matchedItem`             | Matched ShazamKit media item                     |
+| `lastResult`              | Last recognition result                          |
+| `lastPlayStateUpdateTime` | Timestamp associated with playback-state updates |
+| `session`                 | ShazamKit managed session                        |
+| `currentTrackDidChange`   | Track-change publisher                           |
+| `playbackStateDidChange`  | Playback-state publisher                         |
+| `connectStatusDidChange`  | Connection-state publisher                       |
+
+These properties were identified through the Swift symbol table.
+
+Some are exposed as Combine publishers, suggesting that the application uses reactive state updates.
+
+For example:
+
+```
+$currentTrack
+```
+
+```
+$playbackState
+```
+
+```
+$isMatching
+```
+
+This is consistent with a Swift application where UI components observe the player and automatically update when its state changes.
+
+## 6.2 playbackTime
+
+One particularly important property is:
+
+```
+MusicPlayer.MusicPlayers.Shazam.playbackTime
+```
+
+Its type is:
+
+```
+Swift.Double
+```
+
+This means the application maintains its own playback-position value.
+
+Conceptually:
+
+```
+var playbackTime: Double
+```
+
+This is interesting because ShazamKit already provides a predicted current match position.
+
+Why would Dynamic Lyrics maintain another playback-time property?
+
+A plausible explanation is that it uses ShazamKit to establish the initial position and then maintains its own player clock for displaying lyrics.
+
+For example:
+
+1. ShazamKit identifies a song.
+2. Dynamic Lyrics obtains the matched media item.
+3. It gets the predicted position in the song.
+4. It stores that position in `playbackTime`.
+5. Its internal playback system advances that value.
+6. The lyrics interface uses `playbackTime` to determine which lyric line should be visible.
+
+This would avoid having to perform a complete recognition operation for every lyric update.
+
+However, this is an architectural hypothesis based on the discovered properties, not a verified description of the exact implementation.
+
+# 7. Playback-state updates
+
+The following functions were discovered:
+
+```
+MusicPlayer.MusicPlayers.Shazam.updatePlayerState()
+```
+
+and:
+
+```
+MusicPlayer.MusicPlayers.Shazam.updatePlayerStateSync() async -> (Bool, String?)
+```
+
+The existence of these methods is important.
+
+It demonstrates that Dynamic Lyrics has a dedicated mechanism for updating the playback state of its Shazam player.
+
+The synchronous-looking function is actually asynchronous:
+
+```
+updatePlayerStateSync() async
+```
+
+It returns:
+
+```
+(Bool, String?)
+```
+
+This likely represents some combination of success/failure and an optional message, but the exact meaning of the return values has not been established.
+
+The names suggest that Dynamic Lyrics separates the process of obtaining or updating playback state from the rest of its player implementation.
+
+It also has:
+
+```
+lastPlayStateUpdateTime: Double
+```
+
+This suggests that the application records when its playback state was last updated.
+
+That could be used to calculate elapsed time between updates.
+
+For example, if the application knows that the song was at 82 seconds at a particular point, it could estimate the current position by adding the elapsed time since that update.
+
+Conceptually:
+
+```
+estimatedPosition =
+    lastKnownPosition + elapsedTime
+```
+
+This is a common approach for maintaining a local playback clock.
+
+It is not yet proven that Dynamic Lyrics uses this exact calculation.
+
+# 8. Timers and lyrics synchronization
+
+The widget extension contains a symbol referring to:
+
+```
+shazamTimer
+```
+
+There are also multiple timer-related strings in the main application, including:
+
+```
+_nextTrackUpdatingTimer
+_timer
+_AsyncTimerSequence
+```
+
+Other relevant properties include:
+
+```
+_hideControlTimer
+_leaveHoverTimer
+```
+
+The most relevant one is:
+
+```
+shazamTimer
+```
+
+Its presence suggests that the widget extension has a timer associated specifically with the Shazam player.
+
+This is consistent with the idea that the application periodically updates the playback position displayed by the widget.
+
+A possible architecture would be:
+
+```
+ShazamKit recognition
+        |
+        v
+SHMatchedMediaItem
+        |
+        v
+predictedCurrentMatchOffset
+        |
+        v
+Dynamic Lyrics playbackTime
+        |
+        v
+Periodic playback updates
+        |
+        v
+Lyrics synchronization
+```
+
+This is a proposed architecture based on the symbols found, not a fully reconstructed execution flow.
+
+## Why use a timer?
+
+A lyrics application generally does not need to request a new Shazam recognition every time a lyric line changes.
+
+Instead, it can establish the song position once and maintain a local clock.
+
+For example:
+
+```
+Initial recognized position: 82.0 seconds
+
+After 1 second: 83.0 seconds
+After 2 seconds: 84.0 seconds
+After 3 seconds: 85.0 seconds
+```
+
+The application can then compare the playback position with the timestamps of the lyrics.
+
+For LRC lyrics, this could be as simple as finding the latest lyric timestamp that is less than or equal to the current playback position.
+
+Example:
+
+```
+[01:22.00] First lyric line
+[01:25.50] Second lyric line
+[01:28.00] Third lyric line
+```
+
+If playback position is:
+
+```
+86.0 seconds
+```
+
+the second line should already have passed, and the third line should be displayed.
+
+The actual Dynamic Lyrics implementation may use a more sophisticated synchronization method.
+
+# 9. Shazam networking and Apple's recognition infrastructure
+
+The investigation also examined network activity.
+
+One important observation was that the main Dynamic Lyrics process did not appear to own the relevant network connection during the inspected interval.
+
+Instead, a separate macOS process was found:
+
+```
+/System/Library/Frameworks/ShazamKit.framework/shazamd
+```
+
+This is the ShazamKit daemon.
+
+During active recognition, `nettop` showed network activity associated with this process.
+
+One observed connection was:
+
+```
+192.168.1.229:53455
+    <->
+23.197.168.177:443
+```
+
+The connection was established over TCP.
+
+The IP address was previously associated with the Shazam API hostname:
+
+```
+api.shazam.apple.com
+```
+
+The observed network traffic included approximately:
+
+```
+6400 bytes received
+3374 bytes sent
+```
+
+The byte counters increased during the recognition observation.
+
+This provides strong evidence that the ShazamKit daemon handles at least some of the network activity associated with recognition.
+
+It also helps explain why inspecting only Dynamic Lyrics' own network connections may not reveal the actual Shazam communication.
+
+The application can use ShazamKit locally through Apple's framework, while the operating system's Shazam daemon handles the relevant service communication.
+
+### Important implication
+
+If another application uses ShazamKit, it should not necessarily need to implement the Shazam API's network protocol itself.
+
+The intended integration path is through Apple's ShazamKit framework.
+
+The investigation did not reverse-engineer the API requests, authentication, or fingerprint payload format.
+
+# 10. Relevance to Apple Music Radio and live local radio
+
+This is the main reason the investigation matters.
+
+The desired functionality is to identify songs playing on a radio stream and synchronize lyrics with the actual position of the song.
+
+There are two different problems:
+
+1. Identifying the song.
+2. Determining the current position within that song.
+
+ShazamKit appears to provide a solution for both.
+
+## 10.1 Identifying a song
+
+An application can capture audio from its input source and pass it to ShazamKit.
+
+For a supported implementation, the application can use:
+
+```
+import ShazamKit
+```
+
+And create a managed session:
+
+```
+let session = SHManagedSession()
+```
+
+The session can perform recognition and return a matched media item.
+
+The application can then extract information such as:
+
+- Song title.
+- Artist.
+- Album.
+- Artwork.
+- Match timing information.
+
+The exact metadata available depends on the recognition result.
+
+## 10.2 Determining the song position
+
+Once a song has been identified, the most important property to investigate is:
+
+```
+predictedCurrentMatchOffset
+```
+
+This could be used as the initial playback position for lyrics synchronization.
+
+For example:
+
+```
+Radio audio:
+    |
+    v
+ShazamKit recognition
+    |
+    v
+Song identified
+    |
+    v
+Matched media item
+    |
+    v
+predictedCurrentMatchOffset
+    |
+    v
+Current song position
+    |
+    v
+Find matching lyric timestamp
+    |
+    v
+Display current lyric
+```
+
+This is especially useful for radio because the application does not control the original song playback.
+
+It cannot simply ask the radio station's player for the current position within a song.
+
+Instead, it can recognize the audio and use ShazamKit's reference-song timing information.
+
+## 10.3 The radio buffering problem
+
+One important issue must be considered.
+
+The position returned by ShazamKit relates to the audio supplied to the recognition system.
+
+A live radio stream may have buffering and processing delays.
+
+For example:
+
+```
+Radio broadcast:
+    01:30.000
+
+Audio received by application:
+    01:33.000
+
+Audio passed into recognition:
+    01:33.500
+```
+
+The application may therefore be several seconds behind the original broadcast.
+
+This does not necessarily prevent lyrics synchronization, but the application must account for its own playback pipeline.
+
+If the application plays the same buffered audio that it recognizes, the recognized position can still be useful for synchronizing lyrics with that local playback.
+
+The important thing is to distinguish:
+
+- The song position.
+- The radio broadcast's absolute timeline.
+- The position of the audio currently being played by the local application.
+
+These are not interchangeable.
+
+# 11. Recommended implementation architecture
+
+For a future Apple Music Radio or live radio implementation, a reasonable architecture would be:
+
+```
+                 AUDIO SOURCE
+                       |
+             +---------+---------+
+             |                   |
+        Apple Music          Live Radio
+             |                   |
+             +---------+---------+
+                       |
+                Audio Capture
+                       |
+                       v
+                 ShazamKit
+                       |
+                       v
+               SHManagedSession
+                       |
+                       v
+              Recognition Result
+                       |
+                       v
+              SHMatchedMediaItem
+                       |
+             +---------+---------+
+             |                   |
+        Track Metadata      Match Position
+             |                   |
+             |       predictedCurrentMatchOffset
+             |                   |
+             +---------+---------+
+                       |
+                       v
+              Internal Playback Clock
+                       |
+                       v
+                Lyrics Provider
+                       |
+                       v
+              Timestamp Synchronizer
+                       |
+                       v
+                Current Lyrics UI
+```
+
+The application should keep recognition and lyrics synchronization as separate components.
+
+### Suggested components
+
+1\. AudioCapture
+
+Responsible for obtaining audio from the appropriate source.
+
+For example:
+
+- Microphone input.
+- System audio capture.
+- Audio from a radio stream.
+- Audio from an internal player.
+
+2\. ShazamRecognitionManager
+
+Responsible for:
+
+- Creating the ShazamKit session.
+- Starting recognition.
+- Handling recognition results.
+- Tracking the current matched media item.
+- Handling failed or expired matches.
+
+3\. PlaybackClock
+
+Responsible for:
+
+- Maintaining the current song position.
+- Updating the position over time.
+- Handling pauses.
+- Handling track changes.
+- Correcting timing when a newer recognition result arrives.
+
+4\. LyricsProvider
+
+Responsible for retrieving lyrics.
+
+Possible providers include:
+
+- Apple Music lyrics, where available.
+- LRC files.
+- Other lyrics services.
+
+5\. LyricsSynchronizer
+
+Responsible for:
+
+- Reading the current playback position.
+- Comparing it with lyric timestamps.
+- Determining the currently active lyric.
+- Applying any user-configured global delay or offset.
+
+# 12. Suggested timing model
+
+A useful starting point for a new implementation would be to maintain a local playback clock.
+
+Suppose ShazamKit returns:
+
+```
+predictedCurrentMatchOffset = 82.4
+```
+
+The application records the current monotonic system time:
+
+```
+anchorPosition = 82.4
+anchorTime = currentMonotonicTime
+```
+
+Then it estimates the current song position using:
+
+\\[ P(t) = P_0 + (t-t_0) \\]
+
+Where:
+
+- \\(P(t)\\) is the estimated current song position.
+- \\(P_0\\) is the last known ShazamKit position.
+- \\(t\\) is the current monotonic time.
+- \\(t_0\\) is the time at which the position was recorded.
+
+Example:
+
+```
+Initial Shazam position: 82.4 seconds
+Elapsed local time:       5.0 seconds
+
+Estimated position:      87.4 seconds
+```
+
+This gives the application a continuously updating playback position without requiring continuous recognition.
+
+When a new Shazam result becomes available, the application can update its anchor.
+
+For better accuracy, use a monotonic clock rather than wall-clock time. Wall-clock time can change because of system-clock adjustments.
+
+## 12.1 Position corrections
+
+The application should not blindly replace its current playback position with every new recognition result.
+
+Instead, it should compare the newly recognized position with the locally estimated position.
+
+Conceptually:
+
+```
+Expected position:  87.4 seconds
+New match position: 87.8 seconds
+Difference:          0.4 seconds
+```
+
+A small correction can be applied smoothly.
+
+However:
+
+```
+Expected position:  87.4 seconds
+New match position: 105.0 seconds
+Difference:         17.6 seconds
+```
+
+A large difference might indicate:
+
+- A new song.
+- A track transition.
+- A seek.
+- A recognition mismatch.
+- An audio-buffer discontinuity.
+
+The application should treat these cases differently.
+
+This is a proposed implementation strategy, not something confirmed inside Dynamic Lyrics.
+
+# 13. Additional discoveries about Dynamic Lyrics
+
+The main executable also contains several interesting strings and symbols.
+
+## 13.1 Dedicated Shazam mode
+
+The application contains:
+
+```
+enterShazamMode()
+```
+
+```
+quickShazamMode()
+```
+
+It also references:
+
+```
+_isInMacShazamMode
+```
+
+This indicates that Shazam is integrated as a dedicated player mode rather than simply being a background utility.
+
+The application likely has different player modes depending on whether it is using Apple Music or Shazam recognition.
+
+The exact behavior of these modes has not been reconstructed.
+
+## 13.2 Track management
+
+The Shazam player exposes:
+
+```
+currentTrack
+currentTrackDidChange
+currentTrackWillChange
+```
+
+This indicates that track changes are part of its internal player architecture.
+
+This is important for lyrics synchronization because a new recognized song should invalidate the previous song's lyrics and playback clock.
+
+## 13.3 Playback controls
+
+The symbol table also contains:
+
+```
+seek(to:)
+pause()
+resume()
+skipToNextItem()
+skipToPreviousItem()
+```
+
+This is interesting because Dynamic Lyrics appears to expose a relatively complete player interface even for its Shazam mode.
+
+It may be using these methods to interact with the recognized song through Apple Music or another associated playback source.
+
+The exact relationship between these methods and the original radio or audio source has not been established.
+
+## 13.4 Artwork retrieval
+
+The following methods were identified:
+
+```
+getCurrentCurrentArtworkImageSync()
+```
+
+```
+currentMatchSongURL()
+```
+
+These suggest that the application also retrieves artwork and a URL associated with the currently matched song.
+
+The artwork method is asynchronous and can throw an error.
+
+# 14. Investigation commands and reproducible findings
+
+The following commands were used during the investigation.
+
+They are included so another AI or developer can reproduce the findings.
+
+## 14.1 Inspect framework dependencies
+
+```
+otool -L "/Applications/Dynamic Lyrics.app/Contents/MacOS/Dynamic Lyrics"
+```
+
+Purpose:
+
+Identify the frameworks linked by the application.
+
+Important result:
+
+```
+ShazamKit.framework
+```
+
+## 14.2 Search for ShazamKit symbols
+
+```
+nm -arch arm64 -m "$BIN"
+```
+
+Important symbols included:
+
+```
+SHManagedSession
+SHMatchedMediaItem
+```
+
+## 14.3 Search for predictedCurrentMatchOffset
+
+```
+find "/Applications/Dynamic Lyrics.app/Contents" \
+-type f \( -perm -111 -o -name '*.dylib' \) -print0 |
+while IFS= read -r -d '' f; do
+    RESULT=$(strings -a "$f" |
+    grep -Ei 'matchOffset|predictedCurrentMatchOffset|SHMatchedMediaItem')
+
+    if [ -n "$RESULT" ]; then
+        echo "===== $f ====="
+        echo "$RESULT"
+    fi
+done
+```
+
+Important result:
+
+```
+Dynamic Lyrics
+    predictedCurrentMatchOffset
+
+lyricsWidgetExtension
+    predictedCurrentMatchOffset
+```
+
+## 14.4 Inspect Shazam player symbols
+
+```
+nm -arch arm64 -m "$BIN" |
+xcrun swift-demangle |
+grep -iE 'Shazam|MatchedMediaItem|predictedCurrentMatchOffset'
+```
+
+This revealed the custom Shazam player and its properties.
+
+## 14.5 Inspect Shazam-related strings
+
+```
+strings -a "$BIN" |
+grep -iE 'predictedCurrentMatchOffset|matchOffset|Shazam|lyrics|timer' |
+sort -u |
+head -40
+```
+
+This revealed strings including:
+
+```
+_shazam
+_isInMacShazamMode
+_nextTrackUpdatingTimer
+_timer
+```
+
+## 14.6 Inspect network activity
+
+The following commands were used to inspect the Shazam daemon:
+
+```
+ps aux | grep -Ei '[s]hazam|[s]hmanaged|[s]haringd'
+```
+
+```
+nettop -p 45814 -n -L 10 -m tcp
+```
+
+The PID may change after the daemon restarts.
+
+The observed network connection was:
+
+```
+192.168.1.229:53455
+<-> 
+23.197.168.177:443
+```
+
+The IP was previously associated with:
+
+```
+api.shazam.apple.com
+```
+
+# 15. Apple documentation references
+
+The following Apple documentation is directly relevant:
+
+SHMatchedMediaItem
+
+predictedCurrentMatchOffset
+
+matchOffset
+
+SHManagedSession
+
+These references should be consulted when implementing the feature because the exact API behavior, availability, and concurrency requirements should be checked against the target macOS and SDK versions.
+
+# 16. What has NOT been established
+
+Future investigations should not treat the following as confirmed:
+
+1. The exact frequency at which Dynamic Lyrics updates `playbackTime`.
+2. Whether it reads `predictedCurrentMatchOffset` continuously or only after recognition.
+3. Whether it uses `matchOffset` as well.
+4. Whether the local playback clock is advanced using a timer, a system clock, or another mechanism.
+5. Whether it performs repeated Shazam recognition to correct timing drift.
+6. How it handles song transitions and failed recognition.
+7. Whether the lyrics widget receives playback updates directly from the main app or maintains its own state.
+8. The precise relationship between `updatePlayerStateSync()` and `matchedItem`.
+9. Whether the application uses the ShazamKit result to control Apple Music playback or only to display recognized music.
+10. Whether the observed network connection is exclusively associated with Dynamic Lyrics' recognition operation.
+
+These questions require further disassembly, runtime instrumentation, or testing.
+
+The previous attempt to disassemble `updatePlayerStateSync()` generated too much output, so future investigation should use narrowly targeted address ranges and filtered disassembly rather than dumping entire functions or executables.
+
+# 17. Recommended next steps for future AI-assisted investigation
+
+If another AI continues this work, it should prioritize these tasks.
+
+## Priority 1: Build a minimal ShazamKit timing prototype
+
+Create a small Swift application that:
+
+1. Creates an `SHManagedSession`.
+2. Captures audio.
+3. Waits for a recognition result.
+4. Extracts the `SHMatchedMediaItem`.
+5. Prints `matchOffset`.
+6. Prints `predictedCurrentMatchOffset`.
+7. Repeatedly prints the predicted position over time, if the API and result lifecycle allow it.
+
+The goal is to establish how ShazamKit's timing values behave in practice.
+
+This is more useful than spending hours reconstructing Dynamic Lyrics' entire implementation.
+
+## Priority 2: Test live radio
+
+Use a known radio stream and compare:
+
+- Actual position within the original song.
+- Position reported by ShazamKit.
+- Position of the locally buffered audio.
+- Time taken for recognition to succeed.
+
+Test different network and buffering conditions.
+
+## Priority 3: Investigate playback-time updates
+
+If continuing the binary investigation, inspect:
+
+```
+updatePlayerState()
+```
+
+```
+updatePlayerStateSync()
+```
+
+```
+playbackTime
+```
+
+```
+matchedItem
+```
+
+The goal is to determine whether Dynamic Lyrics uses `predictedCurrentMatchOffset` as its playback-time anchor.
+
+## Priority 4: Investigate widget synchronization
+
+The widget extension contains:
+
+```
+shazamTimer
+```
+
+Investigate whether this timer reads the shared playback position or updates an independent one.
+
+## Priority 5: Design a reusable synchronization engine
+
+Build a separate component that accepts:
+
+```
+track
+playbackPosition
+playbackState
+```
+
+and returns the current lyric line.
+
+This would allow the same lyrics synchronization system to work with:
+
+- Apple Music.
+- Apple Music Radio.
+- Live local radio.
+- Other recognized audio sources.
+
+# 18. Final conclusion
+
+The strongest discovery is that Dynamic Lyrics uses Apple's ShazamKit infrastructure and explicitly contains a reference to:
+
+```
+SHMatchedMediaItem.predictedCurrentMatchOffset
+```
+
+It also maintains its own Shazam player with:
+
+```
+matchedItem
+playbackTime
+lastResult
+lastPlayStateUpdateTime
+isMatching
+```
+
+And it exposes:
+
+```
+updatePlayerState()
+updatePlayerStateSync()
+```
+
+The presence of these components strongly suggests a system where ShazamKit identifies the song and provides its current reference position, while Dynamic Lyrics maintains its own playback state for the lyrics interface.
+
+The most promising implementation approach for another application is therefore:
+
+Use ShazamKit for song identification and position estimation, then maintain a local playback clock anchored to the predicted match position. Synchronize lyrics against that clock.
+
+There is no current evidence that recreating Shazam's fingerprinting algorithm or reverse-engineering its private network API is necessary.
+
+The most useful next experiment is to build a minimal Swift ShazamKit prototype and measure `predictedCurrentMatchOffset` during actual playback, especially with a live radio stream.
+
+That will establish whether the same approach can reliably synchronize lyrics outside of Dynamic Lyrics.

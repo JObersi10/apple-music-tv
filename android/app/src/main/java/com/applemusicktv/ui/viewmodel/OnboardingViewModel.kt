@@ -31,6 +31,8 @@ data class OnboardingState(
     val crossfadeMs:  Long         = CrossfadePreferences.DEFAULT_MS,
     /** A token was already stored when step 2 opened — don't skip past the screen. */
     val tokenPresetOnEntry: Boolean = false,
+    /** The phone page asked the TV to open the Apple sign-in (keyboard relay option). */
+    val openSignIn:       Boolean = false,
 )
 
 @HiltViewModel
@@ -53,6 +55,19 @@ class OnboardingViewModel @Inject constructor(
         )
     )
     val state: StateFlow<OnboardingState> = _state
+
+    /** Passed to AppleSignInScreen so the :8080/signin phone relay can type into its WebView. */
+    val signInWebServer: InAppWebServer get() = webServer
+
+    init {
+        // Phone chose "type my Apple ID here" on :8080 → bring the sign-in up on this TV.
+        viewModelScope.launch {
+            webServer.signInRequests.collect { _state.update { it.copy(openSignIn = true) } }
+        }
+    }
+
+    /** The screen has acted on a phone sign-in request (dialog opened or already open). */
+    fun consumeSignInRequest() { _state.update { it.copy(openSignIn = false) } }
 
     private var mutPollJob: Job? = null
 
@@ -125,6 +140,15 @@ class OnboardingViewModel @Inject constructor(
     }
 
     fun stopMutPolling() { mutPollJob?.cancel(); mutPollJob = null }
+
+    /** Developer token used to init MusicKit JS in the on-TV "Connect to Apple Music" WebView. */
+    suspend fun developerToken(): String? = runCatching { repo.getDeveloperToken() }.getOrNull()
+
+    /** Store a token captured by the in-app Apple Music sign-in WebView; the poll above then advances. */
+    fun signInWithToken(token: String) = viewModelScope.launch {
+        runCatching { repo.setMUT(token) }
+        _state.update { it.copy(hasMut = true) }
+    }
 
     fun setRemote(choice: String) {
         onboarding.remoteOverride = choice

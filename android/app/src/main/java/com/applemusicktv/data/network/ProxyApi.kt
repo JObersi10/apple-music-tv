@@ -4,6 +4,19 @@ import com.squareup.moshi.JsonClass
 import retrofit2.http.*
 
 @JsonClass(generateAdapter = true)
+data class RatingBody(val value: Int)
+
+@JsonClass(generateAdapter = true)
+data class SongInfoDto(
+    val composer:      String? = null,
+    val copyright:     String? = null,
+    val recordLabel:   String? = null,
+    val releaseDate:   String? = null,
+    val isrc:          String? = null,
+    val contentRating: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
 data class SongDto(
     val id:             String,
     val type:           String       = "songs",
@@ -13,6 +26,7 @@ data class SongDto(
     val albumId:        String? = null,
     val albumName:      String,
     val durationMs:     Long,
+    val popularity:     Double?      = null,
     val artworkUrl:     String?,
     val artworkBgColor: String?,
     val previewUrl:     String?,
@@ -20,6 +34,9 @@ data class SongDto(
     val hasLyrics:      Boolean      = false,
     val trackNumber:    Int?         = null,
     val genreNames:     List<String> = emptyList(),
+    /** Sing gate from the proxy's normaliseSong (catalog attr `isVocalAttenuationAllowed`).
+     *  Default true so older proxy payloads without the field stay eligible. */
+    val isVocalAttenuationAllowed: Boolean = true,
 )
 
 @JsonClass(generateAdapter = true)
@@ -63,17 +80,31 @@ data class SimilarArtistDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class IdentifyDto(
+    val title:   String? = null,
+    val artist:  String? = null,
+    val artwork: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
 data class ArtistFullDto(
     val id:             String,
     val name:           String,
     val artworkUrl:     String?,
+    val heroUrl:        String?               = null,
+    val heroBgColor:    String?               = null,
+    val heroTextColor:  String?               = null,
     val genreNames:     List<String>          = emptyList(),
     val editorialNotes: String?               = null,
+    val origin:         String?               = null,
+    val bornOrFormed:   String?               = null,
+    val artistBio:      String?               = null,
     val topSongs:       List<SongDto>         = emptyList(),
     val musicVideos:    List<SongDto>         = emptyList(),
     val latestRelease:  AlbumDto?             = null,
     val albums:         List<AlbumDto>        = emptyList(),
     val featuredAlbums: List<AlbumDto>        = emptyList(),
+    val playlists:      List<AlbumDto>        = emptyList(),
     val similarArtists: List<SimilarArtistDto> = emptyList(),
 )
 
@@ -120,6 +151,8 @@ data class AlbumsResponse(val albums: List<AlbumDto> = emptyList())
 @JsonClass(generateAdapter = true)
 data class SongsResponse(val songs: List<SongDto> = emptyList())
 
+data class MusicVideosResponse(val musicVideos: List<SongDto> = emptyList())
+
 @JsonClass(generateAdapter = true)
 data class StationStreamResponse(
     val liveStreamUrl: String? = null,
@@ -160,13 +193,44 @@ data class LyricLine(
     val text:       String,
     val words:      List<LyricWord> = emptyList(),
     val background: LyricBackground? = null,
+    /** Duet/alternate-vocal line — right-aligned in the v2 renderer. */
+    val oppositeAligned: Boolean = false,
 )
 
 @JsonClass(generateAdapter = true)
-data class LyricsResponse(val lines: List<LyricLine> = emptyList(), val source: String? = null)
+data class LyricsCreditDto(val name: String, val url: String? = null, val avatar: String? = null)
 
 @JsonClass(generateAdapter = true)
-data class MotionResponse(val video: String? = null)
+data class LyricsResponse(
+    val lines: List<LyricLine> = emptyList(),
+    val source: String? = null,
+    val writtenBy: List<String> = emptyList(),
+    /** Spicy "source" origin, e.g. "Apple Music" / "Spicy Lyrics Community". */
+    val origin: String? = null,
+    val maker: LyricsCreditDto? = null,
+    val uploader: LyricsCreditDto? = null,
+)
+
+/** Lyrics plus their footer credits, from either the proxy or the standalone path. */
+data class LyricsResult(
+    val lines: List<LyricLine> = emptyList(),
+    val writtenBy: List<String> = emptyList(),
+    val origin: String? = null,
+    val maker: LyricsCreditDto? = null,
+    val uploader: LyricsCreditDto? = null,
+    /** "none" ONLY when all three sources (Spicy/Apple/lrclib) confirmed-missed; null on a failed
+     *  fetch. Lets the UI hold "No Lyrics Found" until a real all-sources miss, not a transient error. */
+    val source: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class TranslateRequest(val lines: List<String>, val to: String)
+
+@JsonClass(generateAdapter = true)
+data class TranslateResponse(val lines: List<String> = emptyList(), val to: String? = null)
+
+@JsonClass(generateAdapter = true)
+data class MotionResponse(val video: String? = null, val videoTall: String? = null)
 
 @JsonClass(generateAdapter = true)
 data class GenreDto(val id: String, val name: String)
@@ -229,6 +293,9 @@ interface ProxyApi {
     @GET("api/albums/{id}/related")
     suspend fun getRelatedAlbums(@Path("id") id: String): AlbumsResponse
 
+    @GET("api/albums/{id}/music-videos")
+    suspend fun getAlbumMusicVideos(@Path("id") id: String): MusicVideosResponse
+
     @GET("api/albums/station/{id}/tracks")
     suspend fun getStationTracks(@Path("id") id: String): SongsResponse
 
@@ -237,6 +304,15 @@ interface ProxyApi {
 
     @GET("api/songs/{id}")
     suspend fun getSong(@Path("id") id: String): SongDto
+
+    /** Extra track metadata (composer / copyright / ISRC …) for the "Get Info" dialog.
+     *  The proxy returns all-nulls rather than erroring, so this never fails on a miss. */
+    @GET("api/songs/{id}/info")
+    suspend fun songInfo(@Path("id") id: String): SongInfoDto
+
+    // Love (value 1) / Dislike (value -1) / clear (0). X-Music-User-Token added by the OkHttp interceptor.
+    @retrofit2.http.PUT("api/ratings/{type}/{id}")
+    suspend fun setRating(@Path("type") type: String, @Path("id") id: String, @Body body: RatingBody)
 
     @GET("api/songs")
     suspend fun getSongs(@Query("ids") ids: String): SongsResponse
@@ -272,6 +348,10 @@ interface ProxyApi {
     @GET("api/browse/grouping/{id}")
     suspend fun getGrouping(@Path("id") id: String): MultiRoomDto
 
+    /** Shazam song-ID for an internet-radio stream. Returns nulls on a miss. */
+    @GET("api/identify")
+    suspend fun identifyStream(@Query("url") url: String): IdentifyDto
+
     @GET("api/browse/categories")
     suspend fun getCategories(): CategoriesResponse
 
@@ -286,7 +366,7 @@ interface ProxyApi {
 
     // ── Lyrics ────────────────────────────────────────────────────────────
     @GET("api/lyrics/{id}")
-    suspend fun getLyrics(@Path("id") id: String): LyricsResponse
+    suspend fun getLyrics(@Path("id") id: String, @retrofit2.http.Query("only") only: String? = null): LyricsResponse
 
     // ── Motion artwork ────────────────────────────────────────────────────
     @GET("api/motion/{id}")
@@ -302,6 +382,9 @@ interface ProxyApi {
     // ── Library ───────────────────────────────────────────────────────────
     @GET("api/library/songs")
     suspend fun getLibrarySongs(@Query("limit") limit: Int = 25, @Query("offset") offset: Int = 0): LibrarySongsResponse
+
+    @GET("api/library/music-videos")
+    suspend fun getLibraryMusicVideos(@Query("limit") limit: Int = 100): LibrarySongsResponse
 
     @GET("api/library/albums")
     suspend fun getLibraryAlbums(@Query("limit") limit: Int = 25, @Query("offset") offset: Int = 0): LibraryAlbumsResponse
@@ -321,6 +404,16 @@ interface ProxyApi {
     @POST("api/library/playlists/{id}/tracks/add")
     suspend fun addTrackToPlaylist(@Path("id") id: String, @Body body: Map<String, String>): Map<String, Any>
 
+    @POST("api/translate")
+    suspend fun translate(@Body body: TranslateRequest): TranslateResponse
+
+    /** Apple-native (proxy) per-line lyric translation; falls back to machine translate server-side. */
+    @GET("api/lyrics/{songId}/translation")
+    suspend fun getLyricTranslation(
+        @Path("songId") songId: String,
+        @Query("to") to: String,
+    ): TranslateResponse
+
     // ── Auth ──────────────────────────────────────────────────────────────
     @GET("auth/status")
     suspend fun getAuthStatus(): AuthStatus
@@ -330,6 +423,10 @@ interface ProxyApi {
 
     @DELETE("auth/token")
     suspend fun clearMUT(): Map<String, Any>
+
+    // Developer token for on-TV MusicKit sign-in ("Connect to Apple Music").
+    @GET("auth/developer-token")
+    suspend fun getDeveloperToken(): Map<String, String>
 
     @GET("health")
     suspend fun health(): Map<String, Boolean>

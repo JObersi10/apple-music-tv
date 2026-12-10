@@ -24,11 +24,15 @@ data class AppleSongAttrs(
     val artistName: String = "",
     val albumName: String = "",
     val durationInMillis: Long = 0,
+    // Apple's per-track popularity (0..1), returned with ?extend=popularity. Drives the album's
+    // grey "popular" dot (Apple gates it on a threshold — see AlbumDetailScreen).
+    val popularity: Double? = null,
     val artwork: AppleArtwork? = null,
     val previews: List<ApplePreview> = emptyList(),
     val hasLyrics: Boolean = false,
     val trackNumber: Int? = null,
     val genreNames: List<String> = emptyList(),
+    val isVocalAttenuationAllowed: Boolean = true,
 )
 
 @JsonClass(generateAdapter = true)
@@ -135,6 +139,7 @@ fun AppleItem<AppleSongAttrs>.toSongDto() = SongDto(
     artistId       = relationships?.artists?.data?.firstOrNull()?.id,
     albumId        = relationships?.albums?.data?.firstOrNull()?.id,
     durationMs     = attributes?.durationInMillis ?: 0,
+    popularity     = attributes?.popularity,
     artworkUrl     = attributes?.artwork?.url,
     artworkBgColor = attributes?.artwork?.bgColor,
     previewUrl     = attributes?.previews?.firstOrNull()?.url,
@@ -142,6 +147,7 @@ fun AppleItem<AppleSongAttrs>.toSongDto() = SongDto(
     hasLyrics      = attributes?.hasLyrics ?: false,
     trackNumber    = attributes?.trackNumber,
     genreNames     = attributes?.genreNames ?: emptyList(),
+    isVocalAttenuationAllowed = attributes?.isVocalAttenuationAllowed ?: true,
 )
 
 fun AppleItem<AppleAlbumAttrs>.toAlbumDto() = AlbumDto(
@@ -280,6 +286,12 @@ interface DirectAppleApi {
         @Path("sf") storefront: String,
         @Path("id") id: String,
         @Query("limit") limit: Int = 100,
+        // include=artists so each track carries relationships.artists → toSongDto fills artistId.
+        // Without it artistId is null on the direct path, which breaks album MVs, the popular dot,
+        // and related albums (all resolve the artist from a track).
+        @Query("include") include: String = "artists",
+        // extend=popularity → attributes.popularity for the grey popular dot (Apple's own signal).
+        @Query("extend") extend: String = "popularity",
     ): AppleList<AppleItem<AppleSongAttrs>>
 
     /** Library albums need the library endpoint; `include=catalog` gives us the id. */
@@ -302,6 +314,23 @@ interface DirectAppleApi {
         @Path("id") id: String,
         @Query("include") include: String = "artists,albums",
     ): AppleList<AppleItem<AppleSongAttrs>>
+
+    /** Raw catalog song — extra attributes (composerName/isrc/releaseDate/contentRating)
+     *  and the albums relationship's attributes (copyright/recordLabel) aren't on the
+     *  typed DTOs, so songInfo reads them straight off the payload. */
+    @GET("v1/catalog/{sf}/songs/{id}")
+    suspend fun catalogSongRaw(
+        @Path("sf") storefront: String,
+        @Path("id") id: String,
+        @Query("include") include: String = "albums",
+    ): Map<String, Any>
+
+    /** Raw library song, for songInfo's catalog-relationship read (see catalogSongRaw). */
+    @GET("v1/me/library/songs/{id}")
+    suspend fun librarySongRaw(
+        @Path("id") id: String,
+        @Query("include") include: String = "catalog,albums",
+    ): Map<String, Any>
 
     @GET("v1/me/library/songs/{id}")
     suspend fun librarySong(
@@ -342,8 +371,8 @@ interface DirectAppleApi {
         @Path("sf") storefront: String,
         @Path("id") id: String,
         @Query("views") views: String =
-            "top-songs,latest-release,full-albums,featured-albums,similar-artists,top-music-videos",
-        @Query("extend") extend: String = "editorialArtwork,artistBio",
+            "top-songs,latest-release,full-albums,featured-albums,similar-artists,top-music-videos,playlists",
+        @Query("extend") extend: String = "editorialArtwork,artistBio,bornOrFormed,origin",
     ): Map<String, Any>
 
     @GET("v1/catalog/{sf}/artists/{id}/albums")
@@ -375,6 +404,13 @@ interface DirectAppleApi {
         @Path("sf") storefront: String,
         @Path("id") id: String,
         @Query("include") include: String = "tracks,contents,radio-show",
+    ): Map<String, Any>
+
+    /** Batch station fetch (comma-separated ids) — used to seed the Radio page's live-station grid. */
+    @GET("v1/catalog/{sf}/stations")
+    suspend fun catalogStationsByIds(
+        @Path("sf") storefront: String,
+        @Query("ids") ids: String,
     ): Map<String, Any>
 
     /** Live-radio playback assets. Absolute @Url — lives on amp-api.music.apple.com, not the

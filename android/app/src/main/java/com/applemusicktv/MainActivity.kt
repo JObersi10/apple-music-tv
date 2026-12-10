@@ -116,20 +116,59 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        // Background audio is for Picture-in-Picture only: leaving the app any other way pauses.
-        if (!isInPictureInPictureMode) playerVm.pause()
+        if (isInPictureInPictureMode) return   // background audio is for PiP only
+        // Low Power quit-on-exit (toggle, default OFF): leaving the app — home, recents, standby —
+        // saves the position SYNCHRONOUSLY and ends the process so nothing stays resident holding the
+        // Widevine CDM, decoders and artwork caches on these 1.5–2GB boxes. Every launch is then a
+        // cold start; Now Playing restores the last track paused at the position left.
+        if (playerVm.isQuitOnExit()) {
+            playerVm.prepareForQuit()
+            finishAndRemoveTask()
+            android.os.Process.killProcess(android.os.Process.myPid())
+            return
+        }
+        playerVm.pause()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // ── Game controller (PS/Xbox) shortcuts, context-independent ──────────────
+        // R1/L1 = next/prev top nav tab; Square = play/pause, Triangle = the Menu button (Now Playing /
+        // toggle the lyrics↔queue panel); − (Select) = previous song, + (Start) = next song. Handled
+        // before the per-screen branches so they work everywhere.
+        // repeatCount == 0 → ignore auto-repeat while a button is HELD, so holding a shoulder/face
+        // button fires its action once instead of brrrp-ing through the whole queue / tab bar. Seek
+        // (R2/L2) deliberately allows repeat below so a held trigger scrubs.
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_BUTTON_R1 -> { navVm.cycleTab(1); return true }
+                KeyEvent.KEYCODE_BUTTON_L1 -> { navVm.cycleTab(-1); return true }
+                KeyEvent.KEYCODE_BUTTON_X -> {   // Square → play/pause
+                    if (navVm.isOnMusicVideo) mvVm.togglePlayPause() else playerVm.togglePlayPause()
+                    return true
+                }
+                KeyEvent.KEYCODE_BUTTON_Y -> {   // Triangle → Menu (Now Playing / toggle lyrics↔queue)
+                    if (navVm.isOnNowPlaying) {
+                        if (navVm.isOnMusicVideo) mvVm.toggleQueue() else navVm.toggleQueuePanel()
+                    } else navVm.navigateToNowPlaying()
+                    return true
+                }
+                KeyEvent.KEYCODE_BUTTON_SELECT -> { if (navVm.isOnMusicVideo) mvVm.prev() else playerVm.prev(); return true }
+                KeyEvent.KEYCODE_BUTTON_START -> { if (navVm.isOnMusicVideo) mvVm.next() else playerVm.next(); return true }
+                KeyEvent.KEYCODE_BUTTON_THUMBR -> { playerVm.toggleRumble(); return true }
+            }
+        }
         // While a video is active, media keys drive the VIDEO — never the (paused) audio
         // player. D-pad keys still fall through so the fullscreen video screen (or the UI
         // behind an in-app PiP) can handle them.
         if (navVm.isOnMusicVideo) {
-            if (event.action == KeyEvent.ACTION_DOWN) when (event.keyCode) {
+            // repeatCount == 0 → one action per press; holding never machine-guns through the queue.
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) when (event.keyCode) {
                 KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { mvVm.next(); return true }
                 KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_REWIND -> { mvVm.prev(); return true }
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE ->
                     { mvVm.togglePlayPause(); return true }
+                KeyEvent.KEYCODE_BUTTON_R2 -> { mvVm.seekBy(15_000L); return true }
+                KeyEvent.KEYCODE_BUTTON_L2 -> { mvVm.seekBy(-15_000L); return true }
                 // A video can be the current track while you browse other tabs (it keeps playing).
                 // Only toggle the in-video queue when actually ON the video screen; elsewhere Menu
                 // brings the video fullscreen (Now Playing), same as for audio.
@@ -140,7 +179,18 @@ class MainActivity : ComponentActivity() {
             }
             return super.dispatchKeyEvent(event)
         }
-        if (event.action == KeyEvent.ACTION_DOWN) {
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            // Log EVERY remote/hardware key at the entry point (Fire TV remotes have no media-transport
+            // keys, so a media-only filter logged nothing). Now any press shows a KEY line, so a skip
+            // with NO preceding KEY line is provably automatic (crossfade/error advance), not the remote.
+            // Navigation arrows are deliberately NOT logged — D-pad browsing would flood the log;
+            // Menu / DPAD_CENTER / media keys still are, so a manual skip has a KEY line and an
+            // automatic one (crossfade/error) is identifiable by its absence.
+            if (event.keyCode !in intArrayOf(
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)) {
+                runCatching { playerVm.logAction("KEY ${KeyEvent.keyCodeToString(event.keyCode)}") }
+            }
             when (event.keyCode) {
                 KeyEvent.KEYCODE_MENU -> {
                     if (navVm.isOnNowPlaying) navVm.toggleQueuePanel()
@@ -152,6 +202,8 @@ class MainActivity : ComponentActivity() {
                 KeyEvent.KEYCODE_MEDIA_PAUSE -> { playerVm.togglePlayPause(); return true }
                 KeyEvent.KEYCODE_MEDIA_NEXT     -> { playerVm.next(); return true }
                 KeyEvent.KEYCODE_MEDIA_PREVIOUS -> { playerVm.prev(); return true }
+                KeyEvent.KEYCODE_BUTTON_R2      -> { playerVm.seekForward(); return true }
+                KeyEvent.KEYCODE_BUTTON_L2      -> { playerVm.seekBack(); return true }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { playerVm.next(); return true }
                 KeyEvent.KEYCODE_MEDIA_REWIND       -> { playerVm.prev(); return true }
             }

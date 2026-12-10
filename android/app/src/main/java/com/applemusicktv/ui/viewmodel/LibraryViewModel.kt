@@ -32,6 +32,7 @@ data class LibraryState(
     val albums: List<Album> = emptyList(),
     val artists: List<Artist> = emptyList(),
     val songs: List<Song> = emptyList(),
+    val videos: List<Song> = emptyList(),
     val error: String? = null,
     val sort: SortState = SortState(),
 )
@@ -42,6 +43,7 @@ class LibraryViewModel @Inject constructor(
     private val repo: MusicRepository,
     private val mutPrefs: MutPreferences,
     private val moshi: Moshi,
+    private val pinsPrefs: com.applemusicktv.data.PinsPreferences,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(LibraryState())
@@ -75,8 +77,9 @@ class LibraryViewModel @Inject constructor(
             val albums    = cachePrefs.getString("albums", null)?.let { albumsAdapter.fromJson(it) } ?: emptyList()
             val artists   = cachePrefs.getString("artists", null)?.let { artistsAdapter.fromJson(it) } ?: emptyList()
             val songs     = cachePrefs.getString("songs", null)?.let { songsAdapter.fromJson(it) } ?: emptyList()
+            val videos    = cachePrefs.getString("videos", null)?.let { songsAdapter.fromJson(it) } ?: emptyList()
             if (playlists.isNotEmpty() || albums.isNotEmpty() || songs.isNotEmpty()) {
-                _state.value = _state.value.copy(hasMut = true, playlists = playlists, albums = albums, artists = artists, songs = songs)
+                _state.value = _state.value.copy(hasMut = true, playlists = playlists, albums = albums, artists = artists, songs = songs, videos = videos)
             }
         } catch (_: Exception) {}
     }
@@ -108,22 +111,46 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
-    private val _pinnedIds = MutableStateFlow(loadPinnedIds())
+    /** All pins (S5 typed store) — the Pins shelf reads this. */
+    val pins: StateFlow<List<com.applemusicktv.data.PinItem>> = pinsPrefs.pins
+
+    private val _pinnedIds = MutableStateFlow(pinsPrefs.idsOfType("playlist"))
     val pinnedIds: StateFlow<Set<String>> = _pinnedIds
 
-    private fun loadPinnedIds(): Set<String> {
-        val raw = cachePrefs.getString("pinned_playlists", "") ?: ""
-        return if (raw.isEmpty()) emptySet() else raw.split(",").toSet()
+    init {
+        viewModelScope.launch {
+            pinsPrefs.pins.collect { items ->
+                _pinnedIds.value = items.filter { it.type == "playlist" }.map { it.id }.toSet()
+            }
+        }
     }
 
+    /** Playlist hold-to-pin — gesture unchanged, now backed by the typed pin store. */
     fun togglePin(id: String) {
-        val cur = _pinnedIds.value.toMutableSet()
-        if (id in cur) cur.remove(id) else cur.add(id)
-        _pinnedIds.value = cur
-        cachePrefs.edit { putString("pinned_playlists", cur.joinToString(",")) }
+        val pl = _state.value.playlists.firstOrNull { it.id == id }
+        pinsPrefs.toggle(
+            com.applemusicktv.data.PinItem(
+                type = "playlist", id = id,
+                title = pl?.name ?: "",
+                subtitle = pl?.curatorName ?: "",
+                artworkUrl = pl?.artworkUrl,
+            ))
     }
 
-    fun isPinned(id: String) = id in _pinnedIds.value
+    fun togglePin(playlist: PlaylistDto) {
+        pinsPrefs.toggle(
+            com.applemusicktv.data.PinItem(
+                type = "playlist", id = playlist.id,
+                title = playlist.name,
+                subtitle = playlist.curatorName,
+                artworkUrl = playlist.artworkUrl,
+            ))
+    }
+
+    fun togglePinItem(item: com.applemusicktv.data.PinItem) = pinsPrefs.toggle(item)
+
+    fun isPinned(id: String) = pinsPrefs.isPinned("playlist", id)
+    fun isPinned(type: String, id: String) = pinsPrefs.isPinned(type, id)
 
     fun sortedPlaylists(): List<PlaylistDto> {
         val s = _state.value
@@ -182,31 +209,49 @@ class LibraryViewModel @Inject constructor(
             _state.value = LibraryState(hasMut = false)
             return
         }
+        // Keep showing the cached lists while refreshing; only swap a section when it ACTUALLY changed, so
+        // reopening Library never blanks or re-decodes identical covers (the "covers refresh" flicker).
         _state.update { it.copy(isLoading = true, hasMut = true) }
         // Fetch each section independently — each shows up the moment it arrives.
         val job = viewModelScope.launch {
             launch {
                 repo.getLibraryPlaylists().onSuccess { p ->
-                    _state.update { it.copy(playlists = p) }
-                    cachePrefs.edit { putString("playlists", playlistsAdapter.toJson(p)) }
+                    if (p != _state.value.playlists) {
+                        _state.update { it.copy(playlists = p) }
+                        cachePrefs.edit { putString("playlists", playlistsAdapter.toJson(p)) }
+                    }
                 }
             }
             launch {
                 repo.getLibraryAlbums().onSuccess { a ->
-                    _state.update { it.copy(albums = a) }
-                    cachePrefs.edit { putString("albums", albumsAdapter.toJson(a)) }
+                    if (a != _state.value.albums) {
+                        _state.update { it.copy(albums = a) }
+                        cachePrefs.edit { putString("albums", albumsAdapter.toJson(a)) }
+                    }
                 }
             }
             launch {
                 repo.getLibraryArtists().onSuccess { art ->
-                    _state.update { it.copy(artists = art) }
-                    cachePrefs.edit { putString("artists", artistsAdapter.toJson(art)) }
+                    if (art != _state.value.artists) {
+                        _state.update { it.copy(artists = art) }
+                        cachePrefs.edit { putString("artists", artistsAdapter.toJson(art)) }
+                    }
                 }
             }
             launch {
                 repo.getLibrarySongs().onSuccess { s ->
-                    _state.update { it.copy(songs = s) }
-                    cachePrefs.edit { putString("songs", songsAdapter.toJson(s)) }
+                    if (s != _state.value.songs) {
+                        _state.update { it.copy(songs = s) }
+                        cachePrefs.edit { putString("songs", songsAdapter.toJson(s)) }
+                    }
+                }
+            }
+            launch {
+                repo.getLibraryMusicVideos().onSuccess { v ->
+                    if (v != _state.value.videos) {
+                        _state.update { it.copy(videos = v) }
+                        cachePrefs.edit { putString("videos", songsAdapter.toJson(v)) }
+                    }
                 }
             }
         }

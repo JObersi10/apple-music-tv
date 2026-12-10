@@ -31,12 +31,14 @@ import com.applemusicktv.data.model.Artist
 import com.applemusicktv.data.model.Song
 import com.applemusicktv.data.network.PlaylistDto
 import com.applemusicktv.ui.components.AlbumCard
+import com.applemusicktv.ui.components.AmClickBox
+import androidx.compose.foundation.clickable
 import com.applemusicktv.ui.viewmodel.LibraryViewModel
 import com.applemusicktv.ui.viewmodel.PlayerViewModel
 import com.applemusicktv.ui.viewmodel.SortField
 
 private enum class LibrarySection(val label: String) {
-    Playlists("Playlists"), Albums("Albums"), Artists("Artists"), Songs("Songs"),
+    Pins("Pins"), Playlists("Playlists"), Albums("Albums"), Artists("Artists"), Songs("Songs"), Videos("Videos"),
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -47,12 +49,14 @@ fun LibraryScreen(
     onAlbumClick: (String) -> Unit = {},
     onPlaylistClick: (id: String, name: String, artworkUrl: String?) -> Unit = { _, _, _ -> },
     onArtistClick: (String) -> Unit = {},
+    onMusicVideoClick: (Song) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Survive navigation away/back (saved in the nav backstack), so returning to Library
     // lands on the same section instead of resetting to Playlists.
-    var section by rememberSaveable { mutableStateOf(LibrarySection.Playlists) }
+    var section by rememberSaveable { mutableStateOf(LibrarySection.Pins) }
     val state by vm.state.collectAsState()
+    val pins by vm.pins.collectAsState()
 
     Row(modifier = modifier.fillMaxSize()) {
         // Modern left sidebar (Playlists / Albums / Artists / Songs).
@@ -73,9 +77,18 @@ fun LibraryScreen(
                     Text("Error: ${state.error}", color = Color(0xFFFF3B30), fontSize = 14.sp)
                 }
                 else -> Column(Modifier.fillMaxSize()) {
-                    SortBar(section, state.sort.field, state.sort.dir) { f, d -> vm.setSort(f, d) }
+                    SortBar(section, state.sort.field, state.sort.dir) { f, d ->
+                        if (section != LibrarySection.Pins) vm.setSort(f, d)
+                    }
                     Box(Modifier.weight(1f)) {
                         when (section) {
+                            LibrarySection.Pins -> PinsSection(
+                                state = state, pins = pins, playerVm = playerVm,
+                                onAlbumClick = onAlbumClick,
+                                onPlaylistClick = onPlaylistClick,
+                                onArtistClick = onArtistClick,
+                                onUnpin = { vm.togglePinItem(it) },
+                            )
                             LibrarySection.Playlists -> {
                                 val pinnedIds by vm.pinnedIds.collectAsState()
                                 PlaylistGrid(
@@ -83,12 +96,21 @@ fun LibraryScreen(
                                     pinnedIds  = pinnedIds,
                                     onOpen     = { onPlaylistClick(it.id, it.name, it.artworkUrl(500)) },
                                     onPlay     = { vm.playPlaylist(it.id, playerVm) },
-                                    onTogglePin = { vm.togglePin(it.id) },
+                                    onTogglePin = { vm.togglePin(it) },
                                 )
                             }
-                            LibrarySection.Albums  -> AlbumGrid(vm.sortedAlbums(), onAlbumClick)
-                            LibrarySection.Artists -> ArtistList(vm.sortedArtists(), onArtistClick)
-                            LibrarySection.Songs   -> SongList(vm.sortedSongs(), playerVm, onArtistClick, onAlbumClick)
+                            LibrarySection.Albums  -> AlbumGrid(vm.sortedAlbums(), onAlbumClick, playerVm, onArtistClick)
+                            LibrarySection.Artists -> ArtistList(
+                                vm.sortedArtists(), onArtistClick,
+                                isPinned = { vm.isPinned("artist", it.id) },
+                                onTogglePin = { a -> vm.togglePinItem(com.applemusicktv.data.PinItem("artist", a.id, a.name, a.genreNames.firstOrNull() ?: "", a.artworkUrl)) },
+                            )
+                            LibrarySection.Songs   -> SongList(
+                                vm.sortedSongs(), playerVm, onArtistClick, onAlbumClick,
+                                isPinned = { vm.isPinned("song", it) },
+                                onTogglePin = { s -> vm.togglePinItem(com.applemusicktv.data.PinItem("song", s.id, s.title, s.artistName, s.artworkUrl)) },
+                            )
+                            LibrarySection.Videos  -> VideoGrid(state.videos, onMusicVideoClick)
                         }
                     }
                 }
@@ -119,14 +141,12 @@ private fun SectionSidebar(selected: LibrarySection, onSelect: (LibrarySection) 
         )
         LibrarySection.entries.forEach { s ->
             val isSel = s == selected
-            Surface(
+            AmClickBox(
                 onClick = { onSelect(s) },
-                shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
-                colors = ClickableSurfaceDefaults.colors(
-                    containerColor = if (isSel) Color(0x33FA233B) else Color.Transparent,
-                    focusedContainerColor = if (isSel) Color(0x4DFA233B) else Color(0xFF232325),
-                ),
-                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
+                shape = RoundedCornerShape(12.dp),
+                containerColor = if (isSel) Color(0x33FA233B) else Color.Transparent,
+                focusedColor = if (isSel) Color(0x4DFA233B) else Color(0xFF232325),
+                focusedScale = 1.03f,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
@@ -159,10 +179,12 @@ private fun SortBar(
     onSort: (SortField, com.applemusicktv.ui.viewmodel.SortDir) -> Unit,
 ) {
     val fields = when (section) {
+        LibrarySection.Pins -> listOf(SortField.DEFAULT to "Pin Order")
         LibrarySection.Playlists -> listOf(SortField.DEFAULT to "Playlist Order", SortField.NAME to "Name")
         LibrarySection.Albums    -> listOf(SortField.DEFAULT to "Date Added", SortField.NAME to "Name", SortField.ARTIST to "Artist")
         LibrarySection.Artists   -> listOf(SortField.DEFAULT to "Date Added", SortField.NAME to "Name")
         LibrarySection.Songs     -> listOf(SortField.DEFAULT to "Date Added", SortField.NAME to "Title", SortField.ARTIST to "Artist")
+        LibrarySection.Videos    -> listOf(SortField.DEFAULT to "Date Added", SortField.NAME to "Title", SortField.ARTIST to "Artist")
     }
     val curLabel = fields.firstOrNull { it.first == currentField }?.second ?: "Sort"
     val dirArrow = if (currentDir == com.applemusicktv.ui.viewmodel.SortDir.ASC) "↑" else "↓"
@@ -174,13 +196,11 @@ private fun SortBar(
         horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Surface(
+        AmClickBox(
             onClick = { showDialog = true },
-            shape  = ClickableSurfaceDefaults.shape(RoundedCornerShape(50)),
-            colors = ClickableSurfaceDefaults.colors(
-                containerColor = Color(0xFF2A2A2C), focusedContainerColor = Color.White,
-            ),
-            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.08f),
+            shape  = RoundedCornerShape(50),
+            containerColor = Color(0xFF2A2A2C), focusedColor = Color.White,
+            focusedScale = 1.08f,
         ) {
             Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
                 Text("⇅", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
@@ -247,12 +267,10 @@ private fun SortRow(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    Surface(
+    AmClickBox(
         onClick = onClick,
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = Color.Transparent, focusedContainerColor = Color(0xFF2C2C2E),
-        ),
+        shape = RoundedCornerShape(8.dp),
+        containerColor = Color.Transparent, focusedColor = Color(0xFF2C2C2E),
         modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp),
     ) {
         Row(
@@ -308,12 +326,12 @@ private fun PlaylistCard(
     onPlay: () -> Unit,
     onTogglePin: () -> Unit,
 ) {
-    Surface(
+    AmClickBox(
         onClick      = onOpen,
         onLongClick  = onTogglePin,
-        shape  = ClickableSurfaceDefaults.shape(RoundedCornerShape(10.dp)),
-        colors = ClickableSurfaceDefaults.colors(containerColor = Color(0xFF1A1A1A), focusedContainerColor = Color(0xFF252525)),
-        scale  = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
+        shape  = RoundedCornerShape(10.dp),
+        containerColor = Color(0xFF1A1A1A), focusedColor = Color(0xFF252525),
+        focusedScale  = 1.05f,
     ) {
         Column(modifier = Modifier.padding(bottom = 8.dp)) {
             Box(
@@ -355,14 +373,12 @@ private fun PlaylistCard(
                     if (playlist.curatorName.isNotEmpty())
                         Text(playlist.curatorName, fontSize = 10.sp, color = Color(0xFF666666), maxLines = 1)
                 }
-                Surface(
+                AmClickBox(
                     onClick = onPlay,
-                    shape  = ClickableSurfaceDefaults.shape(RoundedCornerShape(50)),
-                    colors = ClickableSurfaceDefaults.colors(
-                        containerColor        = Color(0xFF2A2A2A),
-                        focusedContainerColor = Color(0xFFFA233B),
-                    ),
-                    scale = ClickableSurfaceDefaults.scale(focusedScale = 1.1f),
+                    shape  = RoundedCornerShape(50),
+                    containerColor = Color(0xFF2A2A2A),
+                    focusedColor = Color(0xFFFA233B),
+                    focusedScale = 1.1f,
                     modifier = Modifier.size(28.dp),
                 ) {
                     Box(Modifier.fillMaxSize(), Alignment.Center) {
@@ -375,8 +391,14 @@ private fun PlaylistCard(
 }
 
 @Composable
-private fun AlbumGrid(albums: List<Album>, onAlbumClick: (String) -> Unit) {
+private fun AlbumGrid(
+    albums: List<Album>,
+    onAlbumClick: (String) -> Unit,
+    playerVm: PlayerViewModel,
+    onArtistClick: (String) -> Unit = {},
+) {
     if (albums.isEmpty()) { Box(Modifier.fillMaxSize(), Alignment.Center) { Text("No albums", color = Color(0xFF555555)) }; return }
+    var menuAlbum by remember { mutableStateOf<Album?>(null) }
     LazyVerticalGrid(
         columns = GridCells.Fixed(4),
         contentPadding = PaddingValues(start = 32.dp, end = 48.dp, top = 20.dp, bottom = 48.dp),
@@ -385,19 +407,59 @@ private fun AlbumGrid(albums: List<Album>, onAlbumClick: (String) -> Unit) {
         modifier = Modifier.fillMaxSize(),
     ) {
         items(albums, key = { it.id }) { album ->
-            AlbumCard(album = album, size = 150, onClick = { onAlbumClick(album.id) })
+            AlbumCard(album = album, size = 150, onClick = { onAlbumClick(album.id) }, onLongClick = { menuAlbum = album })
+        }
+    }
+    menuAlbum?.let { a ->
+        com.applemusicktv.ui.components.CardContextMenu(
+            item = a, playerVm = playerVm, onArtist = onArtistClick, onAlbum = onAlbumClick,
+            onDismiss = { menuAlbum = null },
+        )
+    }
+}
+
+/** Library music videos — 16:9 thumbnails; click plays the video on Now Playing. */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun VideoGrid(videos: List<Song>, onClick: (Song) -> Unit) {
+    if (videos.isEmpty()) { Box(Modifier.fillMaxSize(), Alignment.Center) { Text("No music videos", color = Color(0xFF555555)) }; return }
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(3),
+        contentPadding = PaddingValues(start = 32.dp, end = 48.dp, top = 20.dp, bottom = 48.dp),
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        items(videos, key = { it.id }) { v ->
+            AmClickBox(onClick = { onClick(v) }, shape = RoundedCornerShape(10.dp),
+                containerColor = Color.Transparent, focusedColor = Color.Transparent,
+                focusedScale = 1.04f) {
+                Column {
+                    Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF2A2A2A))) {
+                        if (v.artworkUrl != null) AsyncImage(model = v.artworkUrl(600), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    }
+                    Text(v.title, fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.padding(top = 8.dp))
+                    Text(v.artistName, fontSize = 11.sp, color = Color(0xFF888888), maxLines = 1)
+                }
+            }
         }
     }
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun ArtistList(artists: List<Artist>, onArtistClick: (String) -> Unit) {
+private fun ArtistList(
+    artists: List<Artist>,
+    onArtistClick: (String) -> Unit,
+    isPinned: (Artist) -> Boolean = { false },
+    onTogglePin: (Artist) -> Unit = {},
+) {
     if (artists.isEmpty()) { Box(Modifier.fillMaxSize(), Alignment.Center) { Text("No artists", color = Color(0xFF555555)) }; return }
+    var menuArtist by remember { mutableStateOf<Artist?>(null) }
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 32.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         items(artists, key = { it.id }) { artist ->
-            Surface(onClick = { onArtistClick(artist.id) }, modifier = Modifier.fillMaxWidth(), shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
-                colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color(0xFF1C1C1E)), scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f)) {
+            AmClickBox(onClick = { onArtistClick(artist.id) }, onLongClick = { menuArtist = artist }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp),
+                containerColor = Color.Transparent, focusedColor = Color(0xFF1C1C1E)) {
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.size(44.dp).clip(RoundedCornerShape(50)).background(Color(0xFF2A2A2A))) {
                         if (artist.artworkUrl != null) AsyncImage(model = artist.artworkUrl(88), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -406,6 +468,22 @@ private fun ArtistList(artists: List<Artist>, onArtistClick: (String) -> Unit) {
                 }
             }
         }
+    }
+    menuArtist?.let { a ->
+        com.applemusicktv.ui.components.AmContextMenu(
+            title = a.name,
+            subtitle = a.genreNames.firstOrNull(),
+            artworkUrl = a.artworkUrl(200),
+            onDismiss = { menuArtist = null },
+            actions = listOf(
+                com.applemusicktv.ui.components.AmMenuAction(
+                    if (isPinned(a)) "Unpin" else "Pin", com.applemusicktv.ui.components.Glyph.PIN,
+                ) { onTogglePin(a); menuArtist = null },
+                com.applemusicktv.ui.components.AmMenuAction("Open", com.applemusicktv.ui.components.Glyph.ARTIST) {
+                    menuArtist = null; onArtistClick(a.id)
+                },
+            ),
+        )
     }
 }
 
@@ -416,18 +494,20 @@ private fun SongList(
     playerVm: PlayerViewModel,
     onArtistClick: (String) -> Unit = {},
     onAlbumClick: (String) -> Unit = {},
+    isPinned: (String) -> Boolean = { false },
+    onTogglePin: (Song) -> Unit = {},
 ) {
     if (songs.isEmpty()) { Box(Modifier.fillMaxSize(), Alignment.Center) { Text("No songs", color = Color(0xFF555555)) }; return }
     var menuSong by remember { mutableStateOf<Song?>(null) }
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 32.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         items(songs.size) { idx ->
             val song = songs[idx]
-            Surface(
+            AmClickBox(
                 onClick = { playerVm.playAlbum(songs, idx) },
                 onLongClick = { menuSong = song },
                 modifier = Modifier.fillMaxWidth(),
-                shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
-                colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color(0xFF1C1C1E)), scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f)) {
+                shape = RoundedCornerShape(8.dp),
+                containerColor = Color.Transparent, focusedColor = Color(0xFF1C1C1E)) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.size(40.dp).clip(RoundedCornerShape(5.dp)).background(Color(0xFF2A2A2A))) {
                         if (song.artworkUrl != null) AsyncImage(model = song.artworkUrl(80), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -448,10 +528,14 @@ private fun SongList(
             onDismiss = { menuSong = null },
             onPlayNext = { playerVm.playNext(s); menuSong = null },
             onAddToQueue = { playerVm.addToQueue(s); menuSong = null },
+            onTogglePin = { onTogglePin(s); menuSong = null },
+            pinned = isPinned(s.id),
             onAddToLibrary = { playerVm.addToLibrary(s); menuSong = null },
             onAddToPlaylist = { pickerSong = s; menuSong = null },
             onGoToArtist = s.artistId?.let { id -> { onArtistClick(id); menuSong = null } },
             onGoToAlbum  = s.albumId?.let  { id -> { onAlbumClick(id);  menuSong = null } },
+            onLove    = { playerVm.rateSong(s, 1);  menuSong = null },
+            onDislike = { playerVm.rateSong(s, -1); menuSong = null },
         )
     }
     pickerSong?.let { s ->
@@ -470,46 +554,137 @@ private fun SongContextMenu(
     onAddToPlaylist: (() -> Unit)? = null,
     onGoToArtist: (() -> Unit)? = null,
     onGoToAlbum:  (() -> Unit)? = null,
+    onLove: (() -> Unit)? = null,
+    onDislike: (() -> Unit)? = null,
+    onTogglePin: (() -> Unit)? = null,
+    pinned: Boolean = false,
 ) {
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        val firstFocus = remember { androidx.compose.ui.focus.FocusRequester() }
-        LaunchedEffect(Unit) { kotlinx.coroutines.delay(500); runCatching { firstFocus.requestFocus() } }
-        Column(
-            Modifier.width(320.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF1C1C1E)).padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            // Header with artwork + song info
-            Row(Modifier.padding(horizontal = 8.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF2A2A2A))) {
-                    if (song.artworkUrl != null) AsyncImage(model = song.artworkUrl(88), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                }
-                Column {
-                    Text(song.title, fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    Text(song.artistName, fontSize = 11.sp, color = Color(0xFF888888), maxLines = 1)
-                }
-            }
-            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF2A2A2A)))
-            Spacer(Modifier.height(2.dp))
-            ContextMenuItem("Play Next", onPlayNext, Modifier.focusRequester(firstFocus))
-            ContextMenuItem("Add to Queue", onAddToQueue)
-            if (onAddToLibrary  != null) ContextMenuItem("Add to Library",  onAddToLibrary)
-            if (onAddToPlaylist != null) ContextMenuItem("Add to Playlist", onAddToPlaylist)
-            if (onGoToArtist != null) ContextMenuItem("Go to Artist", onGoToArtist)
-            if (onGoToAlbum  != null) ContextMenuItem("Go to Album",  onGoToAlbum)
-        }
-    }
+    val isVideo = song.type.contains("music-video")
+    com.applemusicktv.ui.components.AmContextMenu(
+        title = song.title,
+        subtitle = song.artistName,
+        artworkUrl = song.artworkUrl?.let { song.artworkUrl(if (isVideo) 156 else 88) },
+        isVideoArt = isVideo,
+        onDismiss = onDismiss,
+        actions = buildList {
+            add(com.applemusicktv.ui.components.AmMenuAction("Play Next", com.applemusicktv.ui.components.Glyph.PLAY_NEXT, onClick = onPlayNext))
+            add(com.applemusicktv.ui.components.AmMenuAction("Add to Queue", com.applemusicktv.ui.components.Glyph.QUEUE_ADD, onClick = onAddToQueue))
+            if (onAddToLibrary  != null) add(com.applemusicktv.ui.components.AmMenuAction("Add to Library",  com.applemusicktv.ui.components.Glyph.PLUS, onClick = onAddToLibrary))
+            if (onAddToPlaylist != null) add(com.applemusicktv.ui.components.AmMenuAction("Add to Playlist", com.applemusicktv.ui.components.Glyph.ADD_TO, onClick = onAddToPlaylist))
+            if (onTogglePin != null) add(com.applemusicktv.ui.components.AmMenuAction(if (pinned) "Unpin" else "Pin", com.applemusicktv.ui.components.Glyph.PIN, onClick = onTogglePin))
+            if (!isVideo && onLove != null) add(com.applemusicktv.ui.components.AmMenuAction("Love", com.applemusicktv.ui.components.Glyph.STAR, onClick = onLove))
+            if (!isVideo && onDislike != null) add(com.applemusicktv.ui.components.AmMenuAction("Dislike", com.applemusicktv.ui.components.Glyph.CLOSE, onClick = onDislike))
+            if (onGoToArtist != null) add(com.applemusicktv.ui.components.AmMenuAction("Go to Artist", com.applemusicktv.ui.components.Glyph.ARTIST, onClick = onGoToArtist))
+            if (onGoToAlbum  != null) add(com.applemusicktv.ui.components.AmMenuAction("Go to Album",  com.applemusicktv.ui.components.Glyph.ALBUM, onClick = onGoToAlbum))
+        },
+    )
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun ContextMenuItem(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Surface(
+    AmClickBox(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
-        colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color(0xFF2E2E30)),
+        shape = RoundedCornerShape(8.dp),
+        containerColor = Color.Transparent, focusedColor = Color(0xFF2E2E30),
     ) {
         Text(label, fontSize = 14.sp, color = Color.White, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp))
+    }
+}
+
+/**
+ * Pins shelf (S5) — every pinned playlist/album/artist/song in a compact grid, resolved against
+ * the live library lists first (snapshot fallback for catalog pins). Long-press unpins.
+ * Local only — no server sync (endpoint unverified).
+ */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun PinsSection(
+    state: com.applemusicktv.ui.viewmodel.LibraryState,
+    pins: List<com.applemusicktv.data.PinItem>,
+    playerVm: PlayerViewModel,
+    onAlbumClick: (String) -> Unit,
+    onPlaylistClick: (id: String, name: String, artworkUrl: String?) -> Unit,
+    onArtistClick: (String) -> Unit,
+    onUnpin: (com.applemusicktv.data.PinItem) -> Unit,
+) {
+    if (pins.isEmpty()) {
+        Box(Modifier.fillMaxSize(), Alignment.Center) {
+            Text(
+                "No pins yet — hold a playlist, or use Pin in any song/album/artist menu",
+                color = Color(0xFF666666), fontSize = 14.sp,
+            )
+        }
+        return
+    }
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(4),
+        contentPadding = PaddingValues(start = 32.dp, end = 48.dp, top = 20.dp, bottom = 48.dp),
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        items(pins, key = { it.type + ":" + it.id }) { pin ->
+            // Resolve live first (fresh title/artwork), snapshot as fallback.
+            val livePlaylist = if (pin.type == "playlist") state.playlists.firstOrNull { it.id == pin.id } else null
+            val liveAlbum = if (pin.type == "album") state.albums.firstOrNull { it.id == pin.id } else null
+            val liveArtist = if (pin.type == "artist") state.artists.firstOrNull { it.id == pin.id } else null
+            val liveSong = if (pin.type == "song") state.songs.firstOrNull { it.id == pin.id } else null
+            val title = livePlaylist?.name ?: liveAlbum?.title ?: liveArtist?.name ?: liveSong?.title
+                ?: pin.title.ifBlank { pin.id }
+            val subtitle = livePlaylist?.curatorName ?: liveAlbum?.artistName ?: liveSong?.artistName
+                ?: pin.subtitle
+            val art = livePlaylist?.artworkUrl(500) ?: liveAlbum?.artworkUrl(300)
+                ?: liveArtist?.artworkUrl(200) ?: liveSong?.artworkUrl(300)
+                ?: pin.artworkUrl?.replace("{w}", "300")?.replace("{h}", "300")?.replace("{f}", "jpg")
+            val typeLabel = when (pin.type) {
+                "playlist" -> "Playlist"; "album" -> "Album"; "artist" -> "Artist"; else -> "Song"
+            }
+            AmClickBox(
+                onClick = {
+                    when (pin.type) {
+                        "playlist" -> onPlaylistClick(pin.id, title, livePlaylist?.artworkUrl(500) ?: art)
+                        "album" -> onAlbumClick(pin.id)
+                        "artist" -> onArtistClick(pin.id)
+                        else -> playerVm.playAlbum(
+                            listOf(liveSong ?: Song(
+                                id = pin.id, title = title, artistName = subtitle, albumName = "",
+                                durationMs = 0, artworkUrl = pin.artworkUrl, artworkBgColor = null,
+                                previewUrl = null,
+                            )), 0,
+                        )
+                    }
+                },
+                onLongClick = { onUnpin(pin) },
+                shape = RoundedCornerShape(10.dp),
+                containerColor = Color(0xFF1A1A1A), focusedColor = Color(0xFF252525),
+                focusedScale = 1.05f,
+            ) {
+                Column(modifier = Modifier.padding(bottom = 8.dp)) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+                            .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp))
+                            .background(Color(0xFF2A2A2A)),
+                    ) {
+                        if (art != null) {
+                            AsyncImage(model = art, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        } else {
+                            Box(Modifier.fillMaxSize(), Alignment.Center) {
+                                com.applemusicktv.ui.components.Icon(com.applemusicktv.ui.components.Glyph.MUSIC_NOTE, size = 32.dp, color = Color(0xFF444444))
+                            }
+                        }
+                    }
+                    Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        Text(title, fontSize = 12.sp, color = Color.White, maxLines = 1, fontWeight = FontWeight.Medium)
+                        Text(
+                            listOf(typeLabel, subtitle).filter { it.isNotBlank() }.joinToString(" · "),
+                            fontSize = 10.sp, color = Color(0xFF666666), maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -529,9 +704,9 @@ private fun SidebarItem(label: String, isSelected: Boolean, onClick: () -> Unit)
     val bg     by animateColorAsState(if (isSelected) Color(0xFF1A1A1A) else Color.Transparent, tween(150))
     val accent by animateColorAsState(if (isSelected) Color(0xFFFA233B) else Color.Transparent, tween(150))
     val text   by animateColorAsState(if (isSelected) Color.White else Color(0xFF999999), tween(150))
-    Surface(onClick = onClick, modifier = Modifier.fillMaxWidth().padding(end = 12.dp),
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp)),
-        colors = ClickableSurfaceDefaults.colors(containerColor = bg, focusedContainerColor = Color(0xFF252525))) {
+    AmClickBox(onClick = onClick, modifier = Modifier.fillMaxWidth().padding(end = 12.dp),
+        shape = RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp),
+        containerColor = bg, focusedColor = Color(0xFF252525)) {
         Row(modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(modifier = Modifier.width(2.dp).height(20.dp).background(accent, RoundedCornerShape(topEnd = 2.dp, bottomEnd = 2.dp)))
             Text(label, fontSize = 13.sp, color = text, fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal, modifier = Modifier.padding(start = 14.dp))

@@ -3,6 +3,7 @@ package com.applemusicktv.data.repository
 import com.applemusicktv.data.model.Album
 import com.applemusicktv.data.model.Artist
 import com.applemusicktv.data.model.Song
+import com.applemusicktv.data.model.SongInfo
 import com.applemusicktv.data.MutPreferences
 import com.applemusicktv.data.ServerPreferences
 import com.applemusicktv.data.datasource.DirectLyricsSource
@@ -26,6 +27,9 @@ data class Curator(
 /** A titled row of category tiles (Genres, Moods & Activities, Decades). */
 data class CategoryGroup(val title: String, val items: List<Curator>)
 
+/** Animated-artwork URLs for a song: [square] (1:1, default) and [tall] (portrait, lock-screen). */
+data class MotionUrls(val square: String?, val tall: String?)
+
 data class SearchResults(
     val songs:     List<Song>    = emptyList(),
     val albums:    List<Album>   = emptyList(),
@@ -43,6 +47,7 @@ class MusicRepository @Inject constructor(
     private val directLyrics: DirectLyricsSource,
     private val directBrowse: com.applemusicktv.data.datasource.DirectBrowseSource,
     private val standalonePrefs: com.applemusicktv.data.StandalonePreferences,
+    private val directClient: com.applemusicktv.media.AppleDirectClient,
 ) {
     /**
      * Standalone means *everything* on device — browse, library, search, artwork and
@@ -51,6 +56,14 @@ class MusicRepository @Inject constructor(
      * direct path, which is why it doubles as the offline fallback.
      */
     private val useProxy get() = serverPrefs.serverReachable && !standalonePrefs.isEnabled()
+
+    /** Love (1) / Dislike (-1) / clear (0) a song (or album/playlist). Proxy path for now; a
+     *  standalone (direct amp-api) mirror is a TODO. Returns false if it couldn't reach the server. */
+    suspend fun setRating(id: String, type: String, value: Int): Boolean {
+        if (!useProxy) return false
+        return runCatching { api.setRating(type, id, com.applemusicktv.data.network.RatingBody(value)); true }
+            .getOrDefault(false)
+    }
 
     private val _authErrorFlow = MutableSharedFlow<Unit>(replay = 0, extraBufferCapacity = 1)
     val authErrorFlow: SharedFlow<Unit> = _authErrorFlow
@@ -105,9 +118,51 @@ class MusicRepository @Inject constructor(
         if (!useProxy) direct.relatedAlbums(id).map { it.map(::albumFromDto) }
         else apiCall { api.getRelatedAlbums(id).albums.map(::albumFromDto) }
 
+    // Music videos for an album. Proxy has a first-class route; standalone derives them from
+    // the album's artist feed (same shape) so the AlbumDetail shelf works on either path.
+    suspend fun getAlbumMusicVideos(id: String): Result<List<Song>> =
+        if (!useProxy) runCatching {
+            // Direct AlbumDto has no artist id, so derive it from a track (they carry artistId).
+            val tracks = direct.albumTracks(id).getOrNull()?.map(::songFromDto).orEmpty()
+            val artistId = tracks.firstOrNull { !it.artistId.isNullOrBlank() }?.artistId
+                ?: return@runCatching emptyList<Song>()
+            val title = direct.album(id).getOrNull()?.title?.trim()?.lowercase().orEmpty()
+            val trackTitles = tracks.map { it.title.trim().lowercase() }.toSet()
+            val all = direct.artistFull(artistId).getOrNull()?.musicVideos?.map(::songFromDto).orEmpty()
+            // ONLY MVs from THIS album — album-name match OR the MV is for a track on the album.
+            // No "all the artist's MVs" fallback (that showed every video the artist ever made).
+            all.filter {
+                val vTitle = it.title.trim().lowercase()
+                val bare = vTitle.replace(Regex("\\s*\\(.*?(video|music video).*?\\)\\s*$"), "").trim()
+                (title.length > 2 && it.albumName.trim().lowercase() == title) ||
+                    vTitle in trackTitles || bare in trackTitles
+            }.take(12)
+        }
+        else apiCall { api.getAlbumMusicVideos(id).musicVideos.map(::songFromDto) }
+
     suspend fun getSong(id: String) =
         if (!useProxy) direct.song(id).map(::songFromDto)
         else apiCall { songFromDto(api.getSong(id)) }
+
+    /** Extra track metadata for the "Get Info" dialog. Never throws and never returns
+     *  null in practice — an all-null [SongInfo] on any failure (or standalone miss) so
+     *  the dialog still renders its TRACK rows. */
+    suspend fun getSongInfo(id: String): SongInfo? = runCatching {
+        if (!useProxy) {
+            direct.songInfo(id)
+        } else {
+            api.songInfo(id).let { dto ->
+                SongInfo(
+                    composer      = dto.composer,
+                    copyright     = dto.copyright,
+                    recordLabel   = dto.recordLabel,
+                    releaseDate   = dto.releaseDate,
+                    isrc          = dto.isrc,
+                    contentRating = dto.contentRating,
+                )
+            }
+        }
+    }.getOrDefault(SongInfo(null, null, null, null, null, null))
 
     suspend fun getArtist(id: String) =
         if (!useProxy) direct.artist(id).map(::artistFromDto)
@@ -175,6 +230,10 @@ class MusicRepository @Inject constructor(
         if (!useProxy) runCatching { direct.getGrouping(id) }
         else runCatching { api.getGrouping(id) }
 
+    /** Shazam song-ID for an internet-radio stream (proxy-only — needs the server + shazamio). */
+    suspend fun identifyStream(url: String): com.applemusicktv.data.network.IdentifyDto? =
+        runCatching { api.identifyStream(url) }.getOrNull()
+
     // Genre/mood/decade tile grid (each tile is a curator → category page).
     suspend fun getCategories(): Result<List<CategoryGroup>> =
         if (!useProxy) runCatching { direct.getCategories().map { it.toGroup() } }
@@ -202,10 +261,19 @@ class MusicRepository @Inject constructor(
         else runCatching { emptyList<Song>() }
 
     // ── Lyrics ────────────────────────────────────────────────────────────
-    suspend fun getLyrics(songId: String, title: String = "", artist: String = "", durationSec: Long = 0) =
+    // `only` (spicy|apple|lrclib) forces a lyrics source (the #11 picker); null = Auto order. Honoured
+    // on the proxy path; standalone keeps Auto (DirectLyricsSource has its own order).
+    suspend fun getLyrics(songId: String, title: String = "", artist: String = "", durationSec: Long = 0, only: String? = null) =
         if (!useProxy) runCatching {
-            directLyrics.getLyrics(songId, direct.storefront, title, artist, durationSec)
-        } else runCatching { api.getLyrics(songId).lines }
+            val lines = directLyrics.getLyrics(songId, direct.storefront, title, artist, durationSec)
+            val fx = directLyrics.footerFor(songId)
+            // Standalone has no single "none" signal; treat a completed empty fetch as confirmed-none.
+            com.applemusicktv.data.network.LyricsResult(lines, directLyrics.creditsFor(songId),
+                fx?.origin, fx?.maker, fx?.uploader, source = if (lines.isEmpty()) "none" else null)
+        } else runCatching {
+            val r = api.getLyrics(songId, only)
+            com.applemusicktv.data.network.LyricsResult(r.lines, r.writtenBy, r.origin, r.maker, r.uploader, r.source)
+        }
 
     /** Warm the lyrics cache for an upcoming song so it shows instantly on switch. */
     suspend fun prefetchLyrics(songId: String, title: String, artist: String, durationSec: Long) {
@@ -213,8 +281,10 @@ class MusicRepository @Inject constructor(
         runCatching { directLyrics.getLyrics(songId, direct.storefront, title, artist, durationSec) }
     }
 
-    suspend fun getMotion(songId: String) =
-        if (!useProxy) direct.motion(songId) else runCatching { api.getMotion(songId).video }
+    /** Both animated-artwork variants for a song: square (default) and tall (portrait/lock-screen). */
+    suspend fun getMotion(songId: String): Result<MotionUrls> =
+        if (!useProxy) direct.motion(songId)
+        else runCatching { api.getMotion(songId).let { MotionUrls(it.video, it.videoTall) } }
 
     /** Probe a personalized ra.* station's raw payload (standalone only). */
     suspend fun probeStation(id: String): Result<String> =
@@ -231,7 +301,7 @@ class MusicRepository @Inject constructor(
         when {
             id.startsWith("pl.") || type == "playlists" -> getPlaylistMotion(id).getOrNull()
             type == "albums" || id.startsWith("l.")      -> direct.albumMotion(id).getOrNull()
-            type == "songs"                              -> getMotion(id).getOrNull()
+            type == "songs"                              -> getMotion(id).getOrNull()?.square
             else -> null
         }
     }.getOrNull()
@@ -262,6 +332,11 @@ class MusicRepository @Inject constructor(
         if (!useProxy) direct.librarySongs().map { it.songs.map(::songFromDto) }
         else apiCall { api.getLibrarySongs(limit, offset).songs.map(::songFromDto) }
 
+    /** Music videos in the user's library. Proxy-only (not on the standalone direct path yet). */
+    suspend fun getLibraryMusicVideos() =
+        if (!useProxy) Result.success(emptyList<Song>())
+        else apiCall { api.getLibraryMusicVideos().songs.map(::songFromDto) }
+
     suspend fun getLibraryAlbums(limit: Int = 25, offset: Int = 0) =
         if (!useProxy) direct.libraryAlbums().map { it.albums.map(::albumFromDto) }
         else apiCall { api.getLibraryAlbums(limit, offset).albums.map(::albumFromDto) }
@@ -282,9 +357,70 @@ class MusicRepository @Inject constructor(
 
     /** Append a song to one of the user's editable library playlists. */
     suspend fun addToPlaylist(playlistId: String, song: Song): Result<Unit> {
-        val type = if (song.isMusicVideo) "music-videos" else "songs"
+        // LIVE radio: currentSong.id is the STATION id (`ra.…`), not the track — adding it 500s
+        // ("Unable to update tracks"). Resolve the actual now-playing track to a catalog song id by
+        // searching the catalog for its title + artist, then add THAT.
+        var song = song
+        if (song.id.startsWith("ra.")) {
+            val catId = directClient.searchCatalogSongId(song.title, song.artistName, mutPrefs.getMUT())
+                ?: return Result.failure(IllegalStateException("Couldn't find \"${song.title}\" in the catalog to add"))
+            song = song.copy(id = catId)
+        }
+        // Apple's add-to-library-playlist body needs the RIGHT resource type for the id. A library id
+        // (`i.`/`l.`) is a library-songs / library-music-videos row; a catalog (numeric) id is
+        // songs / music-videos. Sending "songs" for an `i.` id 404s → "Couldn't add to playlist".
+        val lib = song.id.startsWith("i.") || song.id.startsWith("l.")
+        val type = when {
+            song.isMusicVideo && lib -> "library-music-videos"
+            song.isMusicVideo        -> "music-videos"
+            lib                      -> "library-songs"
+            else                     -> "songs"
+        }
         return if (!useProxy) direct.addToPlaylist(playlistId, song.id, type)
         else runCatching { api.addTrackToPlaylist(playlistId, mapOf("id" to song.id, "type" to type)); Unit }
+    }
+
+    /** Translate lyric lines to [to] (ISO code). Proxy-only (uses the server's keyless translator);
+     *  returns empty on failure so callers just show the originals. */
+    /** Native-first: when the proxy is reachable, ask Apple for its OWN per-line translation (falls to
+     *  server machine-translate if Apple has none). Only if the proxy is down do we use the on-device
+     *  keyless translator. Apple's translations read better and match the app's timing exactly. */
+    suspend fun translateLinesForSong(songId: String, lines: List<String>, to: String): List<String> {
+        if (serverPrefs.serverReachable) {
+            val native = runCatching {
+                api.getLyricTranslation(songId, to).lines
+            }.getOrDefault(emptyList())
+            // Use Apple's native translation only if it's actually present AND actually translated —
+            // Apple often returns the lines unchanged (no translation available for the pair), in which
+            // case fall through to Google. "Translated" = enough lines differ from the originals.
+            if (native.isNotEmpty() && isUsefulTranslation(native, lines)) return native
+        }
+        return translateLines(lines, to)
+    }
+
+    /** True when a translation looks real: a good share of non-blank lines differ from the source. */
+    private fun isUsefulTranslation(translated: List<String>, original: List<String>): Boolean {
+        if (translated.size != original.size) return translated.isNotEmpty()
+        var comparable = 0
+        var changed = 0
+        for (i in original.indices) {
+            val o = original[i].trim(); val t = translated.getOrNull(i)?.trim().orEmpty()
+            if (o.isBlank() || t.isBlank()) continue
+            comparable++
+            if (!t.equals(o, ignoreCase = true)) changed++
+        }
+        return comparable == 0 || changed.toFloat() / comparable >= 0.4f
+    }
+
+    suspend fun translateLines(lines: List<String>, to: String): List<String> {
+        // On-device FIRST: hit the keyless Google endpoint directly from the app so translation works
+        // with no proxy dependency (the user wants it on-device). Fall back to the proxy route only if
+        // the direct call comes back empty (e.g. the device can't reach Google but the proxy can).
+        val direct = directLyrics.translate(lines, to)
+        if (direct.isNotEmpty()) return direct
+        return runCatching {
+            api.translate(com.applemusicktv.data.network.TranslateRequest(lines, to)).lines
+        }.getOrDefault(emptyList())
     }
 
     suspend fun getPlaylistTracks(id: String) =
@@ -302,6 +438,12 @@ class MusicRepository @Inject constructor(
         api.setMUT(mapOf("mut" to token))
     }
     suspend fun syncMUTToServer(token: String) = api.setMUT(mapOf("mut" to token))
+    /** Developer token for the on-TV MusicKit "Connect to Apple Music" sign-in. Tries the proxy first,
+     *  then falls back to scraping the bearer on-device so sign-in works with no PC (standalone). */
+    suspend fun getDeveloperToken(): String? {
+        runCatching { api.getDeveloperToken()["token"] }.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
+        return runCatching { directClient.getBearer() }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
     suspend fun clearMUT() {
         mutPrefs.setMUT("")
         api.clearMUT()
@@ -314,6 +456,7 @@ class MusicRepository @Inject constructor(
         artistName     = dto.artistName,
         albumName      = dto.albumName,
         durationMs     = dto.durationMs,
+        popularity     = dto.popularity,
         artworkUrl     = dto.artworkUrl,
         artworkBgColor = dto.artworkBgColor,
         previewUrl     = dto.previewHlsUrl ?: dto.previewUrl,
@@ -323,6 +466,7 @@ class MusicRepository @Inject constructor(
         artistId       = dto.artistId,
         albumId        = dto.albumId,
         type           = dto.type,
+        isVocalAttenuationAllowed = dto.isVocalAttenuationAllowed,
     )
 
     fun albumFromDto(dto: AlbumDto) = Album(

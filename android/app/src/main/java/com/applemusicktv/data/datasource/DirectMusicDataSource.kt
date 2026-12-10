@@ -1,5 +1,6 @@
 package com.applemusicktv.data.datasource
 
+import com.applemusicktv.data.model.SongInfo
 import com.applemusicktv.data.network.*
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -19,9 +20,14 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
 
     /** Append a song to an editable library playlist. */
     suspend fun addToPlaylist(playlistId: String, songId: String, type: String = "songs"): Result<Unit> = runCatching {
+        android.util.Log.i("AMPL", "addToPlaylist pl=$playlistId id=$songId type=$type")
         val res = api.addTracksToPlaylist(playlistId,
             com.applemusicktv.data.network.AddTracksBody(listOf(com.applemusicktv.data.network.AddTrackRef(songId, type))))
-        if (!res.isSuccessful) error("HTTP ${res.code()}")
+        if (!res.isSuccessful) {
+            val body = runCatching { res.errorBody()?.string() }.getOrNull()
+            android.util.Log.e("AMPL", "add FAILED http=${res.code()} id=$songId type=$type body=${body?.take(300)}")
+            error("HTTP ${res.code()}")
+        }
     }
 
     suspend fun detectStorefront() {
@@ -182,13 +188,37 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
 
     /** A catalog grouping (e.g. Music Videos = grouping 34). Video shelves become `videos` sections
      *  so CategoryScreen plays them in the video player; everything else is album/curator cards. */
+    // Apple Music Radio landing grouping. The live-station grid (editorial kind 316) doesn't expand
+    // its children here, so seed the marquee stations by id — matches the proxy `/browse/grouping`.
+    private val RADIO_GROUPING_ID = "168577"
+    private val RADIO_LIVE_IDS = listOf(
+        "ra.978194965", "ra.1498155548", "ra.1498157166", "ra.1740613864", "ra.1740613859", "ra.1740614260",
+    )
+
+    private suspend fun radioLiveSection(): HomeSection? = runCatching {
+        val raw = api.catalogStationsByIds(storefront, RADIO_LIVE_IDS.joinToString(","))
+        val byId = ((raw["data"] as? List<*>)?.mapNotNull { it as? Map<*, *> } ?: emptyList())
+            .associateBy { it["id"] as? String }
+        val albums = RADIO_LIVE_IDS.mapNotNull { sid ->
+            val n = byId[sid] ?: return@mapNotNull null
+            val a = n["attributes"] as? Map<*, *> ?: return@mapNotNull null
+            val url = (a["artwork"] as? Map<*, *>)?.get("url") as? String ?: return@mapNotNull null
+            AlbumDto(id = sid, title = a["name"] as? String ?: "", artistName = "", artworkUrl = url,
+                type = "stations", artworkBgColor = (a["artwork"] as? Map<*, *>)?.get("bgColor") as? String, releaseDate = null)
+        }
+        if (albums.isEmpty()) null else HomeSection("Apple Music Radio", albums)
+    }.getOrNull()
+
     suspend fun getGrouping(id: String): MultiRoomDto {
         val g = api.edGrouping(storefront, id).data.firstOrNull() ?: return MultiRoomDto(id = id)
         val tab = g.relationships?.tabs?.data?.firstOrNull()
+        val live = if (id == RADIO_GROUPING_ID) radioLiveSection() else null
         val sections = (tab?.relationships?.children?.data ?: emptyList()).mapNotNull { k ->
             val kind = k.attributes?.editorialElementKind
             if (kind != "326" && kind != "327") return@mapNotNull null
             val title = k.attributes?.name ?: k.attributes?.title ?: return@mapNotNull null
+            // Radio: "Watch Interviews" uploaded-videos 404 on download — drop it (matches proxy).
+            if (id == RADIO_GROUPING_ID && title == "Watch Interviews") return@mapNotNull null
             val contents = k.relationships?.contents?.data ?: emptyList()
             val types = contents.map { it.type }.toSet()
             if (types.isNotEmpty() && types.all { it == "music-videos" || it == "uploaded-videos" }) {
@@ -199,7 +229,9 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
                 if (albums.isEmpty()) null else HomeSection(title, albums)
             }
         }
-        return MultiRoomDto(id = id, title = g.attributes?.title ?: g.attributes?.name ?: "", sections = sections)
+        val allSections = if (live != null) listOf(live) + sections else sections
+        val title = if (id == RADIO_GROUPING_ID) "Radio" else (g.attributes?.title ?: g.attributes?.name ?: "")
+        return MultiRoomDto(id = id, title = title, sections = allSections)
     }
 
     private fun edItemToVideo(it: EdItem): com.applemusicktv.data.network.SongDto? {
@@ -321,6 +353,50 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
             api.catalogSong(storefront, id).data.first().toSongDto()
         }
     }
+
+    /**
+     * Extra track metadata for the "Get Info" dialog — the standalone mirror of the
+     * proxy's `/:id/info`. The typed song DTOs don't carry composerName/isrc/… or the
+     * album's copyright/recordLabel, so this reads the raw payload (like artistFull).
+     * All-null on any failure; never throws.
+     */
+    @Suppress("UNCHECKED_CAST")
+    suspend fun songInfo(id: String): SongInfo = runCatching {
+        fun attrsOf(item: Map<*, *>?): Map<*, *>? = item?.get("attributes") as? Map<*, *>
+        fun relFirst(item: Map<*, *>?, rel: String): Map<*, *>? =
+            (((item?.get("relationships") as? Map<*, *>)?.get(rel) as? Map<*, *>)
+                ?.get("data") as? List<*>)?.firstOrNull() as? Map<*, *>
+        fun firstData(raw: Map<String, Any>): Map<*, *>? =
+            (raw["data"] as? List<*>)?.firstOrNull() as? Map<*, *>
+
+        var songAttrs: Map<*, *>? = null
+        var fallbackAttrs: Map<*, *>? = null
+        var albumAttrs: Map<*, *>? = null
+
+        if (isLibraryId(id)) {
+            // Library songs (`i.…`) carry thin attributes — prefer the catalog copy.
+            val song = firstData(api.librarySongRaw(id)) ?: return@runCatching SongInfo()
+            fallbackAttrs = attrsOf(song)
+            val catalog = relFirst(song, "catalog")
+            songAttrs = attrsOf(catalog)
+            albumAttrs = attrsOf(relFirst(catalog, "albums")) ?: attrsOf(relFirst(song, "albums"))
+        } else {
+            val song = firstData(api.catalogSongRaw(storefront, id)) ?: return@runCatching SongInfo()
+            songAttrs = attrsOf(song)
+            albumAttrs = attrsOf(relFirst(song, "albums"))
+        }
+
+        fun pick(key: String): String? =
+            (songAttrs?.get(key) ?: fallbackAttrs?.get(key)) as? String
+        SongInfo(
+            composer      = pick("composerName"),
+            copyright     = albumAttrs?.get("copyright") as? String,
+            recordLabel   = albumAttrs?.get("recordLabel") as? String,
+            releaseDate   = pick("releaseDate"),
+            isrc          = pick("isrc"),
+            contentRating = pick("contentRating"),
+        )
+    }.getOrDefault(SongInfo())
 
     suspend fun artist(id: String): Result<ArtistDto> = runCatching {
         val catId = if (isLibraryId(id)) catalogIdForArtist(id) else id
@@ -516,18 +592,33 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
                 )
             } ?: emptyList()
 
+        // Apple editorial wide hero (editorialArtwork) — pick the widest flavour present.
+        val ea = attrs["editorialArtwork"] as? Map<*, *>
+        val heroArt = (ea?.get("subscriptionHero") ?: ea?.get("bannerUber")
+            ?: ea?.get("centeredFullscreenBackground") ?: ea?.get("storeFlowcase")
+            ?: ea?.get("superHeroWide") ?: ea?.get("brickPlus")) as? Map<*, *>
+        val heroUrl = (heroArt?.get("url") as? String)
+            ?.replace("{w}", "1600")?.replace("{h}", "900")?.replace("{f}", "jpg")
+
         ArtistFullDto(
             id = item["id"] as? String ?: catId,
             name = attrs["name"] as? String ?: "",
             artworkUrl = artwork(attrs),
+            heroUrl = heroUrl,
+            heroBgColor = (heroArt?.get("bgColor") as? String)?.let { "#$it" },
+            heroTextColor = (heroArt?.get("textColor1") as? String)?.let { "#$it" },
             genreNames = (attrs["genreNames"] as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
             editorialNotes = ((attrs["editorialNotes"] as? Map<*, *>)?.get("standard")
                 ?: (attrs["editorialNotes"] as? Map<*, *>)?.get("short")) as? String,
+            origin = attrs["origin"] as? String,
+            bornOrFormed = attrs["bornOrFormed"] as? String,
+            artistBio = attrs["artistBio"] as? String,
             topSongs = songs("top-songs"),
             musicVideos = songs("top-music-videos", forceType = "music-videos"),
             latestRelease = albums("latest-release").firstOrNull(),
             albums = albums("full-albums"),
             featuredAlbums = albums("featured-albums"),
+            playlists = albums("playlists"),
             similarArtists = similar,
         )
     }
@@ -609,19 +700,28 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
      * Returns null rather than failing — a missing loop is not an error.
      */
     @Suppress("UNCHECKED_CAST")
-    suspend fun motion(songId: String): Result<String?> = runCatching {
-        val catSongId = if (isLibraryId(songId)) catalogIdForSong(songId) ?: return@runCatching null else songId
-        val song = api.catalogSong(storefront, catSongId).data.firstOrNull() ?: return@runCatching null
+    suspend fun motion(songId: String): Result<com.applemusicktv.data.repository.MotionUrls> = runCatching {
+        val none = com.applemusicktv.data.repository.MotionUrls(null, null)
+        val catSongId = if (isLibraryId(songId)) catalogIdForSong(songId) ?: return@runCatching none else songId
+        val song = api.catalogSong(storefront, catSongId).data.firstOrNull() ?: return@runCatching none
         val albumId = song.relationships?.albums?.data?.firstOrNull()?.id
             ?: song.relationships?.catalog?.data?.firstOrNull()?.id
-            ?: return@runCatching null
+            ?: return@runCatching none
         val raw = api.catalogAlbumWithMotion(storefront, albumId)
-        val data = (raw["data"] as? List<*>)?.firstOrNull() as? Map<*, *> ?: return@runCatching null
-        val attrs = data["attributes"] as? Map<*, *> ?: return@runCatching null
-        val video = attrs["editorialVideo"] as? Map<*, *> ?: return@runCatching null
-        val square = (video["motionSquareVideo1x1"] ?: video["motionDetailSquare"]) as? Map<*, *>
-            ?: return@runCatching null
-        ((square["video"] as? String))
+        val data = (raw["data"] as? List<*>)?.firstOrNull() as? Map<*, *> ?: return@runCatching none
+        val attrs = data["attributes"] as? Map<*, *> ?: return@runCatching none
+        val ev = attrs["editorialVideo"] as? Map<*, *> ?: return@runCatching none
+        com.applemusicktv.data.repository.MotionUrls(square = evVideo(ev, "motionSquareVideo1x1", "motionDetailSquare"), tall = evVideo(ev, "motionDetailTall", "motionSquareVideo3x4", "motionTallVideo3x4"))
+    }
+
+    /** First present `.video` string among the given editorialVideo variant keys. */
+    @Suppress("UNCHECKED_CAST")
+    private fun evVideo(ev: Map<*, *>, vararg keys: String): String? {
+        for (k in keys) {
+            val v = (ev[k] as? Map<*, *>)?.get("video") as? String
+            if (v != null) return v
+        }
+        return null
     }
 
     /** Motion artwork for an album card directly (l.* resolves to catalog first). Null if none. */
