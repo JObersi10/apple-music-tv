@@ -5,6 +5,30 @@ Native Android TV / Fire TV Apple Music client.
 - **Android app** — Jetpack Compose for TV, Media3 ExoPlayer, Hilt DI, Retrofit+Moshi
 - **Proxy server** — Bun + Hono wrapping Apple Music APIs (scraped auth, no Apple Developer account needed)
 - **llx / Muse Ember (user note, 2026-12-10):** this workspace is also worked from long-lived `llx` terminal sessions (Muse Ember), which stay reachable. If you need context/decisions already established there, contact that llx session instead of launching fresh subagents that re-derive it from scratch.
+- **Side models (user-provided, 2026-12-10):** OpenRouter MCP → use `meta/muse-ember-1.1:free` (FREE only — no billing) for experimental DSP/algorithm research; it gave a correct cheap vocal-attenuation recipe (below). Gemini MCP → `gemini_chat` (default gemini-4-argon); grounding is often **429 quota-exhausted** — on 429 do NOT retry, fall back to `grounding=false` and verify yourself. Tell the user which model + grounding each time. Can't install MCPs from inside the session (user config + restart).
+- **`temp/` is git-ignored (2026-12-10)** — it held a real `chrome-live-profile/` (cookies) that a `git add -A` nearly committed; GitHub push-protection caught it, history was rewritten before it hit remote. NEVER `git add -A` blindly; `temp/` is scratch/reference only.
+
+## SESSION HANDOFF 2026-12-10 (v2 polish: autoplay / get-info / automix / flicker) — commit `2e52495`, pushed, Fire TV installed
+**Shipped + built + installed (`192.168.1.246`):**
+- **Autoplay (∞)** — `PlayerState.autoplayEnabled` (pref `autoplay_enabled`, default ON), `toggleAutoplay()`. Gates the queue-exhaust related-fetch in `advanceQueue` (off → stop at queue end). ∞ = Autoplay (NOT AutoMix — user corrected).
+- **Compact ⋯ menu reorg** (`NowPlayingScreen`): top strip `Shuffle · Repeat · Add-to(+) · Love · Dislike`; NEW 2nd row `AutoMix(wand) · Autoplay(∞) · Sleep(moon)`. `NpToggleIcon` helper. Full-width Sleep/Add-to rows removed. "Get Info" row added.
+- **Get Info dialog** (`GetInfoDialog`, internal) — NP ⋯ + album + playlist song menus. Shows live NOW PLAYING badge (codec/bitrate/rate/channels/path from `player.audioFormat`) **only for the active song**, + TRACK section (duration/genre/track#/lyrics/id). This is the "View Credits"/track-sheet ask (metadata subset; no model/DTO/server change).
+- **AutoMix independent of crossfade** — new consts `AUTOMIX_FADE_MS=10s`, `AUTOMIX_BEAT_ARM_MS=2.5s`. Gate in `pollProgress` uses `fireWindow = autoMix ? AUTOMIX_FADE_MS : crossfadeDurationMs`; `amBeatStart` starts up to 2.5s early on a strong beat onset (`beatAnalyzer.energy.value>0.22`). `fadeDurationMs` likewise independent. Tempo-lock (beat-match) code already existed; this makes it actually fire at ~last 10s regardless of crossfade setting. **STILL VERIFY on device: whether tempo-lock engages (BPM probe on standalone cfExo).**
+- **Lyrics flicker fix** — `LyricsRenderer.drawInactiveText` now ALWAYS draws the solid dim glyph, adds blur as a halo on top (was transparent-glyph+shadow-only → a dropped shadow frame = line vanished mid-fast-flip). Also `LyricsAnimator` `MAX_BLUR` 6.8→2.6, `BLUR_MULTIPLIER` 1.25→0.7 (MTK shadow-rasteriser streaked = the "warp").
+- **30fps lyrics cap** — `LyricsView` withFrameNanos skips frames <32ms apart (Gemini + my check: sound for 60Hz panel).
+- **NP centering** — cover+title+artist+controls kept together, biased down with weight spacers (top 2.4 : bottom 1). **User still may find it off — needs device eyeball; the block has limited vertical slack.**
+- **Motion cover sizing** — dropped the 1.04 overscan (video now sits exactly on the static cover, no border/overflow); outline rounds corners (album 12dp / NP 18dp) + 1px bottom crop for the green chroma row. `cornerRadius` param on `MotionCover`.
+- **Screensaver motion** — `ensureMotionLoaded()` re-fetches motion art when the screensaver starts on a song whose motion never loaded.
+- **Library cache sticks** — `LibraryViewModel.refresh` only swaps a section when it actually changed (no cover re-decode/flicker on reopen).
+- **Credits always ON** — removed the Settings toggle + the `if(showLyricsCredits)` gates (Spicy requires attribution).
+- **Remote logger** — `MainActivity.dispatchKeyEvent` logs EVERY remote key (`KEY …`); `advanceQueue(reason)` tags auto-skips (crossfade-snap / error / proxy-down / song-ended) + dur. So a skip with no `KEY` line = automatic.
+- **Proxy-down → on-device fallback** — `onPlayerError` net-fail now falls back to standalone for the SAME song instead of skipping.
+- **New SF-Symbol drawables**: `ic_heart_fill`, `ic_heart_slash`, `ic_infinity`, `ic_music_note_tv`, `ic_wand_rays`, `ic_translate` (+ Glyph enum entries). User said the wand AutoMix icon "sucks" — **will supply a new one; swap `Glyph.WAND_RAYS` mapping when it arrives.**
+
+**PLANNING-ONLY (user said "planning only, tell me how you'll do it" — do NOT build yet):** profiles/multi-MUT, QR guest queue (search→add/reorder with TV-side permission levels), Pins category (Library top shelf, generalise hold-to-pin), Apple Music Sing (vocal attenuation — Muse recipe below), play reporting (needs mitm), rich recs modules, optimization pass. Full verified specs in `temp/extras.md` (S1-S9).
+- **Apple Music Sing recipe (from Muse free, verified sound):** BaseAudioProcessor, per stereo sample: `M=0.5(L+R)`, cascade two one-pole LPs `lp4k += a4k*(M-lp4k); lp200 += a200*(lp4k-lp200)`, `Mbp = lp4k - lp200` (band 200Hz–4kHz), output `L-=mix*Mbp; R-=mix*Mbp`. `a = 1-exp(-2π·fc/Fs)`. ~6 mults/sample, zero-alloc. Gate on song attr `isVocalAttenuationAllowed`, Settings→Audio, default OFF, auto-off in Low Power.
+
+**STILL OPEN / verify next device loop:** AutoMix tempo-lock actually engaging; AutoMix-on-SKIP (next() triggering the beat-mix + 2nd-skip hard-cut — NOT built, needs the fade engine callable from next()); NP centering eyeball; lyrics flicker confirm; motion zoom/placement; MV prefetch (first segment — deferred, needs server partial support).
 
 ## Key paths
 - Android: `android/app/src/main/java/com/applemusicktv/`
