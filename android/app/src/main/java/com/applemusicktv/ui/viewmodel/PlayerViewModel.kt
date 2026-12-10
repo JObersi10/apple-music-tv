@@ -213,14 +213,8 @@ data class PlayerState(
     val orbSpeed: Float = 1.0f,
     /** Lyrics font scale: 0.85 small · 1.0 normal · 1.2 large. */
     val lyricsScale: Float = 1.0f,
-    /** Rounded (true) vs square (false) album-art corners. Derived: `artworkRoundedMode != OFF`. */
+    /** Rounded (true) vs square (false) album-art corners. */
     val artworkRounded: Boolean = true,
-    /** Tri-state rounded-artwork setting (Auto/On/Off); [artworkRounded] is derived from it. */
-    val artworkRoundedMode: com.applemusicktv.data.ArtworkMode = com.applemusicktv.data.ArtworkMode.AUTO,
-    /** Tri-state motion-artwork setting (Auto/On/Off). Auto honours the legacy [motionArtworkEnabled]
-     *  pref (default off — motion is a whole extra video decoder) and backs off in Low Power; On is
-     *  always (even Low Power); Off never fetches. See `motionFetchAllowed()`. */
-    val motionMode: com.applemusicktv.data.ArtworkMode = com.applemusicktv.data.ArtworkMode.AUTO,
     /** Accessibility: freeze/minimise background motion. */
     val reduceMotion: Boolean = false,
     val singEnabled:  Boolean = false,
@@ -1224,9 +1218,7 @@ class PlayerViewModel @Inject constructor(
             beatIntensity = prefs.getFloat(intensityKey(initBg), 1.0f),
             orbSpeed = prefs.getFloat("orb_speed", 1.0f),
             lyricsScale = prefs.getFloat("lyrics_scale", 1.0f),
-            artworkRoundedMode = roundedModeFromPrefs(),
-            artworkRounded = roundedModeFromPrefs() != com.applemusicktv.data.ArtworkMode.OFF,
-            motionMode = motionModeFromPrefs(),
+            artworkRounded = prefs.getBoolean("artwork_rounded", true),
             singEnabled = prefs.getBoolean("sing_enabled", false),
             singMix = prefs.getFloat("sing_mix", 0.85f),
             reduceMotion = prefs.getBoolean("reduce_motion", false),
@@ -1458,8 +1450,8 @@ class PlayerViewModel @Inject constructor(
             val npInfo = prefs.getBoolean("np_info", true)
             val motionArt = prefs.getBoolean("motion_art", false)
             com.applemusicktv.media.GainProcessor.enabled = prefs.getBoolean("volume_leveling", false)
-            _state.update { it.copy(currentSong = song, song = song, queue = queue, userQueue = userQueue, queueIndex = idx, isFullStream = full, beatIntensity = beat, crossfadeEnabled = crossfade, screensaverTimeoutMin = screensaverMin, backgroundPlayEnabled = bgPlay, nowPlayingBackground = npBg, screensaverKeepBackground = keepBg, showNowPlayingInfo = npInfo, motionArtworkEnabled = motionArt, motionMode = motionModeFromPrefs(), singEnabled = prefs.getBoolean("sing_enabled", false), singMix = prefs.getFloat("sing_mix", 0.85f),
-                orbSpeed = prefs.getFloat("orb_speed", 1.0f), lyricsScale = prefs.getFloat("lyrics_scale", 1.0f), artworkRoundedMode = roundedModeFromPrefs(), artworkRounded = roundedModeFromPrefs() != com.applemusicktv.data.ArtworkMode.OFF, reduceMotion = prefs.getBoolean("reduce_motion", false), lowPowerMode = prefs.getBoolean("low_power", false), quitOnExit = prefs.getBoolean("quit_on_exit", false), volumeLeveling = prefs.getBoolean("volume_leveling", false), isShuffled = prefs.getBoolean("shuffle_on", false), repeatMode = repeatFromPrefs(), translateLyrics = prefs.getBoolean("translate_lyrics", false), translateLang = translateLang, translateNonLatinOnly = prefs.getBoolean("translate_non_latin", false), showLyricsCredits = prefs.getBoolean("lyrics_credits_shown", true), lyricsRomanize = prefs.getBoolean("lyrics_romanize", false), autoScrollUnsynced = prefs.getBoolean("auto_scroll_unsynced", true), autoplayEnabled = prefs.getBoolean("autoplay_enabled", true), smoothLyricScroll = prefs.getBoolean("smooth_lyric_scroll", true), earlyScrollMs = prefs.getInt("early_scroll_ms", 0), seekFadeComp = prefs.getBoolean("seek_fade_comp", false), progressMs = posMs) }
+            _state.update { it.copy(currentSong = song, song = song, queue = queue, userQueue = userQueue, queueIndex = idx, isFullStream = full, beatIntensity = beat, crossfadeEnabled = crossfade, screensaverTimeoutMin = screensaverMin, backgroundPlayEnabled = bgPlay, nowPlayingBackground = npBg, screensaverKeepBackground = keepBg, showNowPlayingInfo = npInfo, motionArtworkEnabled = motionArt, singEnabled = prefs.getBoolean("sing_enabled", false), singMix = prefs.getFloat("sing_mix", 0.85f),
+                orbSpeed = prefs.getFloat("orb_speed", 1.0f), lyricsScale = prefs.getFloat("lyrics_scale", 1.0f), artworkRounded = prefs.getBoolean("artwork_rounded", true), reduceMotion = prefs.getBoolean("reduce_motion", false), lowPowerMode = prefs.getBoolean("low_power", false), quitOnExit = prefs.getBoolean("quit_on_exit", false), volumeLeveling = prefs.getBoolean("volume_leveling", false), isShuffled = prefs.getBoolean("shuffle_on", false), repeatMode = repeatFromPrefs(), translateLyrics = prefs.getBoolean("translate_lyrics", false), translateLang = translateLang, translateNonLatinOnly = prefs.getBoolean("translate_non_latin", false), showLyricsCredits = prefs.getBoolean("lyrics_credits_shown", true), lyricsRomanize = prefs.getBoolean("lyrics_romanize", false), autoScrollUnsynced = prefs.getBoolean("auto_scroll_unsynced", true), autoplayEnabled = prefs.getBoolean("autoplay_enabled", true), smoothLyricScroll = prefs.getBoolean("smooth_lyric_scroll", true), earlyScrollMs = prefs.getInt("early_scroll_ms", 0), seekFadeComp = prefs.getBoolean("seek_fade_comp", false), progressMs = posMs) }
             // A restored music video must go to the video player, NOT the audio stream — otherwise
             // it hits /api/stream, 404s ("No playable asset"), and gets skipped as if unavailable.
             if (song.isMusicVideo) {
@@ -1725,55 +1717,8 @@ class PlayerViewModel @Inject constructor(
 
     fun toggleArtworkRounded() {
         val next = !_state.value.artworkRounded
-        val mode = if (next) com.applemusicktv.data.ArtworkMode.ON else com.applemusicktv.data.ArtworkMode.OFF
-        _state.update { it.copy(artworkRounded = next, artworkRoundedMode = mode) }
-        prefs.edit { putBoolean("artwork_rounded", next); putInt("artwork_rounded_mode", mode.id) }
-    }
-
-    /** Migrated rounded mode: explicit `artwork_rounded_mode` wins; else the legacy boolean
-     *  (true→On, false→Off); else Auto (today's default). */
-    private fun roundedModeFromPrefs(): com.applemusicktv.data.ArtworkMode = when {
-        prefs.contains("artwork_rounded_mode") ->
-            com.applemusicktv.data.ArtworkMode.fromId(prefs.getInt("artwork_rounded_mode", 0))
-        prefs.contains("artwork_rounded") ->
-            if (prefs.getBoolean("artwork_rounded", true)) com.applemusicktv.data.ArtworkMode.ON
-            else com.applemusicktv.data.ArtworkMode.OFF
-        else -> com.applemusicktv.data.ArtworkMode.AUTO
-    }
-
-    /** Cycle Auto → On → Off → Auto…; persists `artwork_rounded_mode` (+ legacy boolean) and
-     *  updates the derived [PlayerState.artworkRounded] every existing reader uses. */
-    fun cycleArtworkRoundedMode() {
-        val modes = com.applemusicktv.data.ArtworkMode.entries
-        val next = modes[(_state.value.artworkRoundedMode.ordinal + 1) % modes.size]
-        _state.update { it.copy(artworkRoundedMode = next, artworkRounded = next != com.applemusicktv.data.ArtworkMode.OFF) }
-        prefs.edit { putInt("artwork_rounded_mode", next.id); putBoolean("artwork_rounded", next != com.applemusicktv.data.ArtworkMode.OFF) }
-    }
-
-    private fun motionModeFromPrefs(): com.applemusicktv.data.ArtworkMode =
-        if (prefs.contains("motion_mode")) com.applemusicktv.data.ArtworkMode.fromId(prefs.getInt("motion_mode", 0))
-        else com.applemusicktv.data.ArtworkMode.AUTO
-
-    /** Whether motion art may be FETCHED right now. Off → never (no request at all); On → always
-     *  (even Low Power); Auto → the legacy `motion_art` opt-in (default off, so nobody's setup
-     *  silently gains a second video decoder) and never in Low Power. */
-    private fun motionFetchAllowed(): Boolean = when (_state.value.motionMode) {
-        com.applemusicktv.data.ArtworkMode.OFF -> false
-        com.applemusicktv.data.ArtworkMode.ON -> true
-        com.applemusicktv.data.ArtworkMode.AUTO ->
-            _state.value.motionArtworkEnabled && !_state.value.lowPowerMode
-    }
-
-    /** Cycle Auto → On → Off → Auto…; persists `motion_mode`. Turning On also sets the legacy
-     *  Auto opt-in, so cycling Off → Auto lands back on motion (minus Low Power). */
-    fun cycleMotionMode() {
-        val modes = com.applemusicktv.data.ArtworkMode.entries
-        val next = modes[(_state.value.motionMode.ordinal + 1) % modes.size]
-        val legacyOn = next == com.applemusicktv.data.ArtworkMode.ON || _state.value.motionArtworkEnabled
-        _state.update { it.copy(motionMode = next, motionArtworkEnabled = legacyOn) }
-        prefs.edit { putInt("motion_mode", next.id); putBoolean("motion_art", legacyOn) }
-        if (next == com.applemusicktv.data.ArtworkMode.OFF) _state.update { it.copy(motionUrl = null, motionUrlTall = null) }
-        else if (motionFetchAllowed()) _state.value.currentSong?.let { loadMotion(it.id) }
+        _state.update { it.copy(artworkRounded = next) }
+        prefs.edit { putBoolean("artwork_rounded", next) }
     }
 
     fun toggleReduceMotion() {
@@ -1816,8 +1761,8 @@ class PlayerViewModel @Inject constructor(
 
     fun toggleMotionArtwork() {
         val next = !_state.value.motionArtworkEnabled
-        _state.update { it.copy(motionArtworkEnabled = next, motionMode = if (next) com.applemusicktv.data.ArtworkMode.ON else com.applemusicktv.data.ArtworkMode.OFF, motionUrl = if (next) it.motionUrl else null) }
-        prefs.edit { putBoolean("motion_art", next); putInt("motion_mode", if (next) 1 else 2) }
+        _state.update { it.copy(motionArtworkEnabled = next, motionUrl = if (next) it.motionUrl else null) }
+        prefs.edit { putBoolean("motion_art", next) }
         // Fetch it now if we just turned it on mid-song; clearing above handles turning it off.
         if (next) _state.value.currentSong?.let { loadMotion(it.id) }
     }
@@ -2543,6 +2488,15 @@ class PlayerViewModel @Inject constructor(
             val hasNext = s.repeatMode != RepeatMode.One &&
                 (s.userQueue.isNotEmpty() || s.queueIndex + 1 < s.queue.size ||
                  (s.repeatMode == RepeatMode.All && s.queue.size > 1))
+            // Early-skip guard: at the very start of a song there's no BPM to beat-match
+            // against yet (logs showed "mix-now firing at pos=0ms ... out=0.0"), so a long
+            // beat-matched fade is pointless — plain quick skip instead.
+            val bpm = mainProc?.bpm ?: 0f
+            if (player.currentPosition < 4_000L || bpm <= 0f) {
+                logAction("skip: mix-now suppressed (pos=${player.currentPosition}ms bpm=$bpm) → hard skip")
+                webServer.addLog("AMIX", "mix-now suppressed: pos=${player.currentPosition}ms bpm=$bpm — hard skip")
+                hardNext(); return
+            }
             if (hasNext) {
                 logAction("skip → AutoMix mix-now"); webServer.addLog("AMIX", "skip: mix-now armed")
                 forceMixNow = true            // pollProgress opens the crossfade window next tick
@@ -2941,7 +2895,7 @@ class PlayerViewModel @Inject constructor(
     /** Re-trigger a motion-art fetch for the current song if it hasn't landed — used when the screensaver
      *  starts on a song whose motion URL never loaded (the per-song fetch had already given up). */
     fun ensureMotionLoaded() {
-        if (!motionFetchAllowed()) return
+        if (!_state.value.motionArtworkEnabled) return
         if (_state.value.motionUrl != null) return
         _state.value.currentSong?.id?.let { loadMotion(it) }
     }
@@ -2949,7 +2903,7 @@ class PlayerViewModel @Inject constructor(
     private fun loadMotion(songId: String) {
         motionJob?.cancel()
         _state.update { it.copy(motionUrl = null, motionUrlTall = null) }
-        if (!motionFetchAllowed()) return   // Off → don't even fetch; Auto → no fetch in Low Power; On → always
+        if (!_state.value.motionArtworkEnabled) return   // off → don't even fetch the motion URL
         motionJob = viewModelScope.launch {
             repo.getMotion(songId).onSuccess { m ->
                 if (_state.value.currentSong?.id == songId)
@@ -3167,7 +3121,17 @@ class PlayerViewModel @Inject constructor(
                     songEnergyPeak > 0.05f && e in 0.015f..(songEnergyPeak * 0.5f) &&
                     !overSungLine
                 val mixNow = forceMixNow && autoMixEnabled
-                if (dur > 0 && hasNext && (s.crossfadeEnabled || autoMixEnabled) &&
+                // Early mix-now guard (manual wand / skip-armed): nothing to beat-match in the
+                // first 4s, or while the outgoing BPM is still unknown (≈0) — plain quick skip.
+                val outBpm = mainProc?.bpm ?: 0f
+                val earlyMixNow = mixNow && (pos < 4_000L || outBpm <= 0f)
+                if (earlyMixNow) {
+                    forceMixNow = false
+                    webServer.addLog("AMIX", "mix-now suppressed: pos=${pos}ms bpm=$outBpm — hard skip")
+                    logAction("mix-now suppressed (early/unknown bpm) → hard skip")
+                    hardNext()
+                }
+                if (!earlyMixNow && dur > 0 && hasNext && (s.crossfadeEnabled || autoMixEnabled) &&
                     (remaining in 1..fireWindow || amBeatStart || dynamicFire || mixNow)) {
                     if (mixNow) { forceMixNow = false; webServer.addLog("AMIX", "mix-now firing at pos=${pos}ms remaining=${remaining}ms") }
                     if (dynamicFire) { dynamicFiredSongId = curId; webServer.addLog("AMIX", "dynamic: mix-in at pos=${pos}ms remaining=${remaining}ms e=%.2f peak=%.2f".format(e, songEnergyPeak)) }
@@ -3281,11 +3245,8 @@ class PlayerViewModel @Inject constructor(
                         val outProc = mainProc
                         val inProc = cfProc
                         fadeJob = viewModelScope.launch {
-                            val steps = 50
-                            val stepMs = fadeDurationMs / steps
                             val startVol = oldPlayer.volume
                             var tempoLocked = false
-                            if (amOn) webServer.addLog("AMIX", "fade start: equal-power, probing incoming BPM (out=${outProc?.bpm})")
                             // Hand the beat bus to the incoming song once it's the louder
                             // one. Otherwise the visuals pulse to the outgoing song's tail
                             // (often a quiet outro) for the whole crossfade and read as dead.
@@ -3304,29 +3265,45 @@ class PlayerViewModel @Inject constructor(
                                 loadLyrics(nextSong.id); loadMotion(nextSong.id)
                                 if (nextSong.artistId == null || nextSong.albumId == null) enrichSongIds(nextSong.id)
                             }
+                            // PRE-WAIT (all fires): hold the outgoing player at full volume until
+                            // cfExo is actually decoded (STATE_READY) BEFORE touching any volume.
+                            // The old code faded into a still-buffering cfExo, then after the fade
+                            // restored oldPlayer.volume=1 ("abruptly back to song 1") and did a
+                            // second quick fade. A mid-song-only wait (previous fix) didn't cover
+                            // natural/beat-arm fires or a >10s standalone decrypt build.
+                            // Timeout ⇒ ABORT before the fade ever starts: release cfExo, old track
+                            // keeps playing untouched (natural fires just end → normal advance).
+                            val preWaitTimeoutMs = if (midSong) 15_000L else remaining.coerceIn(1_000L, 8_000L)
+                            val waitStart = System.currentTimeMillis()
+                            while (cfExo.playbackState != Player.STATE_READY &&
+                                System.currentTimeMillis() - waitStart < preWaitTimeoutMs &&
+                                crossfadeInProgress && crossfadeExo != null) {
+                                delay(100)
+                            }
+                            if (!crossfadeInProgress || crossfadeExo == null) return@launch
+                            val waitedMs = System.currentTimeMillis() - waitStart
+                            if (cfExo.playbackState != Player.STATE_READY) {
+                                webServer.addLog("AMIX", "AMIX pre-wait: timed out after ${waitedMs}ms (state=${cfExo.playbackState}) — aborting before fade, old track continues")
+                                crossfadeInProgress = false; crossfadeExo = null; cfExoErrListener = null
+                                crossfadeSkipSongId = nextSong.id
+                                cfExo.removeListener(errListener)
+                                try { cfExo.stop(); cfExo.release() } catch (_: Exception) {}
+                                oldPlayer.volume = startVol
+                                _state.update { it.copy(crossfadeActive = false) }
+                                return@launch
+                            }
+                            webServer.addLog("AMIX", "AMIX pre-wait: cfExo ready in ${waitedMs}ms")
+                            if (amOn) webServer.addLog("AMIX", "fade start: equal-power, probing incoming BPM (out=${outProc?.bpm})")
+                            // Natural fires: the pre-wait burned part of the remaining track, so
+                            // shorten the fade by the wait (mid-song fires have time to spare).
+                            val effectiveFadeMs = if (midSong) fadeDurationMs
+                                else (fadeDurationMs - waitedMs).coerceIn(600L, fadeDurationMs)
+                            val steps = 50
+                            val stepMs = effectiveFadeMs / steps
                             // Flip the visuals ~1s BEFORE the audio midpoint — the on-screen song was
                             // changing a touch late. Clamp so very short fades still flip around their
                             // middle (never at step 0).
-                            val flipFrac = ((fadeDurationMs / 2f - 1000f) / fadeDurationMs).coerceIn(0.12f, 0.5f)
-                            // SNAP-BACK FIX: on a mid-song fire, hold the outgoing player at full
-                            // volume until cfExo is actually decoded (STATE_READY, bounded ~10s,
-                            // poll 100ms) — only then start fading. Fading into a still-buffering
-                            // cfExo forced the old code to snap back to full volume after the fade,
-                            // then do a quick second fade ("back to song 1, then 4s fade").
-                            if (midSong) {
-                                val waitStart = System.currentTimeMillis()
-                                while (cfExo.playbackState != Player.STATE_READY &&
-                                    System.currentTimeMillis() - waitStart < 10_000L &&
-                                    crossfadeInProgress && crossfadeExo != null) {
-                                    delay(100)
-                                }
-                                if (!crossfadeInProgress || crossfadeExo == null) return@launch
-                                if (cfExo.playbackState == Player.STATE_READY) {
-                                    webServer.addLog("AMIX", "AMIX pre-wait: cfExo ready in ${System.currentTimeMillis() - waitStart}ms")
-                                } else {
-                                    webServer.addLog("AMIX", "AMIX pre-wait: timed out")
-                                }
-                            }
+                            val flipFrac = ((effectiveFadeMs / 2f - 1000f) / effectiveFadeMs).coerceIn(0.12f, 0.5f)
                             for (i in 1..steps) {
                                 val frac = i.toFloat() / steps
                                 if (amOn) {
@@ -3367,13 +3344,14 @@ class PlayerViewModel @Inject constructor(
                                 webServer.addLog("CFXO", "cfExo released during fade — aborting swap")
                                 return@launch
                             }
-                            // If cfExo is still buffering (cache not ready), give it a short grace
-                            // period. The old song loops while we wait, so waiting long is worse
-                            // than bailing — and if the server is down it's never coming.
+                            // Defensive grace if cfExo regressed to BUFFERING after the pre-wait:
+                            // HOLD the faded volumes (old=0, cf=1) — restoring oldPlayer.volume=1
+                            // here was the audible snap back to song 1. Silence while buffering
+                            // beats resurrecting the outgoing track; the swap lands when ready.
                             if (cfExo.playbackState == Player.STATE_BUFFERING) {
                                 val waitMs = if (serverPrefs.serverReachable) 8_000L else 0L
-                                webServer.addLog("CFXO", "cfExo buffering after fade — waiting ${waitMs}ms (reachable=${serverPrefs.serverReachable})")
-                                oldPlayer.volume = 1f
+                                webServer.addLog("CFXO", "cfExo buffering after fade — holding faded volumes, waiting ${waitMs}ms (reachable=${serverPrefs.serverReachable})")
+                                oldPlayer.volume = 0f; cfExo.volume = 1f
                                 val deadline = System.currentTimeMillis() + waitMs
                                 while (cfExo.playbackState == Player.STATE_BUFFERING
                                     && System.currentTimeMillis() < deadline
@@ -3386,12 +3364,15 @@ class PlayerViewModel @Inject constructor(
                                 return@launch
                             }
                             if (cfExo.playbackState == Player.STATE_READY) {
-                                // Quick 1s crossfade if we had to wait
+                                // Settle fade from the CURRENT volumes (normally old≈0/cf≈1, i.e.
+                                // already done). Interpolating from captured volumes — NOT from
+                                // (1-f)/f — so this can never re-raise the outgoing track.
+                                val oldFrom = oldPlayer.volume; val cfFrom = cfExo.volume
                                 val qSteps = 10
                                 repeat(qSteps) { i ->
                                     val f = (i + 1).toFloat() / qSteps
-                                    oldPlayer.volume = (1f - f).coerceAtLeast(0f)
-                                    cfExo.volume = f.coerceAtMost(1f)
+                                    oldPlayer.volume = (oldFrom * (1f - f)).coerceIn(0f, 1f)
+                                    cfExo.volume = (cfFrom + (1f - cfFrom) * f).coerceIn(0f, 1f)
                                     delay(100)
                                 }
                                 oldPlayer.removeListener(playerListener)

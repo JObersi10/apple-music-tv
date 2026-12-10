@@ -75,6 +75,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.sp
@@ -1218,6 +1219,12 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
     val radiusPx = with(density) { cornerRadius.toPx() }
     val lifecycleOwner = LocalLifecycleOwner.current
     var ready by remember(url) { mutableStateOf(false) }
+    // Measured bounds of the cover Box. The SurfaceView is created (factory) possibly BEFORE
+    // the parent's final size is known, so its first layout used stale/zero bounds — it only
+    // snapped right when the screensaver teardown forced a relayout. Track the real size and
+    // re-apply pivot/scale/outline/surface-binding once it settles (and on first frame).
+    var measuredSize by remember(url) { mutableStateOf(IntSize.Zero) }
+    var surfaceView by remember(url) { mutableStateOf<android.view.SurfaceView?>(null) }
 
     val exo = remember(url) {
         // Now rendered to a SurfaceView (hardware overlay plane — nearly free on the GPU), so we can
@@ -1300,6 +1307,19 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
         tween(550, easing = androidx.compose.animation.core.FastOutSlowInEasing),
         label = "motionFade",
     )
+    // Re-apply sizing when the measured bounds settle (and when the first frame lands, which
+    // is when the surface actually gets its real size): centre pivot, breathe scale, outline
+    // invalidation (rounded corners are computed from v.width/v.height), layout + rebind.
+    LaunchedEffect(measuredSize, ready) {
+        val v = surfaceView ?: return@LaunchedEffect
+        if (measuredSize.width <= 0 || measuredSize.height <= 0) return@LaunchedEffect
+        v.pivotX = measuredSize.width / 2f; v.pivotY = measuredSize.height / 2f
+        v.scaleX = 1f + 0.03f * idle; v.scaleY = 1f + 0.03f * idle
+        v.translationX = 0f; v.translationY = 0f
+        v.invalidateOutline()
+        exo.setVideoSurfaceView(v)
+        v.requestLayout()
+    }
     // The video now FOLLOWS the breathe (scale+translate applied to the SurfaceView's own view below),
     // so it no longer needs to fade out on idle — it stays fully visible and moves with the cover.
     val effAlpha = readyFade.coerceIn(0f, 1f)
@@ -1312,6 +1332,7 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
     androidx.compose.ui.viewinterop.AndroidView(
         factory = { ctx ->
             android.view.SurfaceView(ctx).apply {
+                surfaceView = this
                 // onTop (screensaver): draw ABOVE window content. The screensaver paints a full-screen
                 // dim + an opaque static cover, both of which sit over the media-overlay plane and hid
                 // the motion → it looked like it fell back to static. On-top keeps the motion visible.
@@ -1347,7 +1368,7 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
             view.translationY = 0f
             exo.setVideoSurfaceView(view); view.alpha = effAlpha
         },
-        modifier = modifier,
+        modifier = modifier.onSizeChanged { if (it != measuredSize) measuredSize = it },
     )
 }
 
@@ -2704,11 +2725,35 @@ internal fun GetInfoDialog(
     val writtenBy = if (isActiveSong) npState.lyricsCredits.filter { it.isNotBlank() } else emptyList()
     androidx.activity.compose.BackHandler(enabled = true) { onDismiss() }
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        // Capped height + scrollable so the whole sheet fits a 1080p TV and the Done button
-        // stays reachable by D-pad (focusable container scrolls; Done takes initial focus).
+        // D-pad scroll: focus STARTS on the scroll container itself (not Done), and its
+        // onKeyEvent scrolls the ScrollState on Up/Down — plain .focusable()+verticalScroll
+        // never scrolled on the remote (no focus movement inside to drive it). At the bottom,
+        // one more Down hands focus to Done so it stays reachable on a 1080p screen.
+        val scrollState = rememberScrollState()
+        val scrollScope = rememberCoroutineScope()
+        val scrollFocus = remember { FocusRequester() }
+        val doneFocus = remember { FocusRequester() }
+        LaunchedEffect(Unit) { runCatching { scrollFocus.requestFocus() } }
         Column(
             Modifier.width(360.dp).heightIn(max = 520.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF1C1C1E))
-                .focusable().padding(16.dp).verticalScroll(rememberScrollState()),
+                .focusRequester(scrollFocus).focusable()
+                .onKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) false
+                    else when (event.key) {
+                        Key.DirectionDown -> {
+                            if (scrollState.canScrollForward) {
+                                scrollScope.launch { scrollState.animateScrollBy(260f) }; true
+                            } else { runCatching { doneFocus.requestFocus() }; true }
+                        }
+                        Key.DirectionUp -> {
+                            if (scrollState.canScrollBackward) {
+                                scrollScope.launch { scrollState.animateScrollBy(-260f) }; true
+                            } else false
+                        }
+                        else -> false
+                    }
+                }
+                .padding(16.dp).verticalScroll(scrollState),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (song.artworkUrl != null) AsyncImage(
@@ -2767,9 +2812,7 @@ internal fun GetInfoDialog(
             AmClickBox(
                 onClick = onDismiss, shape = RoundedCornerShape(10.dp),
                 containerColor = Color(0xFF2A2A2C), focusedColor = Color(0xFF3A3A3C),
-                modifier = Modifier.fillMaxWidth().focusRequester(remember { FocusRequester() }.also {
-                    LaunchedEffect(Unit) { runCatching { it.requestFocus() } }
-                }),
+                modifier = Modifier.fillMaxWidth().focusRequester(doneFocus),
             ) { Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), Alignment.Center) {
                 Text("Done", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White)
             } }

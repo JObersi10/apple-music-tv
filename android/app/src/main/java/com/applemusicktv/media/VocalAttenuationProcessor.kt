@@ -12,9 +12,10 @@ import kotlin.math.tanh
  * Apple Music Sing-style vocal attenuator — a centre-channel subtraction, not a stem separator.
  *
  * Proper mid/side per stereo sample: `mid = 0.5(L+R)`, `side = 0.5(L−R)`. Vocals are centre-panned
- * → they live in the mid. Band-pass the MID around the vocal range (two cascaded one-pole LPs:
- * `lpHigh` at 9 kHz, then `lpLow` at 120 Hz, so `midBand = lpHigh − lpLow` is the 120 Hz–9 kHz
- * content of the mid) and subtract ONLY that from the mid: `midOut = mid − mix*midBand`, then
+ * → they live in the mid. Band-pass the MID around the vocal range (TWO one-pole LPs cascaded
+ * on each side for a steeper 12 dB/oct skirt: `lpHigh2` at 9 kHz, `lpLow2` at 120 Hz, so
+ * `midBand = lpHigh2 − lpLow2` is the 120 Hz–9 kHz content of the mid) and subtract ONLY that
+ * from the mid: `midOut = mid − mix*midBand`, then
  * `L = midOut + side`, `R = midOut − side` — the stereo side (wide instruments/reverb) is left
  * fully intact. At mix=1.0 centred vocals in-band cancel strongly while the stereo field stays,
  * which sounds like vocal removal rather than a flat volume drop. The wider band bites harder on
@@ -51,9 +52,11 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
     private var aLow = 0f
     private var mixRamp = 0f
 
-    // Band-pass state on the mono mid, plus the click-free ramped mix actually being applied.
+    // Band-pass state on the mono mid (2 poles per side), plus the click-free ramped mix.
     private var lpHigh = 0f
+    private var lpHigh2 = 0f
     private var lpLow = 0f
+    private var lpLow2 = 0f
     private var smoothedMix = 0f
     private var lastLoggedActive: Boolean? = null
 
@@ -92,8 +95,7 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
         if (target == 0f && smoothedMix < MIX_EPSILON) {
             // Straight pass-through; drop stale filter state so re-enabling doesn't burst.
             smoothedMix = 0f
-            lpHigh = 0f
-            lpLow = 0f
+            lpHigh = 0f; lpHigh2 = 0f; lpLow = 0f; lpLow2 = 0f
             out.put(inputBuffer); out.flip(); return
         }
 
@@ -132,11 +134,15 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
         out.flip()
     }
 
-    /** Mono mid → 120 Hz–9 kHz vocal band: cascade of two one-pole low-passes, difference taken. */
+    /** Mono mid → 120 Hz–9 kHz vocal band: two one-pole LPs cascaded per side (steeper skirts
+     *  than a single pole pair, so more of the vocal band cancels at mix=1 while bass/body below
+     *  120 Hz and air above 9 kHz stay), difference taken. */
     private fun bandPass(mid: Float): Float {
         lpHigh += aHigh * (mid - lpHigh)
-        lpLow += aLow * (lpHigh - lpLow)
-        return lpHigh - lpLow
+        lpHigh2 += aHigh * (lpHigh - lpHigh2)
+        lpLow += aLow * (lpHigh2 - lpLow)
+        lpLow2 += aLow * (lpLow - lpLow2)
+        return lpHigh2 - lpLow2
     }
 
     /** Soft limiter, same as [GainProcessor]'s: linear until [KNEE], then compresses toward ±1
@@ -151,8 +157,7 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
         // Track change / seek / stop: drop filter ringing from the outgoing audio. smoothedMix is
         // kept so a mid-track toggle-off ramp (or a Sing-allowed → Sing-allowed track change) stays
         // click-free across the flush.
-        lpHigh = 0f
-        lpLow = 0f
+        lpHigh = 0f; lpHigh2 = 0f; lpLow = 0f; lpLow2 = 0f
     }
 
     companion object {

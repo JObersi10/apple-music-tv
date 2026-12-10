@@ -290,19 +290,6 @@ fun DevMenuScreen(
                 onDec = { playerVm.stepOrbSpeed(-1) },
                 onInc = { playerVm.stepOrbSpeed(1) },
             )
-            // Tri-state artwork (Auto/On/Off), basic section — independent steppers, not merged.
-            Stepper(
-                label = "Rounded artwork", value = pstate.artworkRoundedMode.label,
-                sub = "Auto = rounded corners (today's default) · On = rounded everywhere incl. motion · Off = square",
-                onDec = { playerVm.cycleArtworkRoundedMode() },
-                onInc = { playerVm.cycleArtworkRoundedMode() },
-            )
-            Stepper(
-                label = "Motion artwork", value = pstate.motionMode.label,
-                sub = "Auto = play when available, except Low Power · On = always · Off = never fetch",
-                onDec = { playerVm.cycleMotionMode() },
-                onInc = { playerVm.cycleMotionMode() },
-            )
             if (state.advanced) Toggle(
                 label = "Reduce motion", on = pstate.reduceMotion,
                 sub = if (pstate.reduceMotion) "Background holds still" else "Background drifts and pulses",
