@@ -466,6 +466,7 @@ class MusicRepository @Inject constructor(
         artistId       = dto.artistId,
         albumId        = dto.albumId,
         type           = dto.type,
+        isVocalAttenuationAllowed = dto.isVocalAttenuationAllowed,
     )
 
     fun albumFromDto(dto: AlbumDto) = Album(

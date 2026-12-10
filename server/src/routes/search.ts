@@ -132,6 +132,9 @@ export function normaliseSong(s: any) {
     hasLyrics:      a.hasLyrics ?? false,
     trackNumber:    a.trackNumber ?? null,
     genreNames:     a.genreNames ?? [],
+    // Sing gate: Apple only allows vocal attenuation on cleared tracks. Default true when the
+    // catalog item doesn't carry the attr (older payloads / library items) so Sing stays eligible.
+    isVocalAttenuationAllowed: a.isVocalAttenuationAllowed ?? true,
   }
 }
 

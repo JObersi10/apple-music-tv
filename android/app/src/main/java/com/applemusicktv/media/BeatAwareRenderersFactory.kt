@@ -10,6 +10,7 @@ class BeatAwareRenderersFactory(
     val beatProcessor: BeatProcessor,
     private val gapConceal: GapConcealProcessor,
     private val gain: GainProcessor = GainProcessor(),
+    private val vocal: VocalAttenuationProcessor = VocalAttenuationProcessor(),
 ) : DefaultRenderersFactory(context) {
 
     override fun buildAudioSink(
@@ -22,7 +23,8 @@ class BeatAwareRenderersFactory(
             // else sees them. Gain leveling BEFORE the beat detector so the detector analyses the same
             // normalized signal the listener hears — otherwise a boosted quiet track still produces weak
             // beats. Gain only scales amplitude, never timing, so the beat stays in sync.
-            DefaultAudioSink.DefaultAudioProcessorChain(gapConceal, gain, beatProcessor)
+            // Vocal attenuation LAST, after the beat detector, so Sing never perturbs onset/BPM analysis.
+            DefaultAudioSink.DefaultAudioProcessorChain(gapConceal, gain, beatProcessor, vocal)
         )
         .setEnableFloatOutput(enableFloatOutput)
         .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)

@@ -34,6 +34,9 @@ data class SongDto(
     val hasLyrics:      Boolean      = false,
     val trackNumber:    Int?         = null,
     val genreNames:     List<String> = emptyList(),
+    /** Sing gate from the proxy's normaliseSong (catalog attr `isVocalAttenuationAllowed`).
+     *  Default true so older proxy payloads without the field stay eligible. */
+    val isVocalAttenuationAllowed: Boolean = true,
 )
 
 @JsonClass(generateAdapter = true)

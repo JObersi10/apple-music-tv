@@ -32,6 +32,7 @@ data class AppleSongAttrs(
     val hasLyrics: Boolean = false,
     val trackNumber: Int? = null,
     val genreNames: List<String> = emptyList(),
+    val isVocalAttenuationAllowed: Boolean = true,
 )
 
 @JsonClass(generateAdapter = true)
@@ -146,6 +147,7 @@ fun AppleItem<AppleSongAttrs>.toSongDto() = SongDto(
     hasLyrics      = attributes?.hasLyrics ?: false,
     trackNumber    = attributes?.trackNumber,
     genreNames     = attributes?.genreNames ?: emptyList(),
+    isVocalAttenuationAllowed = attributes?.isVocalAttenuationAllowed ?: true,
 )
 
 fun AppleItem<AppleAlbumAttrs>.toAlbumDto() = AlbumDto(

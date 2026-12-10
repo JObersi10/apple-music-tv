@@ -27,9 +27,14 @@ import javax.inject.Singleton
  */
 enum class AutoMixPoint(val id: Int, val label: String, val frac: Float) {
     END(0, "End of song", 1f),
-    LATER(1, "Last quarter", 0.75f),
-    HALF(2, "Halfway", 0.5f);
-    companion object { fun from(id: Int) = entries.firstOrNull { it.id == id } ?: END }
+    DYNAMIC(1, "Dynamic (auto-detect)", 1f),
+    LATER(2, "Last quarter", 0.75f),
+    HALF(3, "Halfway", 0.5f);
+    companion object {
+        fun from(id: Int) = entries.firstOrNull { it.id == id } ?: END
+        /** Basic view cycles END↔DYNAMIC only; LATER/HALF are advanced manual overrides. */
+        val basic = listOf(END, DYNAMIC)
+    }
 }
 
 @Singleton
@@ -43,6 +48,18 @@ class AutoMixPreferences @Inject constructor(@ApplicationContext private val con
     private val _point = MutableStateFlow(AutoMixPoint.from(prefs.getInt("point", 0)))
     val point: StateFlow<AutoMixPoint> = _point
 
+    // Orpheon-style knobs. Defaults = today's behaviour.
+    private val _maxStretch = MutableStateFlow(prefs.getFloat("max_stretch", 0.08f))
+    /** Beat-match tempo tolerance: 0.04 / 0.08 / 0.12 (±4/8/12%). */
+    val maxStretch: StateFlow<Float> = _maxStretch
+
+    private val _tempoLock = MutableStateFlow(prefs.getBoolean("tempo_lock", true))
+    val tempoLock: StateFlow<Boolean> = _tempoLock
+
+    private val _transitionMs = MutableStateFlow(prefs.getLong("transition_ms", 10_000L))
+    /** Length of the beat-matched fade, 4–16 s. */
+    val transitionMs: StateFlow<Long> = _transitionMs
+
     fun isEnabled(): Boolean = _enabled.value
 
     fun setEnabled(on: Boolean) {
@@ -55,5 +72,22 @@ class AutoMixPreferences @Inject constructor(@ApplicationContext private val con
     fun setPoint(p: AutoMixPoint) {
         prefs.edit { putInt("point", p.id) }
         _point.value = p
+    }
+
+    fun cycleMaxStretch() {
+        val next = when (_maxStretch.value) { 0.04f -> 0.08f; 0.08f -> 0.12f; else -> 0.04f }
+        prefs.edit { putFloat("max_stretch", next) }
+        _maxStretch.value = next
+    }
+
+    fun setTempoLock(on: Boolean) {
+        prefs.edit { putBoolean("tempo_lock", on) }
+        _tempoLock.value = on
+    }
+
+    fun cycleTransitionMs() {
+        val next = if (_transitionMs.value >= 16_000L) 4_000L else _transitionMs.value + 2_000L
+        prefs.edit { putLong("transition_ms", next) }
+        _transitionMs.value = next
     }
 }

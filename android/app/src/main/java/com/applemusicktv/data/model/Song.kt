@@ -16,6 +16,9 @@ data class Song(
     val artistId:       String? = null,
     val albumId:        String? = null,
     val type:           String  = "songs",
+    /** Apple cleared this track for Sing-style vocal attenuation (catalog attr of the same name).
+     *  Defaults true — unknown/older payloads stay eligible; the player gates on it per track. */
+    val isVocalAttenuationAllowed: Boolean = true,
 ) {
     /** Music-video rows (catalog `music-videos` / library `library-music-videos`)
      *  play through the fullscreen video path, not the audio player. */

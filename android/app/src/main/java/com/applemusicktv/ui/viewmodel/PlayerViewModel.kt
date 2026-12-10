@@ -179,6 +179,9 @@ data class PlayerState(
     /** AutoMix: beat-matched, equal-power crossfade. Default OFF — see [com.applemusicktv.data.AutoMixPreferences]. */
     val autoMixEnabled:  Boolean          = false,
     val autoMixPoint:    com.applemusicktv.data.AutoMixPoint = com.applemusicktv.data.AutoMixPoint.END,
+    val autoMixMaxStretch: Float          = 0.08f,
+    val autoMixTempoLock:  Boolean        = true,
+    val autoMixTransitionMs: Long         = 10_000L,
     /** Autoplay (∞): when the queue runs out, keep playing with related recommendations. Default ON (Apple). */
     val autoplayEnabled: Boolean          = true,
     /** A crossfade is underway (fade loop running, before the display flips). The lyrics panel uses
@@ -214,6 +217,7 @@ data class PlayerState(
     val artworkRounded: Boolean = true,
     /** Accessibility: freeze/minimise background motion. */
     val reduceMotion: Boolean = false,
+    val singEnabled:  Boolean = false,
     /** Low Power Mode: cheaper background rendering (also forces motion art off). */
     val lowPowerMode: Boolean = false,
     val quitOnExit: Boolean = false,
@@ -378,6 +382,14 @@ class PlayerViewModel @Inject constructor(
     /** Mirrors [autoMixPrefs] — read on the polling thread. */
     @Volatile private var autoMixEnabled = false
     @Volatile private var autoMixPoint = com.applemusicktv.data.AutoMixPoint.END
+    @Volatile private var autoMixMaxStretch = 0.08f
+    @Volatile private var autoMixTempoLock = true
+    @Volatile private var autoMixTransitionMs = AUTOMIX_FADE_MS
+    /** Set by requestAutoMixNow() → pollProgress opens the fire window on its next tick. */
+    @Volatile private var forceMixNow = false
+    /** Remembers the song id whose dynamic mix point already fired, so it fires once per track. */
+    private var dynamicFiredSongId: String? = null
+    private var songEnergyPeak = 0f
     /** The incoming player a tempo-lock speed was applied to; [restoreAutoMixSpeed] glides it back to 1×. */
     @Volatile private var amSpeedPlayer: ExoPlayer? = null
     private var crossfadeExo: ExoPlayer? = null
@@ -634,6 +646,15 @@ class PlayerViewModel @Inject constructor(
                 _state.update { it.copy(autoMixPoint = p) }
             }
         }
+        viewModelScope.launch {
+            autoMixPrefs.maxStretch.collect { v -> autoMixMaxStretch = v; _state.update { it.copy(autoMixMaxStretch = v) } }
+        }
+        viewModelScope.launch {
+            autoMixPrefs.tempoLock.collect { v -> autoMixTempoLock = v; _state.update { it.copy(autoMixTempoLock = v) } }
+        }
+        viewModelScope.launch {
+            autoMixPrefs.transitionMs.collect { v -> autoMixTransitionMs = v; _state.update { it.copy(autoMixTransitionMs = v) } }
+        }
     }
 
     fun toggleAutoMix() {
@@ -647,9 +668,62 @@ class PlayerViewModel @Inject constructor(
         autoMixPrefs.setPoint(p)
     }
 
+    /** Basic view: cycle END ↔ DYNAMIC. */
     fun cycleAutoMixPoint() {
-        val next = com.applemusicktv.data.AutoMixPoint.from((autoMixPoint.id + 1) % 3)
-        setAutoMixPoint(next)
+        val cur = com.applemusicktv.data.AutoMixPoint.basic.indexOf(autoMixPoint).coerceAtLeast(0)
+        setAutoMixPoint(com.applemusicktv.data.AutoMixPoint.basic[(cur + 1) % com.applemusicktv.data.AutoMixPoint.basic.size])
+    }
+
+    /** Advanced view: cycle all four points (End/Dynamic/Later/Half). */
+    fun cycleAutoMixPointAll() {
+        setAutoMixPoint(com.applemusicktv.data.AutoMixPoint.from((autoMixPoint.id + 1) % 4))
+    }
+
+    /** Apple-Music-Sing: centre vocal-band attenuation. Auto-off in Low Power. */
+    fun toggleSing() {
+        val n = !_state.value.singEnabled
+        prefs.edit().putBoolean("sing_enabled", n).apply()
+        _state.update { it.copy(singEnabled = n) }
+        applySing()
+    }
+    private fun applySing() {
+        com.applemusicktv.media.VocalAttenuationProcessor.enabled = _state.value.singEnabled && !_state.value.lowPowerMode
+    }
+
+    fun cycleAutoMixStretch() = autoMixPrefs.cycleMaxStretch()
+    fun toggleAutoMixTempoLock() = autoMixPrefs.setTempoLock(!autoMixTempoLock)
+    fun cycleAutoMixTransition() = autoMixPrefs.cycleTransitionMs()
+
+    /**
+     * One-tap "mix now": start a beat-matched transition to the next track immediately, wherever we
+     * are in the song. A SECOND tap while that transition is running OVERRIDES it — cancels the fade
+     * and hard-cuts straight to the next track. When AutoMix mode is off, the first tap turns it on
+     * (so the button is never dead), then mixes.
+     */
+    fun requestAutoMixNow() {
+        if (crossfadeInProgress) {
+            logAction("autoMix mix-now: OVERRIDE → hard cut")
+            webServer.addLog("AMIX", "mix-now override: hard cut to next")
+            hardCutToNext()
+            return
+        }
+        if (!autoMixEnabled) autoMixPrefs.setEnabled(true)
+        val s = _state.value
+        val hasNext = s.repeatMode != RepeatMode.One &&
+            (s.userQueue.isNotEmpty() || s.queueIndex + 1 < s.queue.size ||
+             (s.repeatMode == RepeatMode.All && s.queue.size > 1))
+        if (!hasNext) { logAction("autoMix mix-now: no next track"); return }
+        logAction("autoMix mix-now: arming immediate transition")
+        webServer.addLog("AMIX", "mix-now armed")
+        forceMixNow = true   // pollProgress opens the crossfade window on its next tick
+    }
+
+    /** Cancel any running fade and jump to the next track at once (no overlap). */
+    private fun hardCutToNext() {
+        forceMixNow = false
+        fadeJob?.cancel()
+        if (crossfadeInProgress) collapseCrossfade(resumePlaying = false)
+        next()
     }
 
     /** Extra track metadata (copyright / songwriters / label / release / ISRC) for the Get Info sheet. */
@@ -676,13 +750,15 @@ class PlayerViewModel @Inject constructor(
      * (then it's just an equal-power fade). Both BPMs are already folded into one octave.
      */
     private fun autoMixSpeed(outBpm: Float, inBpm: Float): Float? {
+        if (!autoMixTempoLock) return null          // user turned tempo-lock off → equal-power fade only
         if (outBpm <= 1f || inBpm <= 1f) return null
         var best = Float.MAX_VALUE
         for (m in floatArrayOf(0.5f, 1f, 2f)) {
             val s = outBpm / (inBpm * m)
             if (kotlin.math.abs(s - 1f) < kotlin.math.abs(best - 1f)) best = s
         }
-        return if (best in (1f - AM_MAX_STRETCH)..(1f + AM_MAX_STRETCH)) best else null
+        val tol = autoMixMaxStretch                 // ±4/8/12% (default 8%)
+        return if (best in (1f - tol)..(1f + tol)) best else null
     }
 
     /** Glide [amSpeedPlayer] back to its own tempo (1×) over ~4 s after it becomes the main player. */
@@ -1092,6 +1168,9 @@ class PlayerViewModel @Inject constructor(
         // no track to restore (restoreState, which reads the rest, only runs when a song was saved).
         val initBg = NowPlayingBackground.fromName(prefs.getString("np_background", null))
         com.applemusicktv.media.GainProcessor.enabled = prefs.getBoolean("volume_leveling", false)
+        com.applemusicktv.media.VocalAttenuationProcessor.enabled =
+            prefs.getBoolean("sing_enabled", false) && !prefs.getBoolean("low_power", false)
+        com.applemusicktv.media.VocalAttenuationProcessor.logger = { tag, msg -> webServer.addLog(tag, msg) }
         // Volume-leveling per-track gain memory. The cache is a tiny prefs store (one float per track id),
         // capped so it can't grow without bound. (The VOL live logger is wired in AppleMusicApp so it goes
         // to the APP log, not the network log.)
@@ -1702,6 +1781,10 @@ class PlayerViewModel @Inject constructor(
         }
         beatAnalyzer.resetBeat(); mainProc?.resetBeat()
         crossfadeSkipSongId = null
+        songEnergyPeak = 0f           // fresh track → reset AutoMix dynamic energy tracking
+        forceMixNow = false
+        com.applemusicktv.media.VocalAttenuationProcessor.allowed = q.getOrNull(idx)?.isVocalAttenuationAllowed ?: true
+        applySing()                   // re-apply Sing enable against current Low Power state
         catalogRetriedSongId = null   // fresh selection → allow a new catalog on-device retry
         proxyFailedSongId = null; standaloneFailedSongId = null   // fresh selection → allow a new fallback attempt
         // Cancel any in-progress crossfade — AND tear down the incoming crossfade player.
@@ -2957,24 +3040,42 @@ class PlayerViewModel @Inject constructor(
                 // AutoMix uses its OWN window (last ~10s), NOT the crossfade duration — the two are fully
                 // separate. Within a 2.5s arm band above that it starts early on a strong beat onset, so the
                 // blend lands "on the beat". Plain crossfade still uses crossfadeDurationMs.
+                val amFadeMs = autoMixTransitionMs      // user-configurable fade length (default 10s)
                 val amBeatStart = autoMixEnabled &&
-                    remaining in (AUTOMIX_FADE_MS + 1)..(AUTOMIX_FADE_MS + AUTOMIX_BEAT_ARM_MS) &&
+                    remaining in (amFadeMs + 1)..(amFadeMs + AUTOMIX_BEAT_ARM_MS) &&
                     beatAnalyzer.energy.value > 0.22f
-                // AutoMix start-point: END = classic last-~10s window. HALF/LATER open the fire window
-                // at that fraction of the track so the blend begins mid-song (a real DJ cut). The fade
-                // itself is still bounded to ~AUTOMIX_FADE_MS (fadeDurationMs coerce below), so a mid-song
-                // start fades over ~10s then swaps — it does NOT fade across half the song.
+                // AutoMix start-point: END = classic window. HALF/LATER open the fire window at that
+                // fraction of the track (a mid-song DJ cut). The fade is still bounded to amFadeMs
+                // (fadeDurationMs coerce below), so a mid-song start fades over ~that then swaps.
                 val amPointRemaining: Long =
-                    if (autoMixEnabled && autoMixPoint != com.applemusicktv.data.AutoMixPoint.END && dur > 0)
+                    if (autoMixEnabled && autoMixPoint.frac < 1f && dur > 0)
                         (dur * (1f - autoMixPoint.frac)).toLong()
                     else 0L
                 val fireWindow = when {
-                    autoMixEnabled && amPointRemaining > AUTOMIX_FADE_MS -> amPointRemaining
-                    autoMixEnabled -> AUTOMIX_FADE_MS
+                    autoMixEnabled && amPointRemaining > amFadeMs -> amPointRemaining
+                    autoMixEnabled -> amFadeMs
                     else -> crossfadeDurationMs
                 }
+                // DYNAMIC: causally pick a mix-in point from live signals. Fire once per song when the
+                // energy has clearly decayed from the track's peak (an outro / breakdown), we're past
+                // halfway, there's still room before the END window, and we're NOT over a sung lyric line
+                // (don't cut a held vocal). If it never triggers, the END window above fires (fallback).
+                val curId = s.queue.getOrNull(s.queueIndex)?.id
+                val e = beatAnalyzer.energy.value
+                if (e > songEnergyPeak) songEnergyPeak = e
+                val overSungLine = s.lyrics.any { it.endMs > it.startMs && pos >= it.startMs && pos < it.endMs }
+                val dynamicFire = autoMixEnabled &&
+                    autoMixPoint == com.applemusicktv.data.AutoMixPoint.DYNAMIC && dur > 0 &&
+                    dynamicFiredSongId != curId &&
+                    pos >= dur / 2 &&
+                    remaining > amFadeMs + 2_000L &&
+                    songEnergyPeak > 0.05f && e in 0.015f..(songEnergyPeak * 0.5f) &&
+                    !overSungLine
+                val mixNow = forceMixNow && autoMixEnabled
                 if (dur > 0 && hasNext && (s.crossfadeEnabled || autoMixEnabled) &&
-                    (remaining in 1..fireWindow || amBeatStart)) {
+                    (remaining in 1..fireWindow || amBeatStart || dynamicFire || mixNow)) {
+                    if (mixNow) { forceMixNow = false; webServer.addLog("AMIX", "mix-now firing at pos=${pos}ms remaining=${remaining}ms") }
+                    if (dynamicFire) { dynamicFiredSongId = curId; webServer.addLog("AMIX", "dynamic: mix-in at pos=${pos}ms remaining=${remaining}ms e=%.2f peak=%.2f".format(e, songEnergyPeak)) }
                     val nextSong = s.userQueue.firstOrNull()
                         ?: s.queue.getOrNull(nextIdx)
                         ?: s.queue.firstOrNull().takeIf { wrapsToStart }
@@ -3065,7 +3166,7 @@ class PlayerViewModel @Inject constructor(
                         // lyrics while you still heard the outgoing song ("playing Ice Cube with Michael
                         // Jackson on screen"). The display + queue flip happens at the fade MIDPOINT below,
                         // once the incoming track is the louder one (same point the beat bus hands over).
-                        val fadeDurationMs = if (autoMixEnabled) remaining.coerceIn(300L, AUTOMIX_FADE_MS + AUTOMIX_BEAT_ARM_MS)
+                        val fadeDurationMs = if (autoMixEnabled) remaining.coerceIn(300L, amFadeMs + AUTOMIX_BEAT_ARM_MS)
                                              else remaining.coerceIn(300L, crossfadeDurationMs)
                         // Cancel the song-start fade-in first. On a track shorter than
                         // ~2x the crossfade length the two windows overlap, and without

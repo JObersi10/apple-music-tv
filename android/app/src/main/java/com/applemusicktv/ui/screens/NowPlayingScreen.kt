@@ -563,7 +563,11 @@ fun NowPlayingScreen(
                                     Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    NpToggleIcon(Glyph.WAND_RAYS, active = state.autoMixEnabled, modifier = Modifier.weight(1f)) { playerVm.toggleAutoMix() }
+                                    // AutoMix wand = "mix now": one tap starts a beat-matched transition
+                                    // to the next track immediately (turning AutoMix on if it was off); a
+                                    // second tap while that transition runs overrides it with a hard cut.
+                                    // Mode on/off + options live in Settings → Playback → AutoMix.
+                                    NpToggleIcon(Glyph.WAND_RAYS, active = state.autoMixEnabled, modifier = Modifier.weight(1f)) { playerVm.requestAutoMixNow() }
                                     NpToggleIcon(Glyph.INFINITY, active = state.autoplayEnabled, modifier = Modifier.weight(1f)) { playerVm.toggleAutoplay() }
                                     NpToggleIcon(Glyph.MOON, active = timerOn, modifier = Modifier.weight(1f)) { showSleepSubmenu = true }
                                 }
