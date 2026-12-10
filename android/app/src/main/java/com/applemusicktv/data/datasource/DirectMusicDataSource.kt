@@ -1,5 +1,6 @@
 package com.applemusicktv.data.datasource
 
+import com.applemusicktv.data.model.SongInfo
 import com.applemusicktv.data.network.*
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -352,6 +353,50 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
             api.catalogSong(storefront, id).data.first().toSongDto()
         }
     }
+
+    /**
+     * Extra track metadata for the "Get Info" dialog — the standalone mirror of the
+     * proxy's `/:id/info`. The typed song DTOs don't carry composerName/isrc/… or the
+     * album's copyright/recordLabel, so this reads the raw payload (like artistFull).
+     * All-null on any failure; never throws.
+     */
+    @Suppress("UNCHECKED_CAST")
+    suspend fun songInfo(id: String): SongInfo = runCatching {
+        fun attrsOf(item: Map<*, *>?): Map<*, *>? = item?.get("attributes") as? Map<*, *>
+        fun relFirst(item: Map<*, *>?, rel: String): Map<*, *>? =
+            (((item?.get("relationships") as? Map<*, *>)?.get(rel) as? Map<*, *>)
+                ?.get("data") as? List<*>)?.firstOrNull() as? Map<*, *>
+        fun firstData(raw: Map<String, Any>): Map<*, *>? =
+            (raw["data"] as? List<*>)?.firstOrNull() as? Map<*, *>
+
+        var songAttrs: Map<*, *>? = null
+        var fallbackAttrs: Map<*, *>? = null
+        var albumAttrs: Map<*, *>? = null
+
+        if (isLibraryId(id)) {
+            // Library songs (`i.…`) carry thin attributes — prefer the catalog copy.
+            val song = firstData(api.librarySongRaw(id)) ?: return@runCatching SongInfo()
+            fallbackAttrs = attrsOf(song)
+            val catalog = relFirst(song, "catalog")
+            songAttrs = attrsOf(catalog)
+            albumAttrs = attrsOf(relFirst(catalog, "albums")) ?: attrsOf(relFirst(song, "albums"))
+        } else {
+            val song = firstData(api.catalogSongRaw(storefront, id)) ?: return@runCatching SongInfo()
+            songAttrs = attrsOf(song)
+            albumAttrs = attrsOf(relFirst(song, "albums"))
+        }
+
+        fun pick(key: String): String? =
+            (songAttrs?.get(key) ?: fallbackAttrs?.get(key)) as? String
+        SongInfo(
+            composer      = pick("composerName"),
+            copyright     = albumAttrs?.get("copyright") as? String,
+            recordLabel   = albumAttrs?.get("recordLabel") as? String,
+            releaseDate   = pick("releaseDate"),
+            isrc          = pick("isrc"),
+            contentRating = pick("contentRating"),
+        )
+    }.getOrDefault(SongInfo())
 
     suspend fun artist(id: String): Result<ArtistDto> = runCatching {
         val catId = if (isLibraryId(id)) catalogIdForArtist(id) else id

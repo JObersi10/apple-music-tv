@@ -3,6 +3,7 @@ package com.applemusicktv.data.repository
 import com.applemusicktv.data.model.Album
 import com.applemusicktv.data.model.Artist
 import com.applemusicktv.data.model.Song
+import com.applemusicktv.data.model.SongInfo
 import com.applemusicktv.data.MutPreferences
 import com.applemusicktv.data.ServerPreferences
 import com.applemusicktv.data.datasource.DirectLyricsSource
@@ -142,6 +143,26 @@ class MusicRepository @Inject constructor(
     suspend fun getSong(id: String) =
         if (!useProxy) direct.song(id).map(::songFromDto)
         else apiCall { songFromDto(api.getSong(id)) }
+
+    /** Extra track metadata for the "Get Info" dialog. Never throws and never returns
+     *  null in practice — an all-null [SongInfo] on any failure (or standalone miss) so
+     *  the dialog still renders its TRACK rows. */
+    suspend fun getSongInfo(id: String): SongInfo? = runCatching {
+        if (!useProxy) {
+            direct.songInfo(id)
+        } else {
+            api.songInfo(id).let { dto ->
+                SongInfo(
+                    composer      = dto.composer,
+                    copyright     = dto.copyright,
+                    recordLabel   = dto.recordLabel,
+                    releaseDate   = dto.releaseDate,
+                    isrc          = dto.isrc,
+                    contentRating = dto.contentRating,
+                )
+            }
+        }
+    }.getOrDefault(SongInfo(null, null, null, null, null, null))
 
     suspend fun getArtist(id: String) =
         if (!useProxy) direct.artist(id).map(::artistFromDto)

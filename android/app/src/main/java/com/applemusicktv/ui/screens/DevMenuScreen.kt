@@ -126,6 +126,14 @@ fun DevMenuScreen(
                       else "Plain crossfade — no tempo matching",
                 onToggle = { playerVm.toggleAutoMix() },
             )
+            if (pstate.autoMixEnabled) {
+                Stepper(
+                    label = "AutoMix start point", value = pstate.autoMixPoint.label,
+                    sub = "Where the beat-match begins — end of song, or mix in early (a DJ cut)",
+                    onDec = { playerVm.cycleAutoMixPoint() },
+                    onInc = { playerVm.cycleAutoMixPoint() },
+                )
+            }
             Toggle(
                 label = "Standalone playback", on = state.standaloneOn,
                 sub = if (state.standaloneOn) "Decode on this device — no PC required" else "Stream through the PC server",

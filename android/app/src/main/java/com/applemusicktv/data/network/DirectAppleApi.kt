@@ -313,6 +313,23 @@ interface DirectAppleApi {
         @Query("include") include: String = "artists,albums",
     ): AppleList<AppleItem<AppleSongAttrs>>
 
+    /** Raw catalog song — extra attributes (composerName/isrc/releaseDate/contentRating)
+     *  and the albums relationship's attributes (copyright/recordLabel) aren't on the
+     *  typed DTOs, so songInfo reads them straight off the payload. */
+    @GET("v1/catalog/{sf}/songs/{id}")
+    suspend fun catalogSongRaw(
+        @Path("sf") storefront: String,
+        @Path("id") id: String,
+        @Query("include") include: String = "albums",
+    ): Map<String, Any>
+
+    /** Raw library song, for songInfo's catalog-relationship read (see catalogSongRaw). */
+    @GET("v1/me/library/songs/{id}")
+    suspend fun librarySongRaw(
+        @Path("id") id: String,
+        @Query("include") include: String = "catalog,albums",
+    ): Map<String, Any>
+
     @GET("v1/me/library/songs/{id}")
     suspend fun librarySong(
         @Path("id") id: String,

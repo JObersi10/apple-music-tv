@@ -178,6 +178,7 @@ data class PlayerState(
     val crossfadeEnabled: Boolean         = true,
     /** AutoMix: beat-matched, equal-power crossfade. Default OFF — see [com.applemusicktv.data.AutoMixPreferences]. */
     val autoMixEnabled:  Boolean          = false,
+    val autoMixPoint:    com.applemusicktv.data.AutoMixPoint = com.applemusicktv.data.AutoMixPoint.END,
     /** Autoplay (∞): when the queue runs out, keep playing with related recommendations. Default ON (Apple). */
     val autoplayEnabled: Boolean          = true,
     /** A crossfade is underway (fade loop running, before the display flips). The lyrics panel uses
@@ -376,6 +377,7 @@ class PlayerViewModel @Inject constructor(
     @Volatile private var crossfadeDurationMs = com.applemusicktv.data.CrossfadePreferences.DEFAULT_MS
     /** Mirrors [autoMixPrefs] — read on the polling thread. */
     @Volatile private var autoMixEnabled = false
+    @Volatile private var autoMixPoint = com.applemusicktv.data.AutoMixPoint.END
     /** The incoming player a tempo-lock speed was applied to; [restoreAutoMixSpeed] glides it back to 1×. */
     @Volatile private var amSpeedPlayer: ExoPlayer? = null
     private var crossfadeExo: ExoPlayer? = null
@@ -626,6 +628,12 @@ class PlayerViewModel @Inject constructor(
                 _state.update { it.copy(autoMixEnabled = on) }
             }
         }
+        viewModelScope.launch {
+            autoMixPrefs.point.collect { p ->
+                autoMixPoint = p
+                _state.update { it.copy(autoMixPoint = p) }
+            }
+        }
     }
 
     fun toggleAutoMix() {
@@ -633,6 +641,19 @@ class PlayerViewModel @Inject constructor(
         logAction("toggleAutoMix → $next")
         autoMixPrefs.setEnabled(next)   // StateFlow collector mirrors it into the field + state
     }
+
+    fun setAutoMixPoint(p: com.applemusicktv.data.AutoMixPoint) {
+        logAction("autoMixPoint → ${p.label}")
+        autoMixPrefs.setPoint(p)
+    }
+
+    fun cycleAutoMixPoint() {
+        val next = com.applemusicktv.data.AutoMixPoint.from((autoMixPoint.id + 1) % 3)
+        setAutoMixPoint(next)
+    }
+
+    /** Extra track metadata (copyright / songwriters / label / release / ISRC) for the Get Info sheet. */
+    suspend fun songInfo(id: String): com.applemusicktv.data.model.SongInfo? = repo.getSongInfo(id)
 
     /** Love (1) / Dislike (-1) a song — reports the rating to Apple (tunes recommendations). */
     fun rateSong(song: com.applemusicktv.data.model.Song, value: Int) {
@@ -2939,7 +2960,19 @@ class PlayerViewModel @Inject constructor(
                 val amBeatStart = autoMixEnabled &&
                     remaining in (AUTOMIX_FADE_MS + 1)..(AUTOMIX_FADE_MS + AUTOMIX_BEAT_ARM_MS) &&
                     beatAnalyzer.energy.value > 0.22f
-                val fireWindow = if (autoMixEnabled) AUTOMIX_FADE_MS else crossfadeDurationMs
+                // AutoMix start-point: END = classic last-~10s window. HALF/LATER open the fire window
+                // at that fraction of the track so the blend begins mid-song (a real DJ cut). The fade
+                // itself is still bounded to ~AUTOMIX_FADE_MS (fadeDurationMs coerce below), so a mid-song
+                // start fades over ~10s then swaps — it does NOT fade across half the song.
+                val amPointRemaining: Long =
+                    if (autoMixEnabled && autoMixPoint != com.applemusicktv.data.AutoMixPoint.END && dur > 0)
+                        (dur * (1f - autoMixPoint.frac)).toLong()
+                    else 0L
+                val fireWindow = when {
+                    autoMixEnabled && amPointRemaining > AUTOMIX_FADE_MS -> amPointRemaining
+                    autoMixEnabled -> AUTOMIX_FADE_MS
+                    else -> crossfadeDurationMs
+                }
                 if (dur > 0 && hasNext && (s.crossfadeEnabled || autoMixEnabled) &&
                     (remaining in 1..fireWindow || amBeatStart)) {
                     val nextSong = s.userQueue.firstOrNull()

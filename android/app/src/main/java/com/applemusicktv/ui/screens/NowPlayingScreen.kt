@@ -570,7 +570,7 @@ fun NowPlayingScreen(
                                 Spacer(Modifier.height(4.dp))
                                 if (state.lyrics.isNotEmpty()) NpMenuItem("Full-Screen Lyrics", icon = Glyph.LYRICS) { fullScreenLyrics = true; showOptionsMenu = false }
                                 if (state.lyrics.isNotEmpty()) NpMenuItem("Translate Lyrics", icon = Glyph.TRANSLATE, checked = state.translateLyrics) { playerVm.toggleTranslateLyrics() }
-                                NpMenuItem("Get Info", icon = Glyph.MUSIC_NOTE) { showGetInfo = true; showOptionsMenu = false }
+                                NpMenuItem("Get Info", icon = Glyph.INFO) { showGetInfo = true; showOptionsMenu = false }
                                 NpMenuItem("Start Screensaver", icon = Glyph.MUSIC_NOTE_TV) { lastInteractionMs = System.currentTimeMillis(); screensaverOn = true; showOptionsMenu = false }
                                 if (song.artistId != null) NpMenuItem("Go to Artist", icon = Glyph.ARTIST) { onArtistClick(song.artistId); showOptionsMenu = false }
                                 if (song.albumId != null) NpMenuItem("Go to Album", icon = Glyph.ALBUM) { onAlbumClick(song.albumId); showOptionsMenu = false }
@@ -2629,6 +2629,12 @@ internal fun GetInfoDialog(
     val isActiveSong = npState.currentSong?.id == song.id
     val fmt = if (isActiveSong) runCatching { playerVm.player.audioFormat }.getOrNull() else null
     val standalone = npState.standaloneActive
+    // Extra metadata (copyright / songwriters / label / release / ISRC) — fetched on open.
+    val info = produceState<com.applemusicktv.data.model.SongInfo?>(initialValue = null, song.id) {
+        value = runCatching { playerVm.songInfo(song.id) }.getOrNull()
+    }.value
+    // Songwriters come free from the lyrics credits when THIS is the playing song.
+    val writtenBy = if (isActiveSong) npState.lyricsCredits.filter { it.isNotBlank() } else emptyList()
     androidx.activity.compose.BackHandler(enabled = true) { onDismiss() }
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -2667,7 +2673,26 @@ internal fun GetInfoDialog(
             GetInfoRow("Duration", song.durationFormatted)
             if (song.genreNames.isNotEmpty()) GetInfoRow("Genre", song.genreNames.joinToString(", "))
             song.trackNumber?.let { GetInfoRow("Track", "$it") }
+            info?.releaseDate?.takeIf { it.isNotBlank() }?.let { GetInfoRow("Released", it) }
+            info?.contentRating?.takeIf { it == "explicit" }?.let { GetInfoRow("Rating", "Explicit") }
             GetInfoRow("Lyrics", if (song.hasLyrics) "Available" else "—")
+            Spacer(Modifier.height(14.dp))
+            // Songwriters / composer / label / copyright — the credits the user asked for.
+            val composer = info?.composer?.takeIf { it.isNotBlank() }
+            if (writtenBy.isNotEmpty() || composer != null || info?.recordLabel != null || info?.copyright != null || info?.isrc != null) {
+                GetInfoSection("CREDITS")
+                writtenBy.forEach { GetInfoRow("Written by", it) }
+                if (composer != null && writtenBy.isEmpty()) GetInfoRow("Composer", composer)
+                info?.recordLabel?.takeIf { it.isNotBlank() }?.let { GetInfoRow("Label", it) }
+                info?.isrc?.takeIf { it.isNotBlank() }?.let { GetInfoRow("ISRC", it) }
+                info?.copyright?.takeIf { it.isNotBlank() }?.let {
+                    // Copyright can be long — give it its own full-width line rather than a cramped row.
+                    Spacer(Modifier.height(4.dp))
+                    Text(it, fontSize = 11.sp, color = Color(0xFF7A7A7E), lineHeight = 15.sp)
+                }
+                Spacer(Modifier.height(14.dp))
+            }
+            GetInfoSection("TECHNICAL")
             GetInfoRow("ID", song.id)
             Spacer(Modifier.height(18.dp))
             AmClickBox(

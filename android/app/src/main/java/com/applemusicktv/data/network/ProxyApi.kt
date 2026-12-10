@@ -7,6 +7,16 @@ import retrofit2.http.*
 data class RatingBody(val value: Int)
 
 @JsonClass(generateAdapter = true)
+data class SongInfoDto(
+    val composer:      String? = null,
+    val copyright:     String? = null,
+    val recordLabel:   String? = null,
+    val releaseDate:   String? = null,
+    val isrc:          String? = null,
+    val contentRating: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
 data class SongDto(
     val id:             String,
     val type:           String       = "songs",
@@ -291,6 +301,11 @@ interface ProxyApi {
 
     @GET("api/songs/{id}")
     suspend fun getSong(@Path("id") id: String): SongDto
+
+    /** Extra track metadata (composer / copyright / ISRC …) for the "Get Info" dialog.
+     *  The proxy returns all-nulls rather than erroring, so this never fails on a miss. */
+    @GET("api/songs/{id}/info")
+    suspend fun songInfo(@Path("id") id: String): SongInfoDto
 
     // Love (value 1) / Dislike (value -1) / clear (0). X-Music-User-Token added by the OkHttp interceptor.
     @retrofit2.http.PUT("api/ratings/{type}/{id}")
