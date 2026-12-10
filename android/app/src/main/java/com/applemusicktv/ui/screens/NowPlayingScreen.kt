@@ -72,7 +72,9 @@ import androidx.compose.ui.text.withStyle
 
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.palette.graphics.Palette
@@ -269,6 +271,7 @@ fun NowPlayingScreen(
                 onPrev = playerVm::prev,
                 onPlayPause = playerVm::togglePlayPause,
                 onNext = playerVm::next,
+                onBack = { fullScreenLyrics = false },
                 translations = state.lyricsTranslation,
                 translationsBg = state.lyricsTranslationBg,
                 lyricsScale = state.lyricsScale,
@@ -545,6 +548,8 @@ fun NowPlayingScreen(
                                 if (state.lyrics.isNotEmpty()) NpMenuItem("Full-Screen Lyrics", icon = Glyph.LYRICS) { fullScreenLyrics = true; showOptionsMenu = false }
                                 if (state.lyrics.isNotEmpty()) NpMenuItem("Translate Lyrics", icon = Glyph.LYRICS, checked = state.translateLyrics) { playerVm.toggleTranslateLyrics() }
                                 NpMenuItem("Add to…", icon = Glyph.ADD_TO) { showAddTo = true; showOptionsMenu = false }
+                                NpMenuItem("Love", icon = Glyph.STAR) { playerVm.rateSong(song, 1); showOptionsMenu = false }
+                                NpMenuItem("Dislike", icon = Glyph.CLOSE) { playerVm.rateSong(song, -1); showOptionsMenu = false }
                                 NpMenuItem("Start Screensaver", icon = Glyph.STAR) { lastInteractionMs = System.currentTimeMillis(); screensaverOn = true; showOptionsMenu = false }
                                 if (song.artistId != null) NpMenuItem("Go to Artist", icon = Glyph.ARTIST) { onArtistClick(song.artistId); showOptionsMenu = false }
                                 if (song.albumId != null) NpMenuItem("Go to Album", icon = Glyph.ALBUM) { onAlbumClick(song.albumId); showOptionsMenu = false }
@@ -894,6 +899,7 @@ private fun FullScreenLyrics(
     onPrev: () -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
+    onBack: () -> Unit,
     translations: List<String> = emptyList(),
     translationsBg: List<String> = emptyList(),
     lyricsScale: Float = 1f,
@@ -978,6 +984,19 @@ private fun FullScreenLyrics(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            // Smaller Back button, left of Prev — exits full-screen lyrics (same as the Back key).
+            com.applemusicktv.ui.components.AmClickBox(
+                onClick = onBack,
+                shape = RoundedCornerShape(10.dp),
+                containerColor = Color.Transparent,
+                focusedColor = Color(0x22FFFFFF),
+                focusedScale = 1.10f,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Box(Modifier.fillMaxSize(), Alignment.Center) {
+                    com.applemusicktv.ui.components.Icon(com.applemusicktv.ui.components.Glyph.BACK, size = 20.dp, color = Color.White)
+                }
+            }
             TransportButton(TransportIcon.Prev, onClick = onPrev)
             TransportButton(if (isPlaying) TransportIcon.Pause else TransportIcon.Play, onClick = onPlayPause, modifier = Modifier.focusRequester(playFocus))
             TransportButton(TransportIcon.Next, onClick = onNext)
@@ -1099,8 +1118,10 @@ private fun PlayerProgressBar(
 /** Looping, muted motion album-art video layered over the static cover. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, modifier: Modifier = Modifier) {
+internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, cornerRadius: Dp = 0.dp, modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val radiusPx = with(density) { cornerRadius.toPx() }
     val lifecycleOwner = LocalLifecycleOwner.current
     var ready by remember(url) { mutableStateOf(false) }
 
@@ -1201,6 +1222,17 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
                 // dim + an opaque static cover, both of which sit over the media-overlay plane and hid
                 // the motion → it looked like it fell back to static. On-top keeps the motion visible.
                 if (onTop) setZOrderOnTop(true) else setZOrderMediaOverlay(true)
+                // Round the overlay plane to match a rounded cover box (album view = 12dp). clipToOutline
+                // clips the 1.04 overscan into the rounded rect so the square video doesn't poke past the
+                // card's corners. radiusPx 0 → square (Now Playing cover), no outline cost.
+                if (radiusPx > 0f) {
+                    outlineProvider = object : android.view.ViewOutlineProvider() {
+                        override fun getOutline(v: android.view.View, o: android.graphics.Outline) {
+                            o.setRoundRect(0, 0, v.width, v.height, radiusPx)
+                        }
+                    }
+                    clipToOutline = true
+                }
                 // Overscan a hair (1.04) so the decoder's uninitialised bottom chroma row (a green line on
                 // this MTK hardware decoder) falls outside the view bounds and is clipped, like the static
                 // cover. The breathe scale rides ON TOP of that overscan.

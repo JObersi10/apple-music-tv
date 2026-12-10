@@ -98,7 +98,7 @@ fun AlbumDetailScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                state.motionUrl?.let { MotionCover(url = it, modifier = Modifier.fillMaxSize()) }
+                state.motionUrl?.let { MotionCover(url = it, cornerRadius = 12.dp, modifier = Modifier.fillMaxSize()) }
             }
             Spacer(Modifier.height(20.dp))
             Text(album.title, fontSize = 20.sp, fontWeight = FontWeight.Bold,
@@ -215,6 +215,8 @@ fun AlbumDetailScreen(
                 add(com.applemusicktv.ui.components.AmMenuAction("Add to Queue", com.applemusicktv.ui.components.Glyph.QUEUE_ADD) { playerVm.addToQueue(s); dismissMenu() })
                 add(com.applemusicktv.ui.components.AmMenuAction("Add to…", com.applemusicktv.ui.components.Glyph.ADD_TO) { addToSong = s; dismissMenu() })
                 add(com.applemusicktv.ui.components.AmMenuAction("Create Station", com.applemusicktv.ui.components.Glyph.RADIO) { playerVm.createSongStation(s); dismissMenu() })
+                add(com.applemusicktv.ui.components.AmMenuAction("Love", com.applemusicktv.ui.components.Glyph.STAR) { playerVm.rateSong(s, 1); dismissMenu() })
+                add(com.applemusicktv.ui.components.AmMenuAction("Dislike", com.applemusicktv.ui.components.Glyph.CLOSE) { playerVm.rateSong(s, -1); dismissMenu() })
                 if (goArtist != null) add(com.applemusicktv.ui.components.AmMenuAction("Go to Artist", com.applemusicktv.ui.components.Glyph.ARTIST) { onArtistClick(goArtist); dismissMenu() })
                 if (goAlbum  != null) add(com.applemusicktv.ui.components.AmMenuAction("Go to Album", com.applemusicktv.ui.components.Glyph.ALBUM) { onAlbumClick(goAlbum); dismissMenu() })
             },

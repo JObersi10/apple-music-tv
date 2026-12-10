@@ -31,7 +31,7 @@ import com.applemusicktv.ui.viewmodel.PlayerViewModel
  * Same data, same [HomeViewModel], same click routing as [HomeScreen] — this only changes how it
  * looks. Ambient wash / parallax / shared-element motion are later phases; this is cards + shelves.
  */
-@OptIn(ExperimentalTvMaterial3Api::class)
+@OptIn(ExperimentalTvMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreenV2(
     playerVm: PlayerViewModel,
@@ -73,17 +73,48 @@ fun HomeScreenV2(
     LaunchedEffect(state.sections.firstOrNull()?.title) {
         if (state.sections.isNotEmpty()) listState.scrollToItem(0)
     }
-    LazyColumn(
-        state = listState,
-        modifier = modifier.fillMaxSize().background(AmTokens.Color.Background),
-        contentPadding = PaddingValues(top = 28.dp, bottom = 102.dp),
-        verticalArrangement = Arrangement.spacedBy(AmTokens.Space.shelfGap),
+    // D-pad focus scroll: keep the focused shelf anchored ~32% down the viewport instead of Compose's
+    // default (which shoves the focused row hard to the top/bottom edge and snaps — the "weird scroll").
+    // A steady anchor makes vertical remote nav smooth and predictable, Apple-TV style. Scoped to this
+    // LazyColumn; the horizontal card rows reset to the default spec (see ShelfV2) so they're unchanged.
+    androidx.compose.runtime.CompositionLocalProvider(
+        androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides CenteredBringIntoViewSpec,
     ) {
-        if (state.needsRefresh) {
-            item(key = "home_refresh_banner") { HomeRefreshBanner(isLoading = state.isLoading, onRefresh = vm::load) }
+        LazyColumn(
+            state = listState,
+            modifier = modifier.fillMaxSize().background(AmTokens.Color.Background),
+            contentPadding = PaddingValues(top = 28.dp, bottom = 102.dp),
+            verticalArrangement = Arrangement.spacedBy(AmTokens.Space.shelfGap),
+        ) {
+            if (state.needsRefresh) {
+                item(key = "home_refresh_banner") { HomeRefreshBanner(isLoading = state.isLoading, onRefresh = vm::load) }
+            }
+            items(state.sections, key = { it.title }) { section ->
+                ShelfV2(section, playerVm, onAlbumClick, onPlaylistClick, onCategoryClick)
+            }
         }
-        items(state.sections, key = { it.title }) { section ->
-            ShelfV2(section, playerVm, onAlbumClick, onPlaylistClick, onCategoryClick)
+    }
+}
+
+/** Anchors the focused item ~32% down the viewport so vertical D-pad scrolling is smooth, not edge-snapped. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private val CenteredBringIntoViewSpec = object : androidx.compose.foundation.gestures.BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        val target = (containerSize - size) * 0.32f
+        return offset - target
+    }
+}
+
+/** Minimal edge-scroll (Compose's default behaviour) — reset inside the horizontal card rows so only the
+ *  vertical column gets the centered anchor. The framework's DefaultBringIntoViewSpec is internal. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private val MinimalBringIntoViewSpec = object : androidx.compose.foundation.gestures.BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        val trailingEdge = offset + size
+        return when {
+            offset < 0f && trailingEdge <= containerSize -> offset
+            trailingEdge > containerSize && offset >= 0f -> trailingEdge - containerSize
+            else -> 0f
         }
     }
 }
@@ -146,6 +177,7 @@ private fun RefreshSpinner(modifier: Modifier = Modifier) {
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun ShelfV2(
     section: HomeSection,
@@ -173,6 +205,9 @@ private fun ShelfV2(
         SectionHeader(section.title, modifier = Modifier.padding(start = 24.dp, end = 24.dp))
         // Snap each card to the start edge when flung by touch (no effect on D-pad focus scrolling).
         val rowState = androidx.compose.foundation.lazy.rememberLazyListState()
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides MinimalBringIntoViewSpec,
+        ) {
         LazyRow(
             state = rowState,
             flingBehavior = androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior(rowState),
@@ -192,6 +227,7 @@ private fun ShelfV2(
                     },
                 )
             }
+        }
         }
     }
 }

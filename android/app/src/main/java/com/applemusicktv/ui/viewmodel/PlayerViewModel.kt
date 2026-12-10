@@ -380,6 +380,8 @@ class PlayerViewModel @Inject constructor(
     private var cfWindowLoggedForSongId: String? = null
     /** Title of the song whose standalone attempt already failed — retry proxy once, then give up. */
     private var standaloneFailedSongId: String? = null
+    /** Title of the song whose PROXY attempt failed to connect — fall back on-device once, then give up. */
+    private var proxyFailedSongId: String? = null
     /** True while the sleep timer's final-5s volume ramp is active (so a cancel can restore volume). */
     private var sleepFadeActive = false
     /** Library song id whose catalog (not-in-library) on-device retry already ran — try once. */
@@ -944,6 +946,40 @@ class PlayerViewModel @Inject constructor(
                     player.prepare()
                     if (pos > 0) player.seekTo(pos)   // resume where it failed, not 0:00
                     player.volume = 1f; player.playWhenReady = wasPlaying
+                    return
+                }
+            }
+            // PROXY path couldn't even connect (server down / LAN IP changed). Don't skip the song —
+            // fall back to ON-DEVICE for the SAME track, the mirror of the standalone→proxy retry above.
+            // This was the "it skipped without trying, but playing again (prev) worked" bug: the first
+            // attempt hit the dead proxy and advanceQueue()'d; by the replay serverReachable had flipped
+            // false so useStandalone() picked on-device. Do that fallback immediately instead.
+            val netFail = error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                error.cause is java.net.ConnectException
+            if (!usingStandalone && !crossfadeInProgress && netFail && proxyFailedSongId != song) {
+                proxyFailedSongId = song
+                serverPrefs.serverReachable = false   // mark down so later picks route on-device
+                val cur = _state.value.queue.getOrNull(_state.value.queueIndex)
+                if (cur != null && cur.id !in proxyOnlySongIds) {
+                    val myGen = ++playGen
+                    webServer.addLog("PLR", "proxy unreachable for $song — falling back to on-device")
+                    viewModelScope.launch {
+                        val src = runCatching { buildStandaloneSource(cur) }.getOrNull()
+                        if (myGen != playGen) return@launch
+                        if (src != null) {
+                            usingStandalone = true
+                            player.setMediaSource(src); player.prepare()
+                            if (pos > 0) player.seekTo(pos)
+                            player.volume = 1f; player.playWhenReady = wasPlaying
+                            _state.update { it.copy(standaloneActive = true) }
+                            webServer.addLog("PLR", "on-device fallback OK for $song")
+                        } else {
+                            webServer.addLog("PLR", "on-device fallback failed for $song — skipping")
+                            toast("Can't reach the server")
+                            advanceQueue()
+                        }
+                    }
                     return
                 }
             }
@@ -1630,6 +1666,7 @@ class PlayerViewModel @Inject constructor(
         beatAnalyzer.resetBeat(); mainProc?.resetBeat()
         crossfadeSkipSongId = null
         catalogRetriedSongId = null   // fresh selection → allow a new catalog on-device retry
+        proxyFailedSongId = null; standaloneFailedSongId = null   // fresh selection → allow a new fallback attempt
         // Cancel any in-progress crossfade — AND tear down the incoming crossfade player.
         // cfExo is built at volume 0 and play()ed immediately to pre-buffer, so cancelling
         // only the fade job leaves it running: the old `player` then starts this new

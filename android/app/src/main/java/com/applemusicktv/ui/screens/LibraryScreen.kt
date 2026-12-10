@@ -477,6 +477,8 @@ private fun SongList(
             onAddToPlaylist = { pickerSong = s; menuSong = null },
             onGoToArtist = s.artistId?.let { id -> { onArtistClick(id); menuSong = null } },
             onGoToAlbum  = s.albumId?.let  { id -> { onAlbumClick(id);  menuSong = null } },
+            onLove    = { playerVm.rateSong(s, 1);  menuSong = null },
+            onDislike = { playerVm.rateSong(s, -1); menuSong = null },
         )
     }
     pickerSong?.let { s ->
@@ -495,6 +497,8 @@ private fun SongContextMenu(
     onAddToPlaylist: (() -> Unit)? = null,
     onGoToArtist: (() -> Unit)? = null,
     onGoToAlbum:  (() -> Unit)? = null,
+    onLove: (() -> Unit)? = null,
+    onDislike: (() -> Unit)? = null,
 ) {
     val isVideo = song.type.contains("music-video")
     com.applemusicktv.ui.components.AmContextMenu(
@@ -508,6 +512,8 @@ private fun SongContextMenu(
             add(com.applemusicktv.ui.components.AmMenuAction("Add to Queue", com.applemusicktv.ui.components.Glyph.QUEUE_ADD, onClick = onAddToQueue))
             if (onAddToLibrary  != null) add(com.applemusicktv.ui.components.AmMenuAction("Add to Library",  com.applemusicktv.ui.components.Glyph.PLUS, onClick = onAddToLibrary))
             if (onAddToPlaylist != null) add(com.applemusicktv.ui.components.AmMenuAction("Add to Playlist", com.applemusicktv.ui.components.Glyph.ADD_TO, onClick = onAddToPlaylist))
+            if (!isVideo && onLove != null) add(com.applemusicktv.ui.components.AmMenuAction("Love", com.applemusicktv.ui.components.Glyph.STAR, onClick = onLove))
+            if (!isVideo && onDislike != null) add(com.applemusicktv.ui.components.AmMenuAction("Dislike", com.applemusicktv.ui.components.Glyph.CLOSE, onClick = onDislike))
             if (onGoToArtist != null) add(com.applemusicktv.ui.components.AmMenuAction("Go to Artist", com.applemusicktv.ui.components.Glyph.ARTIST, onClick = onGoToArtist))
             if (onGoToAlbum  != null) add(com.applemusicktv.ui.components.AmMenuAction("Go to Album",  com.applemusicktv.ui.components.Glyph.ALBUM, onClick = onGoToAlbum))
         },
