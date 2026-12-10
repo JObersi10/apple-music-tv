@@ -18,7 +18,7 @@ import com.applemusicktv.R
  * [ColorFilter], so the same asset works in any color. The app avoids emoji/text symbols for chrome
  * (they render inconsistently across Fire TV fonts and can't be tinted or scaled cleanly).
  */
-enum class Glyph { PLAY, PAUSE, SHUFFLE, REPEAT, REPEAT_ONE, PLUS, PLAY_NEXT, ARTIST, ALBUM, QUEUE, CHECK, NEXT, PREV, CLOSE, RADIO, MOON, LYRICS, STAR, BACK, GEAR, GEAR_BADGE, QUEUE_ADD, ADD_TO, MUSIC_NOTE, SPARKLES_TV }
+enum class Glyph { PLAY, PAUSE, SHUFFLE, REPEAT, REPEAT_ONE, PLUS, PLAY_NEXT, ARTIST, ALBUM, QUEUE, CHECK, NEXT, PREV, CLOSE, RADIO, MOON, LYRICS, STAR, BACK, GEAR, GEAR_BADGE, QUEUE_ADD, ADD_TO, MUSIC_NOTE, SPARKLES_TV, HEART, HEART_SLASH, INFINITY }
 
 @DrawableRes
 private fun Glyph.res(): Int = when (this) {
@@ -47,6 +47,9 @@ private fun Glyph.res(): Int = when (this) {
     Glyph.ADD_TO     -> R.drawable.ic_plus_circle
     Glyph.MUSIC_NOTE -> R.drawable.ic_music_note
     Glyph.SPARKLES_TV -> R.drawable.ic_sparkles_tv
+    Glyph.HEART       -> R.drawable.ic_heart_fill
+    Glyph.HEART_SLASH -> R.drawable.ic_heart_slash
+    Glyph.INFINITY    -> R.drawable.ic_infinity
 }
 
 @Composable

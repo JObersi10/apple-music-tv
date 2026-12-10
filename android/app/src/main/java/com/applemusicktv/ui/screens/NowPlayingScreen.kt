@@ -528,6 +528,22 @@ fun NowPlayingScreen(
                                     NpMenuItem("$min minutes") { playerVm.setSleepTimer(min); showOptionsMenu = false }
                                 }
                             } else {
+                                // Compact toggle strip at the top — Shuffle / Repeat / AutoMix as icon-only
+                                // buttons (state shown by the icon + a filled highlight), plus Love / Dislike.
+                                // Replaces five full-width text rows → far less vertical space.
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    NpToggleIcon(Glyph.SHUFFLE, active = state.isShuffled, modifier = Modifier.weight(1f).focusRequester(menuFocus)) { playerVm.toggleShuffle() }
+                                    NpToggleIcon(
+                                        if (state.repeatMode == RepeatMode.One) Glyph.REPEAT_ONE else Glyph.REPEAT,
+                                        active = state.repeatMode != RepeatMode.Off, modifier = Modifier.weight(1f),
+                                    ) { playerVm.toggleRepeat() }
+                                    NpToggleIcon(Glyph.INFINITY, active = state.autoMixEnabled, modifier = Modifier.weight(1f)) { playerVm.toggleAutoMix() }
+                                    NpToggleIcon(Glyph.HEART, active = false, modifier = Modifier.weight(1f)) { playerVm.rateSong(song, 1); showOptionsMenu = false }
+                                    NpToggleIcon(Glyph.HEART_SLASH, active = false, modifier = Modifier.weight(1f)) { playerVm.rateSong(song, -1); showOptionsMenu = false }
+                                }
                                 val timerLabel = when {
                                     state.sleepAfterSong -> "Sleep: End of Song"
                                     state.sleepTimerEndsAt != null -> {
@@ -537,19 +553,12 @@ fun NowPlayingScreen(
                                     else -> "Sleep Timer"
                                 }
                                 val timerOn = state.sleepAfterSong || state.sleepTimerEndsAt != null
-                                NpMenuItem(timerLabel, Modifier.focusRequester(menuFocus), icon = Glyph.MOON, checked = timerOn) { showSleepSubmenu = true }
-                                // Crossfade + Beat Pulse live in Settings now — keep this menu short.
-                                // Settings items leave the menu open so you can see the label
-                                // flip and keep cycling. Only navigation and the sleep timer
-                                // close it; Back dismisses.
-                                NpMenuItem("Shuffle", icon = Glyph.SHUFFLE, checked = state.isShuffled) { playerVm.toggleShuffle() }
-                                val repeatLabel = when (state.repeatMode) { RepeatMode.Off -> "Repeat: Off"; RepeatMode.All -> "Repeat: All"; RepeatMode.One -> "Repeat: One" }
-                                NpMenuItem(repeatLabel, icon = if (state.repeatMode == RepeatMode.One) Glyph.REPEAT_ONE else Glyph.REPEAT, checked = state.repeatMode != RepeatMode.Off) { playerVm.toggleRepeat() }
+                                // Shuffle / Repeat / AutoMix / Love / Dislike now live in the compact icon
+                                // strip above — only the navigational + submenu items remain as rows.
+                                NpMenuItem(timerLabel, icon = Glyph.MOON, checked = timerOn) { showSleepSubmenu = true }
                                 if (state.lyrics.isNotEmpty()) NpMenuItem("Full-Screen Lyrics", icon = Glyph.LYRICS) { fullScreenLyrics = true; showOptionsMenu = false }
                                 if (state.lyrics.isNotEmpty()) NpMenuItem("Translate Lyrics", icon = Glyph.LYRICS, checked = state.translateLyrics) { playerVm.toggleTranslateLyrics() }
                                 NpMenuItem("Add to…", icon = Glyph.ADD_TO) { showAddTo = true; showOptionsMenu = false }
-                                NpMenuItem("Love", icon = Glyph.STAR) { playerVm.rateSong(song, 1); showOptionsMenu = false }
-                                NpMenuItem("Dislike", icon = Glyph.CLOSE) { playerVm.rateSong(song, -1); showOptionsMenu = false }
                                 NpMenuItem("Start Screensaver", icon = Glyph.STAR) { lastInteractionMs = System.currentTimeMillis(); screensaverOn = true; showOptionsMenu = false }
                                 if (song.artistId != null) NpMenuItem("Go to Artist", icon = Glyph.ARTIST) { onArtistClick(song.artistId); showOptionsMenu = false }
                                 if (song.albumId != null) NpMenuItem("Go to Album", icon = Glyph.ALBUM) { onAlbumClick(song.albumId); showOptionsMenu = false }
@@ -2581,6 +2590,32 @@ private fun NpMenuItem(
             Text(label, fontSize = 14.sp, color = Color.White, modifier = Modifier.weight(1f))
             if (checked) com.applemusicktv.ui.components.Icon(
                 com.applemusicktv.ui.components.Glyph.CHECK, size = 14.dp, color = Color(0xFFFA233B))
+        }
+    }
+}
+
+/** Compact icon-only toggle for the ⋯ menu's top strip. Filled red when [active], else neutral. */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun NpToggleIcon(
+    glyph: com.applemusicktv.ui.components.Glyph,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    AmClickBox(
+        onClick = onClick,
+        modifier = modifier.height(44.dp),
+        shape = RoundedCornerShape(10.dp),
+        containerColor = if (active) Color(0x33FA233B) else Color(0xFF2A2A2C),
+        focusedColor = if (active) Color(0x55FA233B) else Color(0xFF3A3A3C),
+        focusedScale = 1.06f,
+    ) {
+        Box(Modifier.fillMaxSize(), Alignment.Center) {
+            com.applemusicktv.ui.components.Icon(
+                glyph, size = 18.dp,
+                color = if (active) Color(0xFFFA233B) else Color.White,
+            )
         }
     }
 }
