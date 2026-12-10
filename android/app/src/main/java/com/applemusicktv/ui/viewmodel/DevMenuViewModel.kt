@@ -1,5 +1,7 @@
 package com.applemusicktv.ui.viewmodel
 
+import android.content.Context
+import androidx.core.content.edit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.applemusicktv.data.CrossfadePreferences
@@ -12,6 +14,7 @@ import com.applemusicktv.media.BeatAnalyzer
 import com.applemusicktv.data.NetworkLog
 import com.applemusicktv.media.InAppWebServer
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -37,10 +40,13 @@ data class DevMenuState(
     val logs:           List<LogEntry> = emptyList(),
     /** The phone page asked the TV to open the Apple sign-in (keyboard relay option). */
     val openSignIn:     Boolean        = false,
+    /** Settings "Advanced" master toggle — visibility only; never disables a feature. */
+    val advanced:       Boolean        = false,
 )
 
 @HiltViewModel
 class DevMenuViewModel @Inject constructor(
+    @ApplicationContext context: Context,
     private val repo: MusicRepository,
     private val webServer: InAppWebServer,
     private val mutPrefs: MutPreferences,
@@ -51,8 +57,11 @@ class DevMenuViewModel @Inject constructor(
     private val beatAnalyzer: BeatAnalyzer,
 ) : ViewModel() {
 
+    private val prefs = context.getSharedPreferences("devmenu_prefs", Context.MODE_PRIVATE)
+
     private val _state = MutableStateFlow(DevMenuState(
         webServerUrl   = webServer.serverUrl(),
+        advanced       = prefs.getBoolean("advanced", false),
         pcServerIp     = serverPrefs.getPcServerIp(),
         lyricsOffsetMs = lyricsOffsetPrefs.getOffset(),
         crossfadeMs    = crossfadePrefs.getDuration(),
@@ -125,6 +134,12 @@ class DevMenuViewModel @Inject constructor(
     }
 
     // ── User settings (mirror of the phone web page) ──────────────────────
+    /** Advanced visibility only — hidden features keep running at their saved values. */
+    fun setAdvanced(on: Boolean) {
+        prefs.edit { putBoolean("advanced", on) }
+        _state.update { it.copy(advanced = on) }
+    }
+
     fun setCrossfade(ms: Long) {
         crossfadePrefs.setDuration(ms)
         val v = crossfadePrefs.getDuration()

@@ -108,18 +108,21 @@ fun DevMenuScreen(
           Text(cat, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White,
               modifier = Modifier.padding(bottom = 6.dp))
 
+          // One shared pref across panes. Hiding only — never disables a feature or its saved value.
+          if (cat == "Playback" || cat == "Lyrics" || cat == "Now Playing" || cat == "Audio & Sync" || cat == "System") {
+            Toggle(
+                label = "Advanced", on = state.advanced,
+                sub = if (state.advanced) "Show advanced settings" else "Basic settings only — hidden options keep running",
+                onToggle = { vm.setAdvanced(!state.advanced) },
+            )
+          }
+
           if (cat == "System") {
             UpdatesSection(initialUpdate)
             PhoneServerRow(state.webServerUrl, playerVm)
           }
 
           if (cat == "Playback") {
-            Stepper(
-                label = "Crossfade", value = "%.1fs".format(state.crossfadeMs / 1000f),
-                sub = "Overlap the end of one song into the next",
-                onDec = { vm.setCrossfade(state.crossfadeMs - 500) },
-                onInc = { vm.setCrossfade(state.crossfadeMs + 500) },
-            )
             Toggle(
                 label = "AutoMix", on = pstate.autoMixEnabled,
                 sub = if (pstate.autoMixEnabled) "Beat-matched, equal-power transitions (auto-DJ) — tempo-locks the next track when close"
@@ -130,8 +133,8 @@ fun DevMenuScreen(
                 Stepper(
                     label = "AutoMix start point", value = pstate.autoMixPoint.label,
                     sub = "Where the beat-match begins — end of song, or mix in early (a DJ cut)",
-                    onDec = { playerVm.cycleAutoMixPoint() },
-                    onInc = { playerVm.cycleAutoMixPoint() },
+                    onDec = { if (state.advanced) playerVm.cycleAutoMixPointAll() else playerVm.cycleAutoMixPoint() },
+                    onInc = { if (state.advanced) playerVm.cycleAutoMixPointAll() else playerVm.cycleAutoMixPoint() },
                 )
             }
             Toggle(
@@ -144,6 +147,32 @@ fun DevMenuScreen(
                 sub = if (pstate.volumeLeveling) "Even out loudness across tracks" else "Play each track at its own level",
                 onToggle = { playerVm.toggleVolumeLeveling() },
             )
+            if (state.advanced) {
+            Stepper(
+                label = "Crossfade", value = "%.1fs".format(state.crossfadeMs / 1000f),
+                sub = "Overlap the end of one song into the next",
+                onDec = { vm.setCrossfade(state.crossfadeMs - 500) },
+                onInc = { vm.setCrossfade(state.crossfadeMs + 500) },
+            )
+            if (pstate.autoMixEnabled) {
+                Stepper(
+                    label = "AutoMix Intensity", value = "±${(pstate.autoMixMaxStretch * 100).toInt()}%",
+                    sub = "How far the next track is sped/slowed to beat-match",
+                    onDec = { playerVm.cycleAutoMixStretch() },
+                    onInc = { playerVm.cycleAutoMixStretch() },
+                )
+                Toggle(
+                    label = "AutoMix Tempo-lock", on = pstate.autoMixTempoLock,
+                    sub = if (pstate.autoMixTempoLock) "Match the next track's BPM" else "Equal-power fade only",
+                    onToggle = { playerVm.toggleAutoMixTempoLock() },
+                )
+                Stepper(
+                    label = "AutoMix Transition length", value = "${pstate.autoMixTransitionMs / 1000}s",
+                    sub = "How long the beat-matched blend lasts",
+                    onDec = { playerVm.cycleAutoMixTransition() },
+                    onInc = { playerVm.cycleAutoMixTransition() },
+                )
+            }
             Toggle(
                 label = "Background play", on = pstate.backgroundPlayEnabled,
                 sub = if (pstate.quitOnExit) "Off — Quit on exit ends the app instead"
@@ -156,6 +185,7 @@ fun DevMenuScreen(
                 sub = if (pstate.quitOnExit) "End the app on exit to free memory (cold start next time)" else "Keep the app resident when you leave",
                 onToggle = { playerVm.toggleQuitOnExit() },
             )
+            }
           }
 
           if (cat == "Lyrics") {
@@ -166,6 +196,7 @@ fun DevMenuScreen(
                 onDec = { playerVm.stepLyricsScale(-1) },
                 onInc = { playerVm.stepLyricsScale(1) },
             )
+            if (state.advanced) {
             Toggle(
                 label = "Lyrics pronunciation", on = pstate.lyricsRomanize,
                 sub = when {
@@ -200,18 +231,23 @@ fun DevMenuScreen(
                       else "Off — scroll no-timing lyrics by hand",
                 onToggle = { playerVm.setAutoScrollUnsynced(!pstate.autoScrollUnsynced) },
             )
+            }
             // Lyrics credits toggle removed — Spicy Lyrics requires attribution, so the footer is always on.
-            Stepper(
-                label = "Translate lyrics",
-                value = if (!pstate.translateLyrics) "Off"
-                    else com.applemusicktv.ui.viewmodel.TRANSLATE_LANGS
-                        .firstOrNull { it.first == pstate.translateLang }?.second ?: pstate.translateLang,
-                sub = if (!pstate.translateLyrics) "Off — no translation gloss under the lyrics"
-                      else "Showing a gloss translated into this language",
+            Toggle(
+                label = "Translate lyrics", on = pstate.translateLyrics,
+                sub = if (pstate.translateLyrics) "Showing a gloss translated into this language"
+                      else "Off — no translation gloss under the lyrics",
+                onToggle = { playerVm.toggleTranslateLyrics() },
+            )
+            if (state.advanced && pstate.translateLyrics) Stepper(
+                label = "Translate language",
+                value = com.applemusicktv.ui.viewmodel.TRANSLATE_LANGS
+                    .firstOrNull { it.first == pstate.translateLang }?.second ?: pstate.translateLang,
+                sub = "Language the gloss is translated into",
                 onDec = { playerVm.stepTranslateLang(-1) },
                 onInc = { playerVm.stepTranslateLang(1) },
             )
-            if (pstate.translateLyrics) Toggle(
+            if (state.advanced && pstate.translateLyrics) Toggle(
                 label = "   ↳ Only non-Latin lines", on = pstate.translateNonLatinOnly,
                 sub = if (pstate.translateNonLatinOnly) "Gloss only Japanese / Chinese / Korean / … lines"
                       else "Gloss every foreign line (skips lines already in your language)",
@@ -227,18 +263,18 @@ fun DevMenuScreen(
                 onDec = { playerVm.stepNowPlayingBackground(-1) },
                 onInc = { playerVm.stepNowPlayingBackground(1) },
             )
-            Toggle(
+            if (state.advanced) Toggle(
                 label = "Show info", on = pstate.showNowPlayingInfo,
                 sub = if (pstate.showNowPlayingInfo) "Display the clock and panel hints" else "Hide them for an art-only view",
                 onToggle = { playerVm.toggleNowPlayingInfo() },
             )
-            Toggle(
+            if (state.advanced) Toggle(
                 label = "Media notification", on = pstate.mediaNotification,
                 sub = if (pstate.mediaNotification) "Lock-screen & shade controls while playing" else "No system media controls",
                 onToggle = { playerVm.toggleMediaNotification() },
             )
             // Intensity is the orb SIZE/reactivity; hidden on Black (no orbs). Remembered per mode.
-            if (pstate.nowPlayingBackground.label != "Black") Stepper(
+            if (state.advanced && pstate.nowPlayingBackground.label != "Black") Stepper(
                 label = "Intensity",
                 value = intensityLabel(pstate.beatIntensity),
                 sub = "How hard the background reacts to the beat",
@@ -246,7 +282,7 @@ fun DevMenuScreen(
                 onInc = { playerVm.stepBeatIntensity(1) },
             )
             // Orb drift speed — only meaningful in Projector.
-            if (pstate.nowPlayingBackground.label == "Projector") Stepper(
+            if (state.advanced && pstate.nowPlayingBackground.label == "Projector") Stepper(
                 label = "Orb speed",
                 value = orbSpeedLabel(pstate.orbSpeed),
                 sub = "How fast the orbs drift around",
@@ -263,7 +299,7 @@ fun DevMenuScreen(
                 sub = if (pstate.motionArtworkEnabled) "Play animated album art when available" else "Off — lighter on the device",
                 onToggle = { playerVm.toggleMotionArtwork() },
             )
-            Toggle(
+            if (state.advanced) Toggle(
                 label = "Reduce motion", on = pstate.reduceMotion,
                 sub = if (pstate.reduceMotion) "Background holds still" else "Background drifts and pulses",
                 onToggle = { playerVm.toggleReduceMotion() },
@@ -281,7 +317,7 @@ fun DevMenuScreen(
                 onDec = { playerVm.stepScreensaverTimeout(-1) },
                 onInc = { playerVm.stepScreensaverTimeout(1) },
             )
-            Toggle(
+            if (state.advanced) Toggle(
                 label = "Ambient screensaver", on = pstate.screensaverKeepBackground,
                 sub = if (pstate.screensaverKeepBackground) "Keep the moving background while dimmed" else "Fade to plain black while dimmed",
                 onToggle = { playerVm.toggleScreensaverKeepBackground() },
@@ -290,7 +326,7 @@ fun DevMenuScreen(
 
           if (cat == "Playback") {
             val cacheCap by playerVm.cacheCapBytes.collectAsState()
-            Stepper(
+            if (state.advanced) Stepper(
                 label = "Media cache",
                 value = cacheLabel(cacheCap),
                 sub = "Cap for downloaded audio/video (album artwork is capped separately)",
@@ -345,11 +381,16 @@ fun DevMenuScreen(
                 onToggle = { playerVm.setAvSyncAuto(!pstate.avSyncAuto) },
             )
             Toggle(
+                label = "Apple Music Sing", on = pstate.singEnabled,
+                sub = if (pstate.singEnabled) "Lowers centre-channel vocals (karaoke-style)" else "Dim lead vocals — centre-band attenuation, not true stem separation",
+                onToggle = { playerVm.toggleSing() },
+            )
+            Toggle(
                 label = "Haptics to the music", on = pstate.rumbleEnabled,
                 sub = if (pstate.rumbleEnabled) "Controller or phone vibrates to the song, with a swell into every drop (R3 toggles too)" else "Off — no haptics",
                 onToggle = { playerVm.toggleRumble() },
             )
-            if (pstate.rumbleEnabled) {
+            if (state.advanced && pstate.rumbleEnabled) {
                 Stepper(
                     label = "Music haptics follow",
                     value = if (pstate.hapticFollow == "drums") "The drums" else "The beat",
@@ -375,7 +416,7 @@ fun DevMenuScreen(
                     ActionBtn("Drop",  Color(0xFF3A3A3C), small = true) { playerVm.testHaptic("drop") }
                 }
             }
-            Stepper(
+            if (state.advanced) Stepper(
                 label = "Extra offset", value = "${state.lyricsOffsetMs}ms",
                 sub = "Applies to lyrics, beat AND music-video lip-sync. Negative = earlier, positive = later",
                 onDec = { vm.setLyricsOffset(state.lyricsOffsetMs - 10) },
