@@ -108,8 +108,9 @@ fun DevMenuScreen(
           Text(cat, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White,
               modifier = Modifier.padding(bottom = 6.dp))
 
-          // One shared pref across panes. Hiding only — never disables a feature or its saved value.
-          if (cat == "Playback" || cat == "Lyrics" || cat == "Now Playing" || cat == "Audio & Sync" || cat == "System") {
+          // One shared pref, its ONE switch lives in System only. Hiding only — never disables
+          // a feature or its saved value; every if (advanced) gate below still reads this pref.
+          if (cat == "System") {
             Toggle(
                 label = "Advanced", on = state.advanced,
                 sub = if (state.advanced) "Show advanced settings" else "Basic settings only — hidden options keep running",
@@ -289,15 +290,18 @@ fun DevMenuScreen(
                 onDec = { playerVm.stepOrbSpeed(-1) },
                 onInc = { playerVm.stepOrbSpeed(1) },
             )
-            Toggle(
-                label = "Rounded artwork", on = pstate.artworkRounded,
-                sub = if (pstate.artworkRounded) "Soft rounded album-art corners" else "Square album-art corners",
-                onToggle = { playerVm.toggleArtworkRounded() },
+            // Tri-state artwork (Auto/On/Off), basic section — independent steppers, not merged.
+            Stepper(
+                label = "Rounded artwork", value = pstate.artworkRoundedMode.label,
+                sub = "Auto = rounded corners (today's default) · On = rounded everywhere incl. motion · Off = square",
+                onDec = { playerVm.cycleArtworkRoundedMode() },
+                onInc = { playerVm.cycleArtworkRoundedMode() },
             )
-            Toggle(
-                label = "Motion artwork", on = pstate.motionArtworkEnabled,
-                sub = if (pstate.motionArtworkEnabled) "Play animated album art when available" else "Off — lighter on the device",
-                onToggle = { playerVm.toggleMotionArtwork() },
+            Stepper(
+                label = "Motion artwork", value = pstate.motionMode.label,
+                sub = "Auto = play when available, except Low Power · On = always · Off = never fetch",
+                onDec = { playerVm.cycleMotionMode() },
+                onInc = { playerVm.cycleMotionMode() },
             )
             if (state.advanced) Toggle(
                 label = "Reduce motion", on = pstate.reduceMotion,

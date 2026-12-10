@@ -213,11 +213,19 @@ data class PlayerState(
     val orbSpeed: Float = 1.0f,
     /** Lyrics font scale: 0.85 small · 1.0 normal · 1.2 large. */
     val lyricsScale: Float = 1.0f,
-    /** Rounded (true) vs square (false) album-art corners. */
+    /** Rounded (true) vs square (false) album-art corners. Derived: `artworkRoundedMode != OFF`. */
     val artworkRounded: Boolean = true,
+    /** Tri-state rounded-artwork setting (Auto/On/Off); [artworkRounded] is derived from it. */
+    val artworkRoundedMode: com.applemusicktv.data.ArtworkMode = com.applemusicktv.data.ArtworkMode.AUTO,
+    /** Tri-state motion-artwork setting (Auto/On/Off). Auto honours the legacy [motionArtworkEnabled]
+     *  pref (default off — motion is a whole extra video decoder) and backs off in Low Power; On is
+     *  always (even Low Power); Off never fetches. See `motionFetchAllowed()`. */
+    val motionMode: com.applemusicktv.data.ArtworkMode = com.applemusicktv.data.ArtworkMode.AUTO,
     /** Accessibility: freeze/minimise background motion. */
     val reduceMotion: Boolean = false,
     val singEnabled:  Boolean = false,
+    /** Sing attenuation strength: 0.6 Light · 0.85 Medium · 1.0 Strong (mirrors the processor's static mix). */
+    val singMix:      Float   = 0.85f,
     /** Low Power Mode: cheaper background rendering (also forces motion art off). */
     val lowPowerMode: Boolean = false,
     val quitOnExit: Boolean = false,
@@ -688,6 +696,16 @@ class PlayerViewModel @Inject constructor(
     }
     private fun applySing() {
         com.applemusicktv.media.VocalAttenuationProcessor.enabled = _state.value.singEnabled && !_state.value.lowPowerMode
+    }
+
+    /** Sing amount 0..1 (NP slider, ~0.1 steps): clamps, sets the processor's static mix,
+     *  persists `sing_mix`, updates state so the slider label moves. 0 = untouched, 1 = full
+     *  in-band centre cancel. */
+    fun setSingMix(v: Float) {
+        val next = v.coerceIn(0f, 1f)
+        prefs.edit().putFloat("sing_mix", next).apply()
+        com.applemusicktv.media.VocalAttenuationProcessor.mix = next
+        _state.update { it.copy(singMix = next) }
     }
 
     fun cycleAutoMixStretch() = autoMixPrefs.cycleMaxStretch()
@@ -1170,6 +1188,7 @@ class PlayerViewModel @Inject constructor(
         com.applemusicktv.media.GainProcessor.enabled = prefs.getBoolean("volume_leveling", false)
         com.applemusicktv.media.VocalAttenuationProcessor.enabled =
             prefs.getBoolean("sing_enabled", false) && !prefs.getBoolean("low_power", false)
+        com.applemusicktv.media.VocalAttenuationProcessor.mix = prefs.getFloat("sing_mix", 0.85f)
         com.applemusicktv.media.VocalAttenuationProcessor.logger = { tag, msg -> webServer.addLog(tag, msg) }
         // Volume-leveling per-track gain memory. The cache is a tiny prefs store (one float per track id),
         // capped so it can't grow without bound. (The VOL live logger is wired in AppleMusicApp so it goes
@@ -1205,7 +1224,11 @@ class PlayerViewModel @Inject constructor(
             beatIntensity = prefs.getFloat(intensityKey(initBg), 1.0f),
             orbSpeed = prefs.getFloat("orb_speed", 1.0f),
             lyricsScale = prefs.getFloat("lyrics_scale", 1.0f),
-            artworkRounded = prefs.getBoolean("artwork_rounded", true),
+            artworkRoundedMode = roundedModeFromPrefs(),
+            artworkRounded = roundedModeFromPrefs() != com.applemusicktv.data.ArtworkMode.OFF,
+            motionMode = motionModeFromPrefs(),
+            singEnabled = prefs.getBoolean("sing_enabled", false),
+            singMix = prefs.getFloat("sing_mix", 0.85f),
             reduceMotion = prefs.getBoolean("reduce_motion", false),
             lowPowerMode = prefs.getBoolean("low_power", false),
             quitOnExit = prefs.getBoolean("quit_on_exit", false),
@@ -1435,8 +1458,8 @@ class PlayerViewModel @Inject constructor(
             val npInfo = prefs.getBoolean("np_info", true)
             val motionArt = prefs.getBoolean("motion_art", false)
             com.applemusicktv.media.GainProcessor.enabled = prefs.getBoolean("volume_leveling", false)
-            _state.update { it.copy(currentSong = song, song = song, queue = queue, userQueue = userQueue, queueIndex = idx, isFullStream = full, beatIntensity = beat, crossfadeEnabled = crossfade, screensaverTimeoutMin = screensaverMin, backgroundPlayEnabled = bgPlay, nowPlayingBackground = npBg, screensaverKeepBackground = keepBg, showNowPlayingInfo = npInfo, motionArtworkEnabled = motionArt,
-                orbSpeed = prefs.getFloat("orb_speed", 1.0f), lyricsScale = prefs.getFloat("lyrics_scale", 1.0f), artworkRounded = prefs.getBoolean("artwork_rounded", true), reduceMotion = prefs.getBoolean("reduce_motion", false), lowPowerMode = prefs.getBoolean("low_power", false), quitOnExit = prefs.getBoolean("quit_on_exit", false), volumeLeveling = prefs.getBoolean("volume_leveling", false), isShuffled = prefs.getBoolean("shuffle_on", false), repeatMode = repeatFromPrefs(), translateLyrics = prefs.getBoolean("translate_lyrics", false), translateLang = translateLang, translateNonLatinOnly = prefs.getBoolean("translate_non_latin", false), showLyricsCredits = prefs.getBoolean("lyrics_credits_shown", true), lyricsRomanize = prefs.getBoolean("lyrics_romanize", false), autoScrollUnsynced = prefs.getBoolean("auto_scroll_unsynced", true), autoplayEnabled = prefs.getBoolean("autoplay_enabled", true), smoothLyricScroll = prefs.getBoolean("smooth_lyric_scroll", true), earlyScrollMs = prefs.getInt("early_scroll_ms", 0), seekFadeComp = prefs.getBoolean("seek_fade_comp", false), progressMs = posMs) }
+            _state.update { it.copy(currentSong = song, song = song, queue = queue, userQueue = userQueue, queueIndex = idx, isFullStream = full, beatIntensity = beat, crossfadeEnabled = crossfade, screensaverTimeoutMin = screensaverMin, backgroundPlayEnabled = bgPlay, nowPlayingBackground = npBg, screensaverKeepBackground = keepBg, showNowPlayingInfo = npInfo, motionArtworkEnabled = motionArt, motionMode = motionModeFromPrefs(), singEnabled = prefs.getBoolean("sing_enabled", false), singMix = prefs.getFloat("sing_mix", 0.85f),
+                orbSpeed = prefs.getFloat("orb_speed", 1.0f), lyricsScale = prefs.getFloat("lyrics_scale", 1.0f), artworkRoundedMode = roundedModeFromPrefs(), artworkRounded = roundedModeFromPrefs() != com.applemusicktv.data.ArtworkMode.OFF, reduceMotion = prefs.getBoolean("reduce_motion", false), lowPowerMode = prefs.getBoolean("low_power", false), quitOnExit = prefs.getBoolean("quit_on_exit", false), volumeLeveling = prefs.getBoolean("volume_leveling", false), isShuffled = prefs.getBoolean("shuffle_on", false), repeatMode = repeatFromPrefs(), translateLyrics = prefs.getBoolean("translate_lyrics", false), translateLang = translateLang, translateNonLatinOnly = prefs.getBoolean("translate_non_latin", false), showLyricsCredits = prefs.getBoolean("lyrics_credits_shown", true), lyricsRomanize = prefs.getBoolean("lyrics_romanize", false), autoScrollUnsynced = prefs.getBoolean("auto_scroll_unsynced", true), autoplayEnabled = prefs.getBoolean("autoplay_enabled", true), smoothLyricScroll = prefs.getBoolean("smooth_lyric_scroll", true), earlyScrollMs = prefs.getInt("early_scroll_ms", 0), seekFadeComp = prefs.getBoolean("seek_fade_comp", false), progressMs = posMs) }
             // A restored music video must go to the video player, NOT the audio stream — otherwise
             // it hits /api/stream, 404s ("No playable asset"), and gets skipped as if unavailable.
             if (song.isMusicVideo) {
@@ -1702,8 +1725,55 @@ class PlayerViewModel @Inject constructor(
 
     fun toggleArtworkRounded() {
         val next = !_state.value.artworkRounded
-        _state.update { it.copy(artworkRounded = next) }
-        prefs.edit { putBoolean("artwork_rounded", next) }
+        val mode = if (next) com.applemusicktv.data.ArtworkMode.ON else com.applemusicktv.data.ArtworkMode.OFF
+        _state.update { it.copy(artworkRounded = next, artworkRoundedMode = mode) }
+        prefs.edit { putBoolean("artwork_rounded", next); putInt("artwork_rounded_mode", mode.id) }
+    }
+
+    /** Migrated rounded mode: explicit `artwork_rounded_mode` wins; else the legacy boolean
+     *  (true→On, false→Off); else Auto (today's default). */
+    private fun roundedModeFromPrefs(): com.applemusicktv.data.ArtworkMode = when {
+        prefs.contains("artwork_rounded_mode") ->
+            com.applemusicktv.data.ArtworkMode.fromId(prefs.getInt("artwork_rounded_mode", 0))
+        prefs.contains("artwork_rounded") ->
+            if (prefs.getBoolean("artwork_rounded", true)) com.applemusicktv.data.ArtworkMode.ON
+            else com.applemusicktv.data.ArtworkMode.OFF
+        else -> com.applemusicktv.data.ArtworkMode.AUTO
+    }
+
+    /** Cycle Auto → On → Off → Auto…; persists `artwork_rounded_mode` (+ legacy boolean) and
+     *  updates the derived [PlayerState.artworkRounded] every existing reader uses. */
+    fun cycleArtworkRoundedMode() {
+        val modes = com.applemusicktv.data.ArtworkMode.entries
+        val next = modes[(_state.value.artworkRoundedMode.ordinal + 1) % modes.size]
+        _state.update { it.copy(artworkRoundedMode = next, artworkRounded = next != com.applemusicktv.data.ArtworkMode.OFF) }
+        prefs.edit { putInt("artwork_rounded_mode", next.id); putBoolean("artwork_rounded", next != com.applemusicktv.data.ArtworkMode.OFF) }
+    }
+
+    private fun motionModeFromPrefs(): com.applemusicktv.data.ArtworkMode =
+        if (prefs.contains("motion_mode")) com.applemusicktv.data.ArtworkMode.fromId(prefs.getInt("motion_mode", 0))
+        else com.applemusicktv.data.ArtworkMode.AUTO
+
+    /** Whether motion art may be FETCHED right now. Off → never (no request at all); On → always
+     *  (even Low Power); Auto → the legacy `motion_art` opt-in (default off, so nobody's setup
+     *  silently gains a second video decoder) and never in Low Power. */
+    private fun motionFetchAllowed(): Boolean = when (_state.value.motionMode) {
+        com.applemusicktv.data.ArtworkMode.OFF -> false
+        com.applemusicktv.data.ArtworkMode.ON -> true
+        com.applemusicktv.data.ArtworkMode.AUTO ->
+            _state.value.motionArtworkEnabled && !_state.value.lowPowerMode
+    }
+
+    /** Cycle Auto → On → Off → Auto…; persists `motion_mode`. Turning On also sets the legacy
+     *  Auto opt-in, so cycling Off → Auto lands back on motion (minus Low Power). */
+    fun cycleMotionMode() {
+        val modes = com.applemusicktv.data.ArtworkMode.entries
+        val next = modes[(_state.value.motionMode.ordinal + 1) % modes.size]
+        val legacyOn = next == com.applemusicktv.data.ArtworkMode.ON || _state.value.motionArtworkEnabled
+        _state.update { it.copy(motionMode = next, motionArtworkEnabled = legacyOn) }
+        prefs.edit { putInt("motion_mode", next.id); putBoolean("motion_art", legacyOn) }
+        if (next == com.applemusicktv.data.ArtworkMode.OFF) _state.update { it.copy(motionUrl = null, motionUrlTall = null) }
+        else if (motionFetchAllowed()) _state.value.currentSong?.let { loadMotion(it.id) }
     }
 
     fun toggleReduceMotion() {
@@ -1746,8 +1816,8 @@ class PlayerViewModel @Inject constructor(
 
     fun toggleMotionArtwork() {
         val next = !_state.value.motionArtworkEnabled
-        _state.update { it.copy(motionArtworkEnabled = next, motionUrl = if (next) it.motionUrl else null) }
-        prefs.edit { putBoolean("motion_art", next) }
+        _state.update { it.copy(motionArtworkEnabled = next, motionMode = if (next) com.applemusicktv.data.ArtworkMode.ON else com.applemusicktv.data.ArtworkMode.OFF, motionUrl = if (next) it.motionUrl else null) }
+        prefs.edit { putBoolean("motion_art", next); putInt("motion_mode", if (next) 1 else 2) }
         // Fetch it now if we just turned it on mid-song; clearing above handles turning it off.
         if (next) _state.value.currentSong?.let { loadMotion(it.id) }
     }
@@ -2458,7 +2528,32 @@ class PlayerViewModel @Inject constructor(
         } else player.play()
     }
 
+    /**
+     * User skip. With AutoMix ON the skip button becomes the "mix now" trigger: the first press starts
+     * a beat-matched transition into the next track (instead of a hard cut); a SECOND press while that
+     * transition is running OVERRIDES it with an immediate hard cut. AutoMix OFF = a plain hard skip.
+     */
     fun next() {
+        if (!radioActive && autoMixEnabled) {
+            if (crossfadeInProgress) {        // second skip while mixing → hard cut now
+                logAction("skip: override → hard cut"); webServer.addLog("AMIX", "skip override: hard cut")
+                hardNext(); return
+            }
+            val s = _state.value
+            val hasNext = s.repeatMode != RepeatMode.One &&
+                (s.userQueue.isNotEmpty() || s.queueIndex + 1 < s.queue.size ||
+                 (s.repeatMode == RepeatMode.All && s.queue.size > 1))
+            if (hasNext) {
+                logAction("skip → AutoMix mix-now"); webServer.addLog("AMIX", "skip: mix-now armed")
+                forceMixNow = true            // pollProgress opens the crossfade window next tick
+                return
+            }
+        }
+        hardNext()
+    }
+
+    /** Plain hard skip to the next track (no crossfade) — the classic behaviour. */
+    private fun hardNext() {
         logAction("next radio=$radioActive idx=${_state.value.queueIndex} userQueue=${_state.value.userQueue.size}")
         if (radioActive) return   // live radio is a single continuous stream — no skipping
         val s = _state.value
@@ -2846,7 +2941,7 @@ class PlayerViewModel @Inject constructor(
     /** Re-trigger a motion-art fetch for the current song if it hasn't landed — used when the screensaver
      *  starts on a song whose motion URL never loaded (the per-song fetch had already given up). */
     fun ensureMotionLoaded() {
-        if (!_state.value.motionArtworkEnabled) return
+        if (!motionFetchAllowed()) return
         if (_state.value.motionUrl != null) return
         _state.value.currentSong?.id?.let { loadMotion(it) }
     }
@@ -2854,7 +2949,7 @@ class PlayerViewModel @Inject constructor(
     private fun loadMotion(songId: String) {
         motionJob?.cancel()
         _state.update { it.copy(motionUrl = null, motionUrlTall = null) }
-        if (!_state.value.motionArtworkEnabled) return   // off → don't even fetch the motion URL
+        if (!motionFetchAllowed()) return   // Off → don't even fetch; Auto → no fetch in Low Power; On → always
         motionJob = viewModelScope.launch {
             repo.getMotion(songId).onSuccess { m ->
                 if (_state.value.currentSong?.id == songId)
@@ -3168,6 +3263,11 @@ class PlayerViewModel @Inject constructor(
                         // once the incoming track is the louder one (same point the beat bus hands over).
                         val fadeDurationMs = if (autoMixEnabled) remaining.coerceIn(300L, amFadeMs + AUTOMIX_BEAT_ARM_MS)
                                              else remaining.coerceIn(300L, crossfadeDurationMs)
+                        // Mid-song fire (skip / Dynamic / Later-Half mix-now): the incoming track
+                        // may not be decoded yet, so the fade job pre-waits for cfExo READY below
+                        // instead of fading into silence then snapping back. Natural end-of-song
+                        // fires (remaining <= amFadeMs) keep today's behaviour — no pre-wait.
+                        val midSong = remaining > amFadeMs + 3000
                         // Cancel the song-start fade-in first. On a track shorter than
                         // ~2x the crossfade length the two windows overlap, and without
                         // this both jobs drive the same player's volume — one up, one
@@ -3208,6 +3308,25 @@ class PlayerViewModel @Inject constructor(
                             // changing a touch late. Clamp so very short fades still flip around their
                             // middle (never at step 0).
                             val flipFrac = ((fadeDurationMs / 2f - 1000f) / fadeDurationMs).coerceIn(0.12f, 0.5f)
+                            // SNAP-BACK FIX: on a mid-song fire, hold the outgoing player at full
+                            // volume until cfExo is actually decoded (STATE_READY, bounded ~10s,
+                            // poll 100ms) — only then start fading. Fading into a still-buffering
+                            // cfExo forced the old code to snap back to full volume after the fade,
+                            // then do a quick second fade ("back to song 1, then 4s fade").
+                            if (midSong) {
+                                val waitStart = System.currentTimeMillis()
+                                while (cfExo.playbackState != Player.STATE_READY &&
+                                    System.currentTimeMillis() - waitStart < 10_000L &&
+                                    crossfadeInProgress && crossfadeExo != null) {
+                                    delay(100)
+                                }
+                                if (!crossfadeInProgress || crossfadeExo == null) return@launch
+                                if (cfExo.playbackState == Player.STATE_READY) {
+                                    webServer.addLog("AMIX", "AMIX pre-wait: cfExo ready in ${System.currentTimeMillis() - waitStart}ms")
+                                } else {
+                                    webServer.addLog("AMIX", "AMIX pre-wait: timed out")
+                                }
+                            }
                             for (i in 1..steps) {
                                 val frac = i.toFloat() / steps
                                 if (amOn) {

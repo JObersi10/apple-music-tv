@@ -456,7 +456,7 @@ fun NowPlayingScreen(
                     // The ⋯ options button is chrome: it fades out with the controls on idle so the
                     // steady-state view is just artwork + text.
                     if (chromeAlpha > 0.02f) AmClickBox(
-                        onClick = { showOptionsMenu = true; showSleepSubmenu = false },
+                        onClick = { playerVm.logAction("MENU options open"); showOptionsMenu = true; showSleepSubmenu = false },
                         shape = RoundedCornerShape(50),
                         containerColor = Color(0x1AFFFFFF), focusedColor = Color(0x33FFFFFF),
                         modifier = Modifier.align(Alignment.CenterEnd).size(32.dp).graphicsLayer { alpha = chromeAlpha },
@@ -518,7 +518,7 @@ fun NowPlayingScreen(
                     // queue/lyrics toggle needs a control of its own. Fire TV keeps
                     // using Menu and doesn't need the extra button.
                     if (com.applemusicktv.util.TvDevice.needsOnScreenMenuToggle(LocalContext.current, playerVm.remoteOverride())) {
-                        TransportButton(TransportIcon.Panel, onClick = navVm::toggleQueuePanel)
+                        TransportButton(TransportIcon.Panel, onClick = { playerVm.logAction("MENU queue/lyrics panel open"); navVm.toggleQueuePanel() })
                     }
                 }
 
@@ -557,30 +557,41 @@ fun NowPlayingScreen(
                                     NpToggleIcon(Glyph.HEART_SLASH, active = false, modifier = Modifier.weight(1f)) { playerVm.rateSong(song, -1); showOptionsMenu = false }
                                 }
                                 val timerOn = state.sleepAfterSong || state.sleepTimerEndsAt != null
-                                // Second compact row — playback-mode toggles: AutoMix · Autoplay · Sleep.
+                                // Second compact row — playback-mode toggles: Sing · Autoplay · Sleep.
                                 Spacer(Modifier.height(4.dp))
                                 Row(
                                     Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    // AutoMix wand = "mix now": one tap starts a beat-matched transition
-                                    // to the next track immediately (turning AutoMix on if it was off); a
-                                    // second tap while that transition runs overrides it with a hard cut.
-                                    // Mode on/off + options live in Settings → Playback → AutoMix.
-                                    NpToggleIcon(Glyph.WAND_RAYS, active = state.autoMixEnabled, modifier = Modifier.weight(1f)) { playerVm.requestAutoMixNow() }
+                                    // Sing on/off lives here in the ⋯ menu; the amount slider is on
+                                    // the Now Playing screen itself (shown only while Sing is on).
+                                    // AutoMix on/off is the full-width checkmark row below.
+                                    NpToggleIcon(Glyph.MIC_SING, active = state.singEnabled, modifier = Modifier.weight(1f)) { playerVm.toggleSing() }
                                     NpToggleIcon(Glyph.INFINITY, active = state.autoplayEnabled, modifier = Modifier.weight(1f)) { playerVm.toggleAutoplay() }
                                     NpToggleIcon(Glyph.MOON, active = timerOn, modifier = Modifier.weight(1f)) { showSleepSubmenu = true }
                                 }
                                 Spacer(Modifier.height(4.dp))
                                 if (state.lyrics.isNotEmpty()) NpMenuItem("Full-Screen Lyrics", icon = Glyph.LYRICS) { fullScreenLyrics = true; showOptionsMenu = false }
                                 if (state.lyrics.isNotEmpty()) NpMenuItem("Translate Lyrics", icon = Glyph.TRANSLATE, checked = state.translateLyrics) { playerVm.toggleTranslateLyrics() }
-                                NpMenuItem("Get Info", icon = Glyph.INFO) { showGetInfo = true; showOptionsMenu = false }
+                                NpMenuItem("AutoMix", icon = Glyph.WAND_RAYS, checked = state.autoMixEnabled) { playerVm.toggleAutoMix() }
+                                NpMenuItem("Get Info", icon = Glyph.INFO) { playerVm.logAction("MENU get-info open"); showGetInfo = true; showOptionsMenu = false }
                                 NpMenuItem("Start Screensaver", icon = Glyph.MUSIC_NOTE_TV) { lastInteractionMs = System.currentTimeMillis(); screensaverOn = true; showOptionsMenu = false }
                                 if (song.artistId != null) NpMenuItem("Go to Artist", icon = Glyph.ARTIST) { onArtistClick(song.artistId); showOptionsMenu = false }
                                 if (song.albumId != null) NpMenuItem("Go to Album", icon = Glyph.ALBUM) { onAlbumClick(song.albumId); showOptionsMenu = false }
                             }
                         }
                     }
+                }
+
+                // Sing amount — only while Sing is on, so it costs no space normally. D-pad
+                // Left/Right on the focused slider steps the amount (see SingAmountSlider).
+                if (state.singEnabled) {
+                    SingAmountSlider(
+                        singMix = state.singMix,
+                        onChange = { playerVm.setSingMix(it) },
+                        modifier = Modifier.graphicsLayer { alpha = chromeAlpha },
+                    )
+                    Spacer(Modifier.height(4.dp))
                 }
 
                 Spacer(Modifier.height(2.dp))
@@ -1071,6 +1082,58 @@ private fun rememberSmoothProgressMs(reportedMs: Long, isPlaying: Boolean): andr
     }
 
     return smoothMs
+}
+
+/**
+ * Sing amount slider — shown on Now Playing only while Sing is on. Focusable Surface like
+ * [PlayerProgressBar] (border suppressed, no focus scale): D-pad Left/Right steps the amount
+ * 0.1 at a time; OK (click) does nothing destructive.
+ */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun SingAmountSlider(
+    singMix: Float,
+    onChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val noBorder = Border(BorderStroke(0.dp, Color.Transparent))
+    val value = singMix.coerceIn(0f, 1f)
+    Row(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        com.applemusicktv.ui.components.Icon(Glyph.MIC_SING, size = 14.dp, color = Color(0xFFFA233B))
+        Text("Sing", fontSize = 11.sp, color = if (focused) Color.White else Color(0xFFAAAAAA))
+        Surface(
+            onClick = { /* OK on the slider is a no-op — Left/Right adjust the amount */ },
+            shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(4.dp)),
+            colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.Transparent),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+            border = ClickableSurfaceDefaults.border(border = noBorder, focusedBorder = noBorder),
+            modifier = Modifier.weight(1f)
+                .onFocusChanged { focused = it.isFocused }
+                .onKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyDown) {
+                        when (event.key) {
+                            Key.DirectionLeft -> { onChange((value - 0.1f).coerceIn(0f, 1f)); true }
+                            Key.DirectionRight -> { onChange((value + 0.1f).coerceIn(0f, 1f)); true }
+                            else -> false
+                        }
+                    } else false
+                },
+        ) {
+            Box(
+                Modifier.fillMaxWidth().height(if (focused) 6.dp else 4.dp)
+                    .clip(RoundedCornerShape(3.dp)).background(Color(0x44FFFFFF)),
+            ) {
+                // Round to whole percent so 0.1 steps don't show float dust (e.g. 70%).
+                Box(Modifier.fillMaxWidth((value * 100).toInt().coerceIn(0, 100) / 100f).fillMaxHeight().background(Color(0xFFFA233B)))
+            }
+        }
+        Text("${(value * 100).toInt()}%", fontSize = 11.sp, color = if (focused) Color.White else Color(0xFFAAAAAA))
+    }
 }
 
 /**
@@ -2641,22 +2704,24 @@ internal fun GetInfoDialog(
     val writtenBy = if (isActiveSong) npState.lyricsCredits.filter { it.isNotBlank() } else emptyList()
     androidx.activity.compose.BackHandler(enabled = true) { onDismiss() }
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        // Capped height + scrollable so the whole sheet fits a 1080p TV and the Done button
+        // stays reachable by D-pad (focusable container scrolls; Done takes initial focus).
         Column(
-            Modifier.width(420.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF1C1C1E))
-                .padding(20.dp).verticalScroll(rememberScrollState()),
+            Modifier.width(360.dp).heightIn(max = 520.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF1C1C1E))
+                .focusable().padding(16.dp).verticalScroll(rememberScrollState()),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (song.artworkUrl != null) AsyncImage(
-                    model = song.artworkUrl(160), contentDescription = null, contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(72.dp).clip(RoundedCornerShape(10.dp)),
+                    model = song.artworkUrl(128), contentDescription = null, contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)),
                 )
                 Column(Modifier.weight(1f)) {
-                    Text(song.title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(song.artistName, fontSize = 13.sp, color = Color(0xFFFA233B), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (song.albumName.isNotBlank()) Text(song.albumName, fontSize = 12.sp, color = Color(0xFF9A9A9E), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(song.title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(song.artistName, fontSize = 12.sp, color = Color(0xFFFA233B), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (song.albumName.isNotBlank()) Text(song.albumName, fontSize = 11.sp, color = Color(0xFF9A9A9E), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
             // Live playback badge — the honest decoded stream (AAC via ctrp is the ceiling on this app).
             // Only shown for the track that is actually playing; a list item has no live format to report.
             if (isActiveSong) {
@@ -2714,15 +2779,15 @@ internal fun GetInfoDialog(
 
 @Composable
 private fun GetInfoSection(title: String) {
-    Text(title, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF7A7A7E),
-        letterSpacing = 1.2.sp, modifier = Modifier.padding(bottom = 6.dp))
+    Text(title, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF7A7A7E),
+        letterSpacing = 1.2.sp, modifier = Modifier.padding(bottom = 5.dp))
 }
 
 @Composable
 private fun GetInfoRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, fontSize = 13.sp, color = Color(0xFF9A9A9E))
-        Text(value, fontSize = 13.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, fontSize = 12.sp, color = Color(0xFF9A9A9E))
+        Text(value, fontSize = 12.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(start = 16.dp))
     }
 }

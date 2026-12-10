@@ -11,15 +11,19 @@ import kotlin.math.tanh
 /**
  * Apple Music Sing-style vocal attenuator — a centre-channel subtraction, not a stem separator.
  *
- * Per stereo sample: take the mono mid `M = 0.5(L+R)`, band-pass it with two cascaded one-pole
- * low-passes (`lp4k` at 4 kHz, then `lp200` at 200 Hz) so `Mbp = lp4k - lp200` is the 200 Hz–4 kHz
- * content of the mid, then subtract `mix * Mbp` from both channels. Lead vocals are usually panned
- * dead centre and sit in that band, so they shrink; wide-panned instruments (which largely cancel
- * in the mid) and everything outside the vocal band pass through untouched. ~6 multiplies per
- * sample, zero allocation on the hot path.
+ * Proper mid/side per stereo sample: `mid = 0.5(L+R)`, `side = 0.5(L−R)`. Vocals are centre-panned
+ * → they live in the mid. Band-pass the MID around the vocal range (two cascaded one-pole LPs:
+ * `lpHigh` at 9 kHz, then `lpLow` at 120 Hz, so `midBand = lpHigh − lpLow` is the 120 Hz–9 kHz
+ * content of the mid) and subtract ONLY that from the mid: `midOut = mid − mix*midBand`, then
+ * `L = midOut + side`, `R = midOut − side` — the stereo side (wide instruments/reverb) is left
+ * fully intact. At mix=1.0 centred vocals in-band cancel strongly while the stereo field stays,
+ * which sounds like vocal removal rather than a flat volume drop. The wider band bites harder on
+ * sibilance/air than the original 200 Hz–4 kHz recipe, at the cost of thinning more centre
+ * content — it can still never be stem-quality separation. ~6 multiplies per sample, zero
+ * allocation on the hot path.
  *
  * Limits (inherent to mid/side subtraction, no way around them without real stems): centre-panned
- * bass/kick/snare in the 200 Hz–4 kHz range thins out with the vocal, hard-panned or heavily
+ * bass/kick/snare in the 120 Hz–9 kHz range thins out with the vocal, hard-panned or heavily
  * reverberant vocals are only partly caught, and pushing [mix] to 1.0 leaves a hollow, karaoke-
  * backing-track hole rather than silence. Stereo only — mono downmixes pass through untouched.
  *
@@ -43,13 +47,13 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
     private var sampleRate = 44100
 
     // One-pole coefficients a = 1 - exp(-2π·fc/Fs), recomputed per format in onConfigure.
-    private var a4k = 0f
-    private var a200 = 0f
+    private var aHigh = 0f
+    private var aLow = 0f
     private var mixRamp = 0f
 
     // Band-pass state on the mono mid, plus the click-free ramped mix actually being applied.
-    private var lp4k = 0f
-    private var lp200 = 0f
+    private var lpHigh = 0f
+    private var lpLow = 0f
     private var smoothedMix = 0f
     private var lastLoggedActive: Boolean? = null
 
@@ -60,8 +64,8 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
                 channels = inputAudioFormat.channelCount.coerceAtLeast(1)
                 sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
                 fun a(hz: Float) = 1f - exp(-2f * Math.PI.toFloat() * hz / sampleRate)
-                a4k = a(4000f)
-                a200 = a(200f)
+                aHigh = a(9000f)
+                aLow = a(120f)
                 mixRamp = a(10f)   // ~16 ms time constant — fast enough to feel instant, slow enough not to click
                 inputAudioFormat
             }
@@ -88,8 +92,8 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
         if (target == 0f && smoothedMix < MIX_EPSILON) {
             // Straight pass-through; drop stale filter state so re-enabling doesn't burst.
             smoothedMix = 0f
-            lp4k = 0f
-            lp200 = 0f
+            lpHigh = 0f
+            lpLow = 0f
             out.put(inputBuffer); out.flip(); return
         }
 
@@ -101,9 +105,11 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
                 val l = fin.get()
                 val r = fin.get()
                 smoothedMix += (target - smoothedMix) * mixRamp
-                val sub = smoothedMix * bandPass(0.5f * (l + r))
-                fout.put(softClip(l - sub))
-                fout.put(softClip(r - sub))
+                val mid = 0.5f * (l + r)
+                val side = 0.5f * (l - r)
+                val midOut = mid - smoothedMix * bandPass(mid)
+                fout.put(softClip(midOut + side))
+                fout.put(softClip(midOut - side))
             }
         } else {
             val sin = inp.asShortBuffer(); val sout = out.asShortBuffer()
@@ -111,9 +117,11 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
                 val l = sin.get() / 32768f
                 val r = sin.get() / 32768f
                 smoothedMix += (target - smoothedMix) * mixRamp
-                val sub = smoothedMix * bandPass(0.5f * (l + r))
-                sout.put((softClip(l - sub) * 32767f).toInt().toShort())
-                sout.put((softClip(r - sub) * 32767f).toInt().toShort())
+                val mid = 0.5f * (l + r)
+                val side = 0.5f * (l - r)
+                val midOut = mid - smoothedMix * bandPass(mid)
+                sout.put((softClip(midOut + side) * 32767f).toInt().toShort())
+                sout.put((softClip(midOut - side) * 32767f).toInt().toShort())
             }
         }
         inputBuffer.position(inputBuffer.limit())   // we consumed it all
@@ -124,11 +132,11 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
         out.flip()
     }
 
-    /** Mono mid → 200 Hz–4 kHz vocal band: cascade of two one-pole low-passes, difference taken. */
+    /** Mono mid → 120 Hz–9 kHz vocal band: cascade of two one-pole low-passes, difference taken. */
     private fun bandPass(mid: Float): Float {
-        lp4k += a4k * (mid - lp4k)
-        lp200 += a200 * (lp4k - lp200)
-        return lp4k - lp200
+        lpHigh += aHigh * (mid - lpHigh)
+        lpLow += aLow * (lpHigh - lpLow)
+        return lpHigh - lpLow
     }
 
     /** Soft limiter, same as [GainProcessor]'s: linear until [KNEE], then compresses toward ±1
@@ -143,8 +151,8 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
         // Track change / seek / stop: drop filter ringing from the outgoing audio. smoothedMix is
         // kept so a mid-track toggle-off ramp (or a Sing-allowed → Sing-allowed track change) stays
         // click-free across the flush.
-        lp4k = 0f
-        lp200 = 0f
+        lpHigh = 0f
+        lpLow = 0f
     }
 
     companion object {
@@ -152,9 +160,9 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
         @Volatile var enabled: Boolean = false
         /** Per-track gate: the current song's `isVocalAttenuationAllowed`, set by the player. */
         @Volatile var allowed: Boolean = true
-        /** Attenuation strength 0..1 (clamped at use). Default 0.85 — strong but not total;
-         *  1.0 fully removes the centre vocal band. */
-        @Volatile var mix: Float = 0.85f
+        /** Attenuation strength 0..1 (clamped at use) — the Sing amount slider. Default 1.0
+         *  (full in-band centre cancel); the app overrides this from the `sing_mix` pref at init. */
+        @Volatile var mix: Float = 1.0f
         /** Live-log sink (tag, msg). Wired to NetworkLog by the player. */
         @Volatile var logger: ((String, String) -> Unit)? = null
 

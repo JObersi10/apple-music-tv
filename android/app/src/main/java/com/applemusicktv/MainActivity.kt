@@ -183,7 +183,14 @@ class MainActivity : ComponentActivity() {
             // Log EVERY remote/hardware key at the entry point (Fire TV remotes have no media-transport
             // keys, so a media-only filter logged nothing). Now any press shows a KEY line, so a skip
             // with NO preceding KEY line is provably automatic (crossfade/error advance), not the remote.
-            runCatching { playerVm.logAction("KEY ${KeyEvent.keyCodeToString(event.keyCode)}") }
+            // Navigation arrows are deliberately NOT logged — D-pad browsing would flood the log;
+            // Menu / DPAD_CENTER / media keys still are, so a manual skip has a KEY line and an
+            // automatic one (crossfade/error) is identifiable by its absence.
+            if (event.keyCode !in intArrayOf(
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)) {
+                runCatching { playerVm.logAction("KEY ${KeyEvent.keyCodeToString(event.keyCode)}") }
+            }
             when (event.keyCode) {
                 KeyEvent.KEYCODE_MENU -> {
                     if (navVm.isOnNowPlaying) navVm.toggleQueuePanel()
