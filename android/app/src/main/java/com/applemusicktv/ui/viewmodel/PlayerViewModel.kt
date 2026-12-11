@@ -2648,6 +2648,9 @@ class PlayerViewModel @Inject constructor(
         try { oldP.removeListener(playerListener); oldP.volume = 0f; oldP.stop(); oldP.release() } catch (_: Exception) {}
         if (cfExo != null && (cfExo.playbackState == Player.STATE_READY || cfExo.playbackState == Player.STATE_BUFFERING)) {
             cfExo.volume = 1f
+            // Interrupting a mix (2nd skip / pause) lands on the incoming song at its BEGINNING, not
+            // wherever the fade had carried it to — the user asked for song 2 to start from 0.
+            runCatching { cfExo.seekTo(0L) }
             // Reset any AutoMix tempo-lock stretch — a snapped (not glided) promotion must not
             // leave the incoming track stuck playing fast/slow forever.
             if (amSpeedPlayer === cfExo || cfExo.playbackParameters.speed != 1f) {
@@ -2659,8 +2662,9 @@ class PlayerViewModel @Inject constructor(
             promoteCrossfadeBeat()
             cfExoErrListener?.let { cfExo.removeListener(it) }; cfExoErrListener = null
             cfExo.addListener(playerListener)
-            // Clear the "Mixing" flag so the pill doesn't linger after a pause/skip snap.
-            _state.update { it.copy(isPlaying = cfExo.isPlaying, crossfadeActive = false) }
+            // Clear the "Mixing" flag so the pill doesn't linger after a pause/skip snap; progress
+            // resets to 0 to match the seek above.
+            _state.update { it.copy(isPlaying = cfExo.isPlaying, crossfadeActive = false, progressMs = 0L) }
             // Rebuilding the MediaSession reinits the audio pipeline — defer so it doesn't gap audio.
             viewModelScope.launch {
                 delay(500)
@@ -3423,6 +3427,11 @@ class PlayerViewModel @Inject constructor(
                 val e = beatAnalyzer.energy.value
                 if (e > songEnergyPeak) songEnergyPeak = e
                 val overSungLine = s.lyrics.any { it.endMs > it.startMs && pos >= it.startMs && pos < it.endMs }
+                // Sing vocal-range detector hint: learn the singing range only while a timed
+                // lyric line is actually being sung (null = no usable timings → detector falls
+                // back to its voice-likelihood ratio).
+                com.applemusicktv.media.VocalAttenuationProcessor.sungNow =
+                    if (sungSpansMs(s.lyrics) != null) overSungLine else null
                 val dynamicFire = autoMixEnabled &&
                     autoMixPoint == com.applemusicktv.data.AutoMixPoint.DYNAMIC && dur > 0 &&
                     dynamicFiredSongId != curId &&
@@ -3562,11 +3571,20 @@ class PlayerViewModel @Inject constructor(
                                 cfExo.removeListener(this); cfExo.release()
                                 player.volume = 1f
                                 val prevSong = preFadeQueue.getOrNull(preFadeIdx)
+                                // cfExo almost always fails at prepare — BEFORE the midpoint display flip —
+                                // so the old song is still on screen. Only wipe + reload motion/lyrics if
+                                // the display had actually flipped to the incoming track; otherwise leaving
+                                // them alone avoids a needless motion "reload" flicker. And ALWAYS clear
+                                // crossfadeActive here, or the "Mixing" pill stays stuck on after the error.
+                                val flipped = _state.value.currentSong?.id != prevSong?.id
                                 _state.update { it.copy(
-                                    currentSong = prevSong, song = prevSong, lyrics = emptyList(), motionUrl = null,
+                                    currentSong = prevSong, song = prevSong,
                                     queue = preFadeQueue, queueIndex = preFadeIdx, userQueue = preFadeUserQueue,
+                                    crossfadeActive = false,
+                                    lyrics = if (flipped) emptyList() else it.lyrics,
+                                    motionUrl = if (flipped) null else it.motionUrl,
                                 )}
-                                if (prevSong != null) { loadLyrics(prevSong.id); loadMotion(prevSong.id) }
+                                if (flipped && prevSong != null) { loadLyrics(prevSong.id); loadMotion(prevSong.id) }
                             }
                         }
                         cfExoErrListener = errListener

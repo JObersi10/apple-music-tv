@@ -23,7 +23,15 @@ import kotlin.math.tanh
  * two low-pass outputs) avoids the crossover overshoot of the old one-pole difference: measured
  * band gain is ~0.17 at 80 Hz (bass/kick body survives) vs ~0.97 before, ~1.00 across
  * 300 Hz–3.4 kHz, 0.94 at 5 kHz (sibilance). It can still never be stem-quality separation.
- * ~20 multiplies per sample on the mono mid only, zero allocation on the hot path.
+ *
+ * The corners are not fixed: a lightweight detector (centre-vs-side energy in seven sub-bands,
+ * learned only while a voice is actually singing — timed-lyric sung spans when available, else the
+ * voice-likelihood ratio below) estimates where this track's vocal energy sits, and the HP/LP
+ * corners are periodically retuned (one band of margin each side, clamped, with hysteresis) to
+ * cover just that range instead of the whole 120 Hz–9 kHz span. Every track starts at the wide
+ * default and narrows as the detector learns; a retune logs `[SING] vocal range ~…`.
+ * ~20 multiplies per sample on the mono mid only (plus the detector's sub-band energies while
+ * Sing is active), zero allocation on the hot path.
  *
  * Limits (inherent to mid/side subtraction, no way around them without real stems): centre-panned
  * bass/kick/snare in the 120 Hz–9 kHz range thins out with the vocal, hard-panned or heavily
@@ -63,6 +71,43 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
     private var bandEnv = 0f
     private var midEnv = 0f
     private var lastLoggedActive: Boolean? = null
+    // --- Vocal-range detector (see class doc): one-pole LP states at DET_EDGES for mid+side,
+    // per-sub-band squared-energy accumulators over ~50 ms windows, and a slow EMA profile of
+    // centre-only energy per sub-band. Feeds the periodic HP/LP retune in maybeRetuneBand(). ---
+    private val detLpMid = FloatArray(DET_EDGES.size)
+    private val detLpSide = FloatArray(DET_EDGES.size)
+    private val detAlpha = FloatArray(DET_EDGES.size)
+    private val detAccMid = FloatArray(BANDS)
+    private val detAccSide = FloatArray(BANDS)
+    private val detProfile = FloatArray(BANDS)
+    private var detProfileInit = false
+    private var detWinCount = 0
+    private var detWinTarget = 2205
+    private var detWinsSinceEval = 0
+    private var samplesSinceRetune = Long.MAX_VALUE / 2
+    private var curHpHz = 120f
+    private var curLpHz = 9000f
+
+    /** (Re)compute the four biquad coefficients for the given band corners. Filter state is
+     *  deliberately kept: retuning with the delay lines intact is a faint shift, clearing them
+     *  would click. */
+    private fun applyBand(hpHz: Float, lpHz: Float) {
+        fun biquad(stage: Int, fcHz: Float, highPass: Boolean) {
+            val w0 = 2f * Math.PI.toFloat() * fcHz / sampleRate
+            val alpha = kotlin.math.sin(w0) / (2f * 0.70710678f)
+            val cos = kotlin.math.cos(w0)
+            val (b0, b1, b2) = if (highPass)
+                Triple((1f + cos) / 2f, -(1f + cos), (1f + cos) / 2f)
+            else
+                Triple((1f - cos) / 2f, 1f - cos, (1f - cos) / 2f)
+            val a0 = 1f + alpha; val a1 = -2f * cos; val a2 = 1f - alpha
+            val c = bqCoeffs[stage]
+            c[0] = b0 / a0; c[1] = b1 / a0; c[2] = b2 / a0; c[3] = a1 / a0; c[4] = a2 / a0
+        }
+        biquad(0, hpHz, highPass = true); biquad(1, hpHz, highPass = true)
+        biquad(2, lpHz, highPass = false); biquad(3, lpHz, highPass = false)
+        curHpHz = hpHz; curLpHz = lpHz
+    }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         return when (inputAudioFormat.encoding) {
@@ -72,22 +117,15 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
                 sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
                 fun loOperator(hz: Float): Float = 1f - exp(-2f * Math.PI.toFloat() * hz / sampleRate)
                 mixRamp = loOperator(10f)   // ~16 ms time constant — fast enough to feel instant, slow enough not to click
-                // RBJ audio-EQ cookbook, Q = 1/√2 (Butterworth per stage).
-                fun biquad(stage: Int, fcHz: Float, highPass: Boolean) {
-                    val w0 = 2f * Math.PI.toFloat() * fcHz / sampleRate
-                    val alpha = kotlin.math.sin(w0) / (2f * 0.70710678f)
-                    val cos = kotlin.math.cos(w0)
-                    val (b0, b1, b2) = if (highPass)
-                        Triple((1f + cos) / 2f, -(1f + cos), (1f + cos) / 2f)
-                    else
-                        Triple((1f - cos) / 2f, 1f - cos, (1f - cos) / 2f)
-                    val a0 = 1f + alpha; val a1 = -2f * cos; val a2 = 1f - alpha
-                    val c = bqCoeffs[stage]
-                    c[0] = b0 / a0; c[1] = b1 / a0; c[2] = b2 / a0; c[3] = a1 / a0; c[4] = a2 / a0
-                    bqState[stage].fill(0f)
-                }
-                biquad(0, 120f, highPass = true); biquad(1, 120f, highPass = true)
-                biquad(2, 9000f, highPass = false); biquad(3, 9000f, highPass = false)
+                // RBJ audio-EQ cookbook, Q = 1/√2 (Butterworth per stage) — see applyBand().
+                applyBand(DEFAULT_HP_HZ, DEFAULT_LP_HZ)
+                for (s in bqState) s.fill(0f)
+                for (i in DET_EDGES.indices) detAlpha[i] = loOperator(DET_EDGES[i])
+                detLpMid.fill(0f); detLpSide.fill(0f)
+                detAccMid.fill(0f); detAccSide.fill(0f); detProfile.fill(0f)
+                detProfileInit = false; detWinCount = 0; detWinsSinceEval = 0
+                detWinTarget = (sampleRate / 20).coerceAtLeast(256)   // ~50 ms windows
+                samplesSinceRetune = Long.MAX_VALUE / 2
                 bandEnv = 0f; midEnv = 0f
                 inputAudioFormat
             }
@@ -130,7 +168,9 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
                 val mid = 0.5f * (l + r)
                 val side = 0.5f * (l - r)
                 val band = bandPass(mid)
-                val midOut = mid - smoothedMix * voiceScale(band, mid) * band
+                val vs = voiceScale(band, mid)
+                feedDetector(mid, side)
+                val midOut = mid - smoothedMix * vs * band
                 fout.put(softClip(midOut + side))
                 fout.put(softClip(midOut - side))
             }
@@ -143,7 +183,9 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
                 val mid = 0.5f * (l + r)
                 val side = 0.5f * (l - r)
                 val band = bandPass(mid)
-                val midOut = mid - smoothedMix * voiceScale(band, mid) * band
+                val vs = voiceScale(band, mid)
+                feedDetector(mid, side)
+                val midOut = mid - smoothedMix * vs * band
                 sout.put((softClip(midOut + side) * 32767f).toInt().toShort())
                 sout.put((softClip(midOut - side) * 32767f).toInt().toShort())
             }
@@ -184,6 +226,94 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
         // click-free across the flush.
         for (s in bqState) s.fill(0f)
         bandEnv = 0f; midEnv = 0f
+        // Fresh detector + wide default band for the incoming track; it re-narrows within a
+        // few seconds of singing.
+        detLpMid.fill(0f); detLpSide.fill(0f)
+        detAccMid.fill(0f); detAccSide.fill(0f); detProfile.fill(0f)
+        detProfileInit = false; detWinCount = 0; detWinsSinceEval = 0
+        samplesSinceRetune = Long.MAX_VALUE / 2
+        applyBand(DEFAULT_HP_HZ, DEFAULT_LP_HZ)
+    }
+
+    /**
+     * One sample of detector input: update the mid/side one-pole LPs at [DET_EDGES] and the
+     * per-sub-band energy accumulators. Every ~50 ms window, if a voice is singing (timed-lyric
+     * sung-span hint from the player, else the voice-likelihood ratio), fold the window's
+     * centre-only energy (`sqrt(mid) − sqrt(side)` per band) into the slow profile; every ~1 s,
+     * maybe retune the Sing band to the learned range. Only ever called while Sing is processing
+     * audio — pass-through (Sing off) pays none of this.
+     */
+    private fun feedDetector(mid: Float, side: Float) {
+        samplesSinceRetune++
+        for (e in DET_EDGES.indices) {
+            val a = detAlpha[e]
+            detLpMid[e] += a * (mid - detLpMid[e])
+            detLpSide[e] += a * (side - detLpSide[e])
+        }
+        for (b in 0 until BANDS) {
+            val bm = detLpMid[b] - detLpMid[b + 1]
+            val bs = detLpSide[b] - detLpSide[b + 1]
+            detAccMid[b] += bm * bm
+            detAccSide[b] += bs * bs
+        }
+        if (++detWinCount < detWinTarget) return
+        detWinCount = 0
+        val learning = when (sungNow) {
+            true -> true
+            false -> false
+            null -> {
+                val ratio = bandEnv / (midEnv + 1e-6f)
+                ((ratio - 0.35f) / 0.40f) > 0.25f
+            }
+        }
+        if (learning) {
+            val inv = 1f / detWinTarget
+            for (b in 0 until BANDS) {
+                val centre = (kotlin.math.sqrt(detAccMid[b] * inv) -
+                    kotlin.math.sqrt(detAccSide[b] * inv)).coerceAtLeast(0f)
+                if (!detProfileInit) detProfile[b] = centre
+                else detProfile[b] += PROFILE_ALPHA * (centre - detProfile[b])
+            }
+            detProfileInit = true
+        }
+        detAccMid.fill(0f); detAccSide.fill(0f)
+        if (++detWinsSinceEval >= EVAL_WINDOWS) {
+            detWinsSinceEval = 0
+            maybeRetuneBand()
+        }
+    }
+
+    /**
+     * Aim the Sing band at the learned vocal range: bands whose centre profile exceeds
+     * [ACTIVE_REL] of the peak define the range; the corners get one band of margin each side,
+     * clamped to sane limits. Retunes at most every ~3 s and only on a >25 % corner move
+     * (hysteresis), so the band settles instead of pumping with the music.
+     */
+    private fun maybeRetuneBand() {
+        if (!detProfileInit) return
+        if (samplesSinceRetune < RETUNE_MIN_SAMPLES_PER_SEC * 3 * sampleRate) return
+        var peak = 0f
+        for (v in detProfile) if (v > peak) peak = v
+        if (peak <= 1e-6f) return
+        var loIdx = -1; var hiIdx = -1
+        for (b in 0 until BANDS) {
+            if (detProfile[b] > peak * ACTIVE_REL) {
+                if (loIdx < 0) loIdx = b
+                hiIdx = b
+            }
+        }
+        if (loIdx < 0) return
+        var targetHp = DET_EDGES[maxOf(0, loIdx - 1)]
+        var targetLp = DET_EDGES[minOf(BANDS, hiIdx + 2)]
+        targetHp = targetHp.coerceIn(80f, 800f)
+        targetLp = targetLp.coerceIn(2400f, 14000f)
+        if (targetLp < targetHp * 3f) targetLp = targetHp * 3f
+        val moved = targetHp > curHpHz * 1.25f || targetHp < curHpHz / 1.25f ||
+            targetLp > curLpHz * 1.25f || targetLp < curLpHz / 1.25f
+        if (!moved) return
+        applyBand(targetHp, targetLp)
+        samplesSinceRetune = 0
+        logger?.invoke("SING", "vocal range ~${targetHp.toInt()}Hz-${targetLp.toInt()}Hz — Sing band narrowed")
     }
 
     /**
@@ -213,9 +343,22 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
         @Volatile var mix: Float = 1.0f
         /** Live-log sink (tag, msg). Wired to NetworkLog by the player. */
         @Volatile var logger: ((String, String) -> Unit)? = null
+        /** Sung-span hint from the player (timed lyrics): true while a lyric line is being sung,
+         *  false between lines, null when the lyrics carry no usable timings. The range detector
+         *  only learns while this is true (or, when null, while the voice-likelihood ratio fires). */
+        @Volatile var sungNow: Boolean? = null
 
         private const val MIX_EPSILON = 0.001f   // below this the ramp is settled → true pass-through
         private const val KNEE = 0.85f           // soft-limiter threshold, mirrors GainProcessor
         private const val VOICE_FLOOR = 0.5f     // min attenuation scale when no voice is detected
+        private const val DEFAULT_HP_HZ = 120f
+        private const val DEFAULT_LP_HZ = 9000f
+        // Detector sub-band edges (Hz): BANDS bands between consecutive edges.
+        private val DET_EDGES = floatArrayOf(100f, 200f, 400f, 800f, 1600f, 3200f, 6400f, 12000f)
+        private const val BANDS = 7
+        private const val PROFILE_ALPHA = 0.03f    // per 50 ms window → ~1.7 s time constant
+        private const val ACTIVE_REL = 0.30f       // band counts as "vocal" above 30 % of peak profile
+        private const val EVAL_WINDOWS = 20        // evaluate a retune ~every 1 s of windows
+        private const val RETUNE_MIN_SAMPLES_PER_SEC = 3
     }
 }

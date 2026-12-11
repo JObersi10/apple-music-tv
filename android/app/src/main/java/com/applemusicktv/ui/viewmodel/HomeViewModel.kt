@@ -86,11 +86,13 @@ class HomeViewModel @Inject constructor(
     private fun startPeriodicRefresh() {
         viewModelScope.launch {
             while (true) {
-                kotlinx.coroutines.delay(300_000)              // 5 min — the 20s poll churned the screen
+                // Fast 20s retry ONLY while Home has no good (personalized) feed yet — keep trying to
+                // load it. Once a personalized feed is up, drop to a lazy 5-min check so the screen
+                // stops churning under you.
+                val needy = !_state.value.sections.isPersonalized()
+                kotlinx.coroutines.delay(if (needy) 20_000 else 300_000)
                 if (loadJob?.isActive == true) continue        // don't race a foreground load
-                // Nothing to self-heal once a good personalized feed is already showing — skip the
-                // network entirely so Home stops refreshing under you. Only a non-personalized
-                // fallback keeps polling (waiting for recommendations to recover).
+                // Good feed already showing → nothing to self-heal; skip the network this tick.
                 if (_state.value.sections.isPersonalized()) continue
                 val r = repo.getHome().getOrNull() ?: continue
                 val secs = r.sections.map { s ->

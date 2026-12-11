@@ -101,7 +101,10 @@ class LyricsAnimator(
         const val SCALE_FREQUENCY = 0.88f
         const val SCALE_DAMPING = 0.64f
         const val Y_OFFSET_FREQUENCY = 1.45f
-        const val Y_OFFSET_DAMPING = 0.4f
+        // Near-critical (was 0.4, badly underdamped): the lift spring overshot and oscillated, which on
+        // a held/slow word's travelling per-letter bump read as the glyphs bobbing "up and down" like
+        // PowerPoint. Higher damping = a smooth rise that settles without the bounce.
+        const val Y_OFFSET_DAMPING = 0.82f
         const val GLOW_FREQUENCY = 1.18f
         // Critically damped: an under-damped glow spring (was 0.56) undershot past 0 on a fast
         // drop and sprang back, which read as a blink on slow/held words. ~1.0 settles with no ring.
@@ -639,6 +642,12 @@ class LyricsAnimator(
         }
 
         val wordDuration = word.endMs - word.startMs
+        // Continuous travelling position in letter units (0..letters.size): the active letter's
+        // index plus its fractional progress. The emphasis bump/glow below keys off THIS instead
+        // of the integer active index + sawtooth percentage — with the integer, a held (slow)
+        // word's swell/glow hopped discretely letter-to-letter (a PowerPoint feel on that word
+        // while the rest of the display glided); with the continuous position it sweeps smoothly.
+        val letterPos = if (activeLetterIndex >= 0) activeLetterIndex + activeLetterPercentage else -1f
         // Whole-word glow (full mode): a letter-group word is always a held/slow word (only those get
         // split into letters), so while it's the active word EVERY letter glows at a steady full level
         // for the word's whole duration — the spring ramps it in at the start and the Sung branch fades
@@ -656,10 +665,15 @@ class LyricsAnimator(
             var targetGlow = glowSpline.at(0f)
 
             if (activeLetterIndex != -1) {
+                // This letter's own continuous phase: 0 at its slice's start, 0→1 across the
+                // slice, 1 after it. Full mode keys its splines off this instead of the active
+                // letter's sawtooth percentage (which reset 1→0 at every boundary — the hop).
+                val u = letterPos - k.toFloat()
+                val localPct = u.coerceIn(0f, 1f)
                 // Simple mode blends by whole-word progress with strength multipliers; full mode
                 // by the active letter's own progress.
                 val percentageCount = if (simple)
-                    progress(processedPosition, word.startMs, word.endMs) else activeLetterPercentage
+                    progress(processedPosition, word.startMs, word.endMs) else localPct
                 val longer = wordDuration > SIMPLE_LETTER_LONGER_THAN_MS
                 val scaleMult = if (simple) (if (longer) SIMPLE_LONGER_SCALE else SIMPLE_SHORTER_SCALE) else 1f
                 val yOffMult = if (simple) (if (longer) SIMPLE_LONGER_Y_OFFSET else SIMPLE_SHORTER_Y_OFFSET) else 1f
@@ -673,7 +687,10 @@ class LyricsAnimator(
                 val restingYOffset = letterYOffsetSpline.at(0f)
                 val restingGlow = glowSpline.at(0f)
 
-                val distance = abs(k - activeLetterIndex).toFloat()
+                // Continuous distance from this letter's centre (u=0.5) to the travelling
+                // point: 0 mid-slice, 0.5 at slice edges, growing smoothly into neighbours —
+                // replaces the integer letter distance that stepped the falloff per letter.
+                val distance = abs(u - 0.5f)
                 val falloff = (1f / (1f + distance.pow(2.8f))).coerceAtLeast(0f)
                 val glowFalloff = (1f / (1f + distance * 0.9f)).coerceAtLeast(0f)
 

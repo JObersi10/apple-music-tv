@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -100,9 +101,13 @@ fun ArtistDetailScreenV2(
         // Hero sizes to the viewport instead of a fixed TV height, so on a phone (short/portrait) or a
         // wide-but-short window it doesn't swallow the whole screen before the shelves. Clamped so it
         // still reads as a full-bleed banner on a big TV.
-        val backdropH = (maxHeight * 0.60f).coerceIn(300.dp, 560.dp)
-        val overlayH = backdropH + 40.dp
-        val heroItemH = (backdropH - 90.dp).coerceAtLeast(240.dp)
+        // Immersive Apple-TV hero: the photo + controls fill the WHOLE viewport, so opening the artist
+        // (focus on the hero buttons) shows the full, bright image with NO songs in view. Pressing Down
+        // scrolls Top Songs up into view and the scroll-driven dim takes over. Hero item = full height →
+        // the shelves sit just below the fold.
+        val backdropH = (maxHeight * 0.88f).coerceIn(360.dp, 820.dp)
+        val overlayH = maxHeight
+        val heroItemH = maxHeight
         // Artist photo as a FIXED backdrop behind the scroll — flush to the very top (no black border),
         // filling from y=0 so there is no gap. A base gradient fades it into the page; a scroll-driven
         // black overlay dims it as you move down.
@@ -116,10 +121,19 @@ fun ArtistDetailScreenV2(
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 alignment = Alignment.TopCenter,
-                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(backdropH),
+                // Subtle Ken-Burns zoom as you scroll into the songs — the hero feels alive, not static.
+                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(backdropH)
+                    .graphicsLayer { val s = 1f + 0.06f * darkFrac; scaleX = s; scaleY = s },
             )
+            // Keep the top/middle of the photo bright; only the bottom fades to the page so the name +
+            // controls stay readable over it. (Full-viewport hero, so the ramp lives in the lower third.)
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(overlayH).background(
-                Brush.verticalGradient(listOf(Color(0x00000000), Color(0x33000000), AmTokens.Color.Background)),
+                Brush.verticalGradient(
+                    0.0f to Color(0x00000000),
+                    0.52f to Color(0x00000000),
+                    0.74f to Color(0x55000000),
+                    1.0f to AmTokens.Color.Background,
+                ),
             ))
             // Extra dim that grows with scroll — bright at top, darker going down.
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(overlayH)
@@ -135,7 +149,7 @@ fun ArtistDetailScreenV2(
         item {
             Box(Modifier.fillMaxWidth().height(heroItemH)) {
                 Column(
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 20.dp),
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 48.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(state.name, fontSize = 44.sp, fontWeight = FontWeight.Bold, color = Color.White,

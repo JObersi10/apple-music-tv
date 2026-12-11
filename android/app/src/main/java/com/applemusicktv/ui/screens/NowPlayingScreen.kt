@@ -259,12 +259,18 @@ fun NowPlayingScreen(
             val guestToken by playerVm.guestQueuePrefs.token.collectAsState()
             val accent = rememberArtworkPalette(song.artworkUrl(256), seed = song.id).firstOrNull() ?: Color(0xFFFA233B)
             if (guestToken.isNotBlank()) {
-                GuestCornerQr(
+                // Fade the QR out in screensaver mode so it doesn't sit on the clean art.
+                val qrAlpha by animateFloatAsState(
+                    targetValue = if (screensaverOn) 0f else 1f,
+                    animationSpec = tween(600), label = "guestQrAlpha",
+                )
+                if (qrAlpha > 0.01f) GuestCornerQr(
                     url = "${playerVm.guestServerUrl()}/guest?t=$guestToken",
                     accent = accent,
                     // Top-LEFT corner, sized SHORT so the whole card sits ABOVE the cover's top edge
                     // (even in idle where the cover grows + rides highest) — clears the art with margin.
-                    modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 6.dp),
+                    modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 6.dp)
+                        .graphicsLayer { alpha = qrAlpha },
                 )
             }
         }
@@ -272,12 +278,14 @@ fun NowPlayingScreen(
         val playFocus = remember { FocusRequester() }
         // The lyrics panel (Canvas) is one focusable surface, not a focusable-per-line list — this
         // requester lets it receive D-pad focus so up/down can select a line and OK can seek.
-        val moreFocus = remember { FocusRequester() }
-        val nextBtnFocus = remember { FocusRequester() }
-        val clusterLyricsFocus = remember { FocusRequester() }
-        val clusterAddFocus = remember { FocusRequester() }
-        val clusterInfoFocus = remember { FocusRequester() }
         val lyricsFocus = remember { FocusRequester() }
+        // Bottom-right Lyrics/Queue switcher focus chain (see the switcher block below): geometric
+        // D-pad search would send Right-from-Next straight into the lyrics panel, so Next → switcher
+        // are chained explicitly instead.
+        val nextBtnFocus = remember { FocusRequester() }
+        val moreFocus = remember { FocusRequester() }
+        val switchLyricsFocus = remember { FocusRequester() }
+        val switchQueueFocus = remember { FocusRequester() }
         // When the chrome hides for idle, park focus back on the play/pause button (after the fade), so
         // the moment you wake it the centre control is the highlighted one — not wherever you'd left it.
         LaunchedEffect(chromeVisible) {
@@ -512,7 +520,7 @@ fun NowPlayingScreen(
                         singMix = state.singMix,
                         onChange = { playerVm.setSingMix(it) },
                         exitFocus = playFocus,
-                        modifier = Modifier.align(Alignment.CenterEnd).offset(x = 62.dp)
+                        modifier = Modifier.align(Alignment.CenterEnd).offset(x = 48.dp)
                             .graphicsLayer { alpha = chromeAlpha },
                     )
                 }
@@ -549,7 +557,7 @@ fun NowPlayingScreen(
                         onClick = { playerVm.logAction("MENU options open"); showOptionsMenu = true; showSleepSubmenu = false },
                         shape = RoundedCornerShape(50),
                         containerColor = Color(0x1AFFFFFF), focusedColor = Color(0x33FFFFFF),
-                        modifier = Modifier.align(Alignment.CenterEnd).size(32.dp).focusRequester(moreFocus).graphicsLayer { alpha = chromeAlpha },
+                        modifier = Modifier.align(Alignment.CenterEnd).focusRequester(moreFocus).size(32.dp).graphicsLayer { alpha = chromeAlpha },
                     ) { Box(Modifier.fillMaxSize(), Alignment.Center) {
                         androidx.compose.foundation.Canvas(Modifier.size(18.dp)) {
                             val r = size.minDimension * 0.07f
@@ -633,13 +641,12 @@ fun NowPlayingScreen(
                         large = true,
                         modifier = Modifier.focusRequester(playFocus),
                     )
-                    TransportButton(TransportIcon.Next, onClick = playerVm::next, modifier = Modifier.focusRequester(nextBtnFocus).focusProperties { right = if (state.lyrics.isNotEmpty()) clusterLyricsFocus else clusterAddFocus })
-                    // Google TV and most non-Fire remotes have no Menu key, so the
-                    // queue/lyrics toggle needs a control of its own. Fire TV keeps
-                    // using Menu and doesn't need the extra button.
-                    if (com.applemusicktv.util.TvDevice.needsOnScreenMenuToggle(LocalContext.current, playerVm.remoteOverride())) {
-                        TransportButton(TransportIcon.Panel, onClick = { playerVm.logAction("MENU queue/lyrics panel open"); navVm.toggleQueuePanel() })
-                    }
+                    TransportButton(TransportIcon.Next, onClick = playerVm::next,
+                        modifier = Modifier.focusRequester(nextBtnFocus)
+                            .focusProperties { right = if (showQueue) switchQueueFocus else switchLyricsFocus })
+                    // The queue/lyrics toggle now lives in the bottom-right switcher (below) on every
+                    // device — it doubles as the Menu control for Google TV / non-Fire remotes that
+                    // have no Menu key. No inline transport button needed.
                 }
 
                 // ⋯ options dialog
@@ -648,8 +655,8 @@ fun NowPlayingScreen(
                         val menuFocus = remember { FocusRequester() }
                         LaunchedEffect(showSleepSubmenu) { kotlinx.coroutines.delay(100); runCatching { menuFocus.requestFocus() } }
                         Column(
-                            Modifier.width(280.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF1C1C1E)).padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            Modifier.width(300.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF1C1C1E)).padding(vertical = 8.dp, horizontal = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
                         ) {
                             if (showSleepSubmenu) {
                                 NpMenuItem("Back", Modifier.focusRequester(menuFocus), icon = Glyph.BACK) { showSleepSubmenu = false }
@@ -660,11 +667,9 @@ fun NowPlayingScreen(
                                     NpMenuItem("$min minutes") { playerVm.setSleepTimer(min); showOptionsMenu = false }
                                 }
                             } else {
-                                // Compact toggle strip at the top — Shuffle / Repeat / AutoMix as icon-only
-                                // buttons (state shown by the icon + a filled highlight), plus Love / Dislike.
-                                // Replaces five full-width text rows → far less vertical space.
-                                // Fixed 44dp squares (see NpToggleIcon) — NOT weight(1f): dividing the
-                                // menu width by 5 here vs 3 below made the 2nd row's pills much wider.
+                                // Quick-toggle strip (fixed 44dp squares): Shuffle · Repeat · Love · Dislike.
+                                // Mode toggles (AutoMix / Autoplay / Sing / Sleep) moved into labelled list
+                                // rows below so the menu reads as Apple-style grouped sections.
                                 Row(
                                     Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -674,7 +679,6 @@ fun NowPlayingScreen(
                                         if (state.repeatMode == RepeatMode.One) Glyph.REPEAT_ONE else Glyph.REPEAT,
                                         active = state.repeatMode != RepeatMode.Off, modifier = Modifier,
                                     ) { playerVm.toggleRepeat() }
-                                    NpToggleIcon(Glyph.ADD_TO, active = false, modifier = Modifier) { showAddTo = true; showOptionsMenu = false }
                                     NpToggleIcon(Glyph.HEART, active = npRating == 1, modifier = Modifier) {
                                         val nv = if (npRating == 1) 0 else 1; npRating = nv; playerVm.rateSong(song, nv); showOptionsMenu = false
                                     }
@@ -683,28 +687,28 @@ fun NowPlayingScreen(
                                     }
                                 }
                                 val timerOn = state.sleepAfterSong || state.sleepTimerEndsAt != null
-                                // Second compact row — playback-mode toggles: Sing · Autoplay · Sleep.
-                                Spacer(Modifier.height(4.dp))
-                                Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    // Sing on/off lives here in the ⋯ menu; the amount slider is on
-                                    // the Now Playing screen itself (shown only while Sing is on).
-                                    // AutoMix on/off is the full-width checkmark row below.
-                                    NpToggleIcon(Glyph.MIC_SING, active = state.singEnabled, modifier = Modifier) { playerVm.toggleSing() }
-                                    NpToggleIcon(Glyph.INFINITY, active = state.autoplayEnabled, modifier = Modifier) { playerVm.toggleAutoplay() }
-                                    NpToggleIcon(Glyph.MOON, active = timerOn, modifier = Modifier) { showSleepSubmenu = true }
+                                // ── Lyrics ──
+                                if (state.lyrics.isNotEmpty()) {
+                                    NpMenuDivider()
+                                    NpMenuItem("Full-Screen Lyrics", icon = Glyph.LYRICS) { fullScreenLyrics = true; showOptionsMenu = false }
+                                    NpMenuItem("Translate Lyrics", icon = Glyph.TRANSLATE, checked = state.translateLyrics) { playerVm.toggleTranslateLyrics() }
                                 }
-                                Spacer(Modifier.height(4.dp))
-                                if (state.lyrics.isNotEmpty()) NpMenuItem("Full-Screen Lyrics", icon = Glyph.LYRICS) { fullScreenLyrics = true; showOptionsMenu = false }
-                                if (state.lyrics.isNotEmpty()) NpMenuItem("Translate Lyrics", icon = Glyph.TRANSLATE, checked = state.translateLyrics) { playerVm.toggleTranslateLyrics() }
+                                // ── Playback ──
+                                NpMenuDivider()
                                 NpMenuItem("AutoMix", icon = Glyph.WAND_RAYS, checked = state.autoMixEnabled) { playerVm.toggleAutoMix() }
+                                NpMenuItem("Autoplay", icon = Glyph.INFINITY, checked = state.autoplayEnabled) { playerVm.toggleAutoplay() }
+                                NpMenuItem("Sing", icon = Glyph.MIC_SING, checked = state.singEnabled) { playerVm.toggleSing() }
+                                NpMenuItem("Sleep Timer", icon = Glyph.MOON, checked = timerOn) { showSleepSubmenu = true }
+                                // ── This song ──
+                                NpMenuDivider()
+                                NpMenuItem("Add to Playlist", icon = Glyph.ADD_TO) { showAddTo = true; showOptionsMenu = false }
                                 NpMenuItem("Get Info", icon = Glyph.INFO) { playerVm.logAction("MENU get-info open"); showGetInfo = true; showOptionsMenu = false }
-                                if (guestEnabled) NpMenuItem("Guest Queue", icon = Glyph.QUEUE) { playerVm.logAction("MENU guest-queue open"); showGuestQueue = true; showOptionsMenu = false }
-                                NpMenuItem("Start Screensaver", icon = Glyph.MUSIC_NOTE_TV) { lastInteractionMs = System.currentTimeMillis(); screensaverOn = true; showOptionsMenu = false }
                                 if (song.artistId != null) NpMenuItem("Go to Artist", icon = Glyph.ARTIST) { onArtistClick(song.artistId); showOptionsMenu = false }
                                 if (song.albumId != null) NpMenuItem("Go to Album", icon = Glyph.ALBUM) { onAlbumClick(song.albumId); showOptionsMenu = false }
+                                // ── More ──
+                                NpMenuDivider()
+                                if (guestEnabled) NpMenuItem("Guest Queue", icon = Glyph.QUEUE) { playerVm.logAction("MENU guest-queue open"); showGuestQueue = true; showOptionsMenu = false }
+                                NpMenuItem("Start Screensaver", icon = Glyph.MUSIC_NOTE_TV) { lastInteractionMs = System.currentTimeMillis(); screensaverOn = true; showOptionsMenu = false }
                             }
                         }
                     }
@@ -938,32 +942,26 @@ fun NowPlayingScreen(
         }
             }
         } }
-        // EXPERIMENT (revertible): bottom-right cluster — Lyrics expand / Add / Info.
-        // Sits in dead space under the lyrics panel; the Next->cluster->more focus chain is
-        // explicit (requesters at playFocus) so Right from transport can't fall into lyrics.
-        // Revert = delete this block + the 5 requesters + the Next/More focus modifications.
-        if (!screensaverOn && chromeAlpha > 0.02f) {
-            Row(
-                Modifier.align(Alignment.BottomEnd).padding(end = 52.dp, bottom = 84.dp)
+        // Bottom-right Lyrics / Queue switcher (Apple-style): two small, borderless, low-opacity icon
+        // buttons — quote-bubble = Lyrics, list = Queue. The active view's button is a filled light
+        // tile with a dark icon; the other is a dim ghost glyph. This is also the Menu control for
+        // Google TV / non-Fire remotes with no Menu key, and shows on Fire TV too. Fades with chrome.
+        if (npMode == 0 && chromeAlpha > 0.02f) {
+            val hasLyrics = state.lyrics.isNotEmpty()
+            Box(
+                Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 18.dp)
                     .graphicsLayer { alpha = chromeAlpha },
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (state.lyrics.isNotEmpty()) {
-                    NpToggleIcon(Glyph.LYRICS, active = false,
-                        modifier = Modifier.focusRequester(clusterLyricsFocus).focusProperties {
-                            left = nextBtnFocus; right = clusterAddFocus
-                        }) { playerVm.logAction("CLUSTER fullscreen-lyrics open"); fullScreenLyrics = true }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (hasLyrics) NpSwitchButton(
+                        Glyph.LYRICS, active = !showQueue, focus = switchLyricsFocus,
+                        leftFocus = nextBtnFocus, rightFocus = switchQueueFocus,
+                    ) { playerVm.logAction("SWITCH lyrics"); if (showQueue) navVm.toggleQueuePanel() }
+                    NpSwitchButton(
+                        Glyph.QUEUE, active = showQueue, focus = switchQueueFocus,
+                        leftFocus = if (hasLyrics) switchLyricsFocus else nextBtnFocus, rightFocus = moreFocus,
+                    ) { playerVm.logAction("SWITCH queue"); if (!showQueue) navVm.toggleQueuePanel() }
                 }
-                NpToggleIcon(Glyph.ADD_TO, active = false,
-                    modifier = Modifier.focusRequester(clusterAddFocus).focusProperties {
-                        left = if (state.lyrics.isNotEmpty()) clusterLyricsFocus else nextBtnFocus
-                        right = clusterInfoFocus
-                    }) { playerVm.logAction("CLUSTER add-to open"); showAddTo = true }
-                NpToggleIcon(Glyph.INFO, active = false,
-                    modifier = Modifier.focusRequester(clusterInfoFocus).focusProperties {
-                        left = clusterAddFocus; right = moreFocus
-                    }) { playerVm.logAction("CLUSTER get-info open"); showGetInfo = true }
             }
         }
         // Touch-to-wake: while the chrome is auto-hidden, the transport buttons are invisible but a tap
@@ -1251,7 +1249,7 @@ private fun SingAmountSlider(
     modifier: Modifier = Modifier,
     exitFocus: FocusRequester? = null,
 ) {
-    // Vertical pill (50x110dp) sitting right of the cover: red fill from the bottom,
+    // Vertical pill (36x110dp) sitting right of the cover: red fill from the bottom,
     // white thumb at the current value, mic glyph on top, percent at the bottom.
     // D-pad Up/Down steps the amount while focused (same 0.1 step as the old horizontal one).
     var focused by remember { mutableStateOf(false) }
@@ -1267,9 +1265,10 @@ private fun SingAmountSlider(
         if (exitFocus != null) runCatching { exitFocus.requestFocus() } else focusManager.clearFocus()
     }
     Column(
-        modifier = modifier.size(50.dp, 110.dp)
+        modifier = modifier.size(36.dp, 110.dp)
             .clip(RoundedCornerShape(18.dp))
-            .background(Color(0x26FFFFFF))
+            // Pill lightens clearly on focus/hover (highlight), a touch more while editing.
+            .background(if (editing) Color(0x66FFFFFF) else if (focused) Color(0x59FFFFFF) else Color(0x26FFFFFF))
             .border(2.dp, if (editing) Color(0xFFFA233B) else if (focused) Color.White else Color.Transparent, RoundedCornerShape(18.dp))
             .onSizeChanged { boxH = it.height.coerceAtLeast(1) }
             .focusable()
@@ -2043,7 +2042,16 @@ private fun DynamicBackground(artworkUrlTemplate: String?, songKey: String, appl
     // snapshot the drift phase and read that in the draw instead of the live State, so the draw phase
     // isn't invalidated 60×/sec. Beat energy/bands settle to 0 on their own (and Reduce Motion zeroes
     // them below, so the orbs hold completely still).
-    val moving = playing && !reduceMotion
+    // Debounce `playing`: a skip/buffer gap drops isPlaying for a fraction of a second, which used to
+    // freeze the drift to a snapshot — but the InfiniteTransition keeps advancing underneath, so
+    // unfreezing SNAPPED the orbs to the live phase (read as the orbs "resetting" on every skip). Only
+    // a sustained pause (>1.5s) actually freezes them now, so skips stay perfectly continuous.
+    var stablePlaying by remember { mutableStateOf(playing) }
+    LaunchedEffect(playing) {
+        if (playing) stablePlaying = true
+        else { kotlinx.coroutines.delay(1500); if (!playing) stablePlaying = false }
+    }
+    val moving = stablePlaying && !reduceMotion
     val frozen = remember { floatArrayOf(0f, 0f, 0f, 0f) }
     LaunchedEffect(moving) {
         if (!moving) { frozen[0] = t1s.value; frozen[1] = t2s.value; frozen[2] = t3s.value; frozen[3] = t4s.value }
@@ -2833,18 +2841,7 @@ private fun QueuePanel(
                         if (leftFocus != null) m.focusProperties { left = leftFocus } else m
                     },
                 ) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            if (isMoving) "⠿" else "${idx + 1}",
-                            style = TextStyle(fontSize = 11.sp, color = if (isMoving || isCurrent) Color(0xFFFA233B) else Color(0xFFC8C8C8), shadow = QueueTextShadow),
-                            modifier = Modifier.width(20.dp),
-                        )
-                        Column(Modifier.weight(1f)) {
-                            Text(song.title + if (song.isMusicVideo) " (MV)" else "", style = TextStyle(fontSize = 13.sp, color = Color.White, shadow = QueueTextShadow, fontWeight = if (isCurrent) FontWeight.Medium else FontWeight.Normal), maxLines = 1)
-                            Text(song.artistName, style = TextStyle(fontSize = 11.sp, color = Color(0xFFCFCFCF), shadow = QueueTextShadow), maxLines = 1)
-                        }
-                        Text(song.durationFormatted, style = TextStyle(fontSize = 11.sp, color = Color(0xFFCFCFCF), shadow = QueueTextShadow))
-                    }
+                    QueueRow(song = song, trailing = song.durationFormatted, moving = isMoving)
                 }
             }
             if (userQueue.isNotEmpty()) {
@@ -2863,18 +2860,59 @@ private fun QueuePanel(
                             if (leftFocus != null) m.focusProperties { left = leftFocus } else m
                         },
                     ) {
-                        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("◆", fontSize = 9.sp, color = Color(0xFFFA233B), modifier = Modifier.width(20.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(song.title + if (song.isMusicVideo) " (MV)" else "", style = TextStyle(fontSize = 13.sp, color = Color.White, shadow = QueueTextShadow), maxLines = 1)
-                                Text(song.artistName, style = TextStyle(fontSize = 11.sp, color = Color(0xFFCFCFCF), shadow = QueueTextShadow), maxLines = 1)
-                            }
-                            Text(song.durationFormatted, style = TextStyle(fontSize = 11.sp, color = Color(0xFFCFCFCF), shadow = QueueTextShadow))
-                        }
+                        QueueRow(song = song, trailing = song.durationFormatted, moving = false, guest = true)
                     }
                 }
             }
         }
+    }
+}
+
+/**
+ * One queue row (Apple-style): album thumbnail · title + artist · trailing (duration). No index
+ * number — the thumbnail carries identity. While [moving], the thumbnail is replaced by a red drag
+ * handle (⠿) so you see which song you're repositioning. [guest] tints the handle/accent red.
+ */
+@Composable
+private fun QueueRow(song: com.applemusicktv.data.model.Song, trailing: String, moving: Boolean, guest: Boolean = false) {
+    Row(
+        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            Modifier.size(46.dp).clip(RoundedCornerShape(8.dp))
+                .background(if (moving) Color(0x33FA233B) else Color(0x1AFFFFFF)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (moving) {
+                Text("⠿", fontSize = 18.sp, color = Color(0xFFFA233B))
+            } else {
+                AsyncImage(
+                    model = song.artworkUrl(96),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (guest) Box(
+                    Modifier.align(Alignment.TopStart).padding(3.dp).size(7.dp)
+                        .clip(RoundedCornerShape(4.dp)).background(Color(0xFFFA233B)),
+                )
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                song.title + if (song.isMusicVideo) " (MV)" else "",
+                style = TextStyle(fontSize = 14.sp, color = Color.White, shadow = QueueTextShadow, fontWeight = FontWeight.Medium),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                song.artistName,
+                style = TextStyle(fontSize = 12.sp, color = Color(0xFFB8B8B8), shadow = QueueTextShadow),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(trailing, style = TextStyle(fontSize = 12.sp, color = Color(0xFF9A9A9A), shadow = QueueTextShadow))
     }
 }
 
@@ -2987,6 +3025,15 @@ private fun NpMenuItem(
                 com.applemusicktv.ui.components.Glyph.CHECK, size = 14.dp, color = Color(0xFFFA233B))
         }
     }
+}
+
+/** Hairline section divider for the ⋯ menu — inset from the edges, Apple-style. */
+@Composable
+private fun NpMenuDivider() {
+    Box(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp)
+            .height(1.dp).background(Color(0x14FFFFFF)),
+    )
 }
 
 /**
@@ -3186,6 +3233,44 @@ private fun MixingPill(reduceMotion: Boolean, fade: Float = 1f) {
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
+/**
+ * One button of the bottom-right Lyrics/Queue switcher: small, borderless. The active view's button
+ * is a filled light tile with a dark glyph; the inactive one is a dim ghost glyph on nothing. Focus
+ * neighbours are explicit (see the switcher block) so the D-pad chain is Next → switcher → ⋯ and
+ * never falls into the lyrics panel.
+ */
+@Composable
+private fun NpSwitchButton(
+    glyph: Glyph,
+    active: Boolean,
+    focus: FocusRequester,
+    leftFocus: FocusRequester? = null,
+    rightFocus: FocusRequester? = null,
+    onClick: () -> Unit,
+) {
+    AmClickBox(
+        onClick = onClick,
+        modifier = Modifier.size(36.dp).focusRequester(focus)
+            .focusProperties {
+                if (leftFocus != null) left = leftFocus
+                if (rightFocus != null) right = rightFocus
+            },
+        shape = RoundedCornerShape(12.dp),
+        // Active = filled light tile (selected, like Apple's); inactive = nothing (just the dim glyph).
+        containerColor = if (active) Color(0x4DFFFFFF) else Color.Transparent,
+        focusedColor = if (active) Color(0x66FFFFFF) else Color(0x29FFFFFF),
+        focusedScale = 1.08f,
+    ) {
+        Box(Modifier.fillMaxSize(), Alignment.Center) {
+            com.applemusicktv.ui.components.Icon(
+                glyph, size = 17.dp,
+                // Dark glyph on the light active tile; dim white ghost when inactive.
+                color = if (active) Color(0xFF17171A) else Color(0x8CFFFFFF),
+            )
+        }
+    }
+}
+
 @Composable
 private fun NpToggleIcon(
     glyph: com.applemusicktv.ui.components.Glyph,
