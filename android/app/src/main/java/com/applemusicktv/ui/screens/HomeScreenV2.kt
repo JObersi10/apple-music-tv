@@ -101,7 +101,12 @@ fun HomeScreenV2(
 private val CenteredBringIntoViewSpec = object : androidx.compose.foundation.gestures.BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
         val target = (containerSize - size) * 0.32f
-        return offset - target
+        val d = offset - target
+        // Deadzone: moving horizontally between cards re-fires bringIntoView every frame as the focused
+        // card's 1.06 scale animates (its rect grows/shifts), and the column chased it — that was the
+        // "parabola" wobble. Ignore small corrections (focus-scale jitter) so the column only moves for
+        // real row-to-row navigation, not while a card is just scaling in place.
+        return if (kotlin.math.abs(d) < containerSize * 0.12f) 0f else d
     }
 }
 

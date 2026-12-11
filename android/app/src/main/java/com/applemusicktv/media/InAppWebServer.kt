@@ -82,6 +82,8 @@ class InAppWebServer @Inject constructor(
     @Volatile var guestPlayNext: ((com.applemusicktv.data.model.Song) -> Unit)? = null
     @Volatile var guestMoveUserQueue: ((from: Int, to: Int) -> Unit)? = null
     @Volatile var guestTogglePlayPause: (() -> Unit)? = null
+    @Volatile var guestPlayUserQueue: ((index: Int) -> Unit)? = null
+    @Volatile var guestJumpMainQueue: ((offset: Int) -> Unit)? = null
     @Volatile var guestStateProvider: (() -> GuestSnapshot)? = null
 
     /** Read-only view of playback for the guest page (now-playing + the guest-managed queue). */
@@ -90,7 +92,8 @@ class InAppWebServer @Inject constructor(
         val nowArtist: String?,
         val nowArtworkUrl: String?,
         val isPlaying: Boolean,
-        val queue: List<com.applemusicktv.data.model.Song>,
+        val queue: List<com.applemusicktv.data.model.Song>,          // guest-added "Up Next"
+        val mainQueue: List<com.applemusicktv.data.model.Song> = emptyList(),  // the TV's own upcoming queue
     )
 
     private val wsPrefs = context.getSharedPreferences("webserver_prefs", Context.MODE_PRIVATE)
@@ -281,6 +284,7 @@ class InAppWebServer @Inject constructor(
                 method == "POST" && route == "/guest-add"      -> handleGuestAdd(out, query, body)
                 method == "POST" && route == "/guest-move"     -> handleGuestMove(out, query, body)
                 method == "POST" && route == "/guest-transport" -> handleGuestTransport(out, query, body)
+                method == "POST" && route == "/guest-play"      -> handleGuestPlay(out, query, body)
                 else -> send(out, 404, "text/plain", "Not found")
             }
             out.flush(); socket.close()
@@ -426,6 +430,13 @@ class InAppWebServer @Inject constructor(
                 .put("artworkUrl", s.artworkUrl(200) ?: "")
                 .put("durationMs", s.durationMs))
         }
+        val mainQueue = org.json.JSONArray()
+        snap?.mainQueue?.forEach { s ->
+            mainQueue.put(org.json.JSONObject()
+                .put("id", s.id).put("title", s.title).put("artist", s.artistName)
+                .put("artworkUrl", s.artworkUrl(200) ?: "")
+                .put("durationMs", s.durationMs))
+        }
         val now = snap?.nowTitle?.let {
             org.json.JSONObject().put("title", it).put("artist", snap.nowArtist ?: "")
                 .put("artworkUrl", snap.nowArtworkUrl ?: "")
@@ -435,7 +446,7 @@ class InAppWebServer @Inject constructor(
             .put("level", level.name)
             .put("canAdd", level.canAdd).put("canReorder", level.canReorder)
             .put("canTransport", level.canTransport)
-            .put("now", now).put("queue", queue)
+            .put("now", now).put("queue", queue).put("mainQueue", mainQueue)
             .toString()
     }
 
@@ -493,6 +504,22 @@ class InAppWebServer @Inject constructor(
         send(out, 200, "application/json", "{\"ok\":true}")
     }
 
+    /** Tap-to-play a queued song (Transport level): source=user plays that guest-queue
+     *  item now; source=main jumps the TV queue to that upcoming song, skipping ahead. */
+    private fun handleGuestPlay(out: BufferedOutputStream, query: Map<String, String>, body: String) {
+        if (!guestAuthorized(query)) { guestForbiddenLevel(out, com.applemusicktv.data.GuestLevel.TRANSPORT); return }
+        if (!guestPrefs.level().canTransport) { guestForbiddenLevel(out, com.applemusicktv.data.GuestLevel.TRANSPORT); return }
+        val j = runCatching { org.json.JSONObject(body) }.getOrNull()
+            ?: run { send(out, 400, "application/json", "{\"error\":\"bad json\"}"); return }
+        val idx = j.optInt("index", -1)
+        if (idx < 0) { send(out, 400, "application/json", "{\"error\":\"bad index\"}"); return }
+        val handler = if (j.optString("source") == "main") guestJumpMainQueue else guestPlayUserQueue
+        if (handler == null) { send(out, 503, "application/json", "{\"error\":\"player not ready\"}"); return }
+        handler(idx)
+        addLog("GUEST", "play ${j.optString("source")} idx=$idx")
+        send(out, 200, "application/json", "{\"ok\":true}")
+    }
+
     private fun handleGuestTransport(out: BufferedOutputStream, query: Map<String, String>, body: String) {
         if (!guestAuthorized(query)) { guestForbiddenLevel(out, com.applemusicktv.data.GuestLevel.TRANSPORT); return }
         if (!guestPrefs.level().canTransport) { guestForbiddenLevel(out, com.applemusicktv.data.GuestLevel.TRANSPORT); return }
@@ -515,9 +542,10 @@ class InAppWebServer @Inject constructor(
 <title>Guest Queue</title>
 <style>
 :root{--bg:#000;--card:#161618;--card2:#1f1f22;--line:#262628;--red:#fa233b;--txt:#f2f2f5;--dim:#8e8e93}
-*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-body{background:var(--bg);color:var(--txt);font-family:-apple-system,system-ui,sans-serif;margin:0;padding:0 16px 40px;max-width:640px;margin:auto}
-header{position:sticky;top:0;background:linear-gradient(#000 70%,transparent);padding:18px 0 10px;z-index:5}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+html{-webkit-text-size-adjust:100%}
+body{background:var(--bg);color:var(--txt);font-family:-apple-system,system-ui,sans-serif;margin:0 auto;max-width:640px;padding:0 max(16px,env(safe-area-inset-left)) calc(48px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-right));overscroll-behavior-y:contain}
+header{position:sticky;top:0;background:linear-gradient(#000 78%,transparent);padding:calc(16px + env(safe-area-inset-top)) 0 12px;z-index:5}
 .title{font-size:24px;font-weight:800;letter-spacing:-.3px}
 .title span{color:var(--red)}
 #banner{display:none;margin:8px 0;padding:11px 13px;border-radius:12px;font-size:13px;font-weight:600;line-height:1.4}
@@ -533,16 +561,16 @@ header{position:sticky;top:0;background:linear-gradient(#000 70%,transparent);pa
 input[type=text]{flex:1;min-width:0;padding:14px;border-radius:13px;border:1px solid #333;background:var(--card2);color:#fff;font-size:16px;outline:none}
 input[type=text]:focus{border-color:var(--red)}
 h2{font-size:12px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:var(--dim);margin:22px 2px 8px}
-.row{display:flex;align-items:center;gap:12px;padding:10px 6px;border-radius:12px}
+.row{display:flex;align-items:center;gap:12px;padding:12px 8px;border-radius:12px;min-height:60px}
 .row:active{background:var(--card)}
-.row img{width:48px;height:48px;border-radius:8px;background:#2a2a2e;object-fit:cover;flex-shrink:0}
+.row img{width:50px;height:50px;border-radius:8px;background:#2a2a2e;object-fit:cover;flex-shrink:0}
 .grow{flex:1;min-width:0}
 .t{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .s{font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .acts{display:flex;gap:6px;flex-shrink:0}
-button.pill{padding:9px 13px;border-radius:999px;border:0;background:var(--red);color:#fff;font-size:13px;font-weight:700;cursor:pointer}
+button.pill{padding:11px 15px;border-radius:999px;border:0;background:var(--red);color:#fff;font-size:14px;font-weight:700;cursor:pointer;min-height:44px}
 button.pill.ghost{background:var(--card2);color:#fff}
-button.mv{width:40px;height:40px;border-radius:50%;border:0;background:var(--card2);color:#fff;font-size:17px;cursor:pointer}
+button.mv{width:44px;height:44px;border-radius:50%;border:0;background:var(--card2);color:#fff;font-size:18px;cursor:pointer}
 button:disabled{opacity:.35}
 .empty{color:var(--dim);font-size:14px;padding:14px 6px}
 .qnum{width:22px;text-align:center;color:var(--dim);font-size:13px;font-weight:700;flex-shrink:0}
@@ -555,13 +583,16 @@ button:disabled{opacity:.35}
 <div class=now id=now><div class=grow><div class=na id=nowTxt>Connecting…</div></div></div>
 <div class=search><input type=text id=q placeholder="Search songs to add…" autocomplete=off></div>
 <div id=results></div>
-<h2>Up Next</h2>
+<h2>Guest Queue</h2>
 <div id=queue></div>
+<h2>Up Next</h2>
+<div id=mainq></div>
 <script>
 const T = ${org.json.JSONObject.quote(token)};
 let LV = {canAdd:false,canReorder:false,canTransport:false};
 let dead = false;          // stop polling once the link is expired/off
 let lastQ = '';            // skip DOM rebuild when the queue hasn't changed
+let lastMQ = '';           // same, for the TV's own queue
 const $ = id => document.getElementById(id);
 function esc(s){ return String(s||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 function banner(cls, msg){ const b=$('banner'); b.className=cls||''; b.textContent=msg||''; }
@@ -599,17 +630,19 @@ async function refresh(){
   const tp = $('tp'); if (tp) tp.onclick = async () => { tp.disabled=true; await call('/guest-transport',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'playpause'})}); refresh(); };
   // Queue — rebuild only when it changed (keeps taps from fighting the 2s poll)
   const q = data.queue || [];
-  const sig = JSON.stringify(q.map(s=>s.id)) + data.canReorder;
+  const sig = JSON.stringify(q.map(s=>s.id)) + data.canReorder + data.canTransport;
   if (sig !== lastQ){
     lastQ = sig;
     const box = $('queue'); box.innerHTML = '';
     q.forEach((s,i) => {
       const row = document.createElement('div'); row.className='row';
-      row.innerHTML = '<div class=qnum>'+(i+1)+'</div>'
+      row.innerHTML = '<div class=qnum><span style="color:#fa233b">\u25c6</span> '+(i+1)+'</div>'
         + (s.artworkUrl ? '<img src="'+esc(s.artworkUrl)+'">' : '<img>')
         + '<div class=grow><div class=t>'+esc(s.title)+'</div><div class=s>'+esc(s.artist)+'</div></div>'
         + (data.canReorder ? '<div class=acts><button class=mv data-m="-1" '+(i===0?'disabled':'')+'>↑</button><button class=mv data-m="1" '+(i===q.length-1?'disabled':'')+'>↓</button></div>' : '');
-      row.querySelectorAll('button').forEach(b => b.onclick = async () => {
+      if (data.canTransport){ row.style.cursor='pointer'; row.title='Tap to play now';
+        row.onclick = async () => { row.style.opacity=.5; await call('/guest-play',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:'user',index:i})}); refresh(); }; }
+      row.querySelectorAll('button').forEach(b => b.onclick = async (e) => { e.stopPropagation();
         const to = i + parseInt(b.dataset.m); if (to<0 || to>=q.length) return;
         row.querySelectorAll('button').forEach(x=>x.disabled=true);
         await call('/guest-move',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({from:i,to:to})});
@@ -618,6 +651,23 @@ async function refresh(){
       box.appendChild(row);
     });
     if (!q.length) box.innerHTML = '<div class=empty>Queue is empty — search above to add a song.</div>';
+  }
+  // The TV's own upcoming queue (read-only) — rebuild only when it changed.
+  const mq = data.mainQueue || [];
+  const msig = JSON.stringify(mq.map(s=>s.id)) + data.canTransport;
+  if (msig !== lastMQ){
+    lastMQ = msig;
+    const mbox = $('mainq'); mbox.innerHTML = '';
+    mq.forEach((s,i) => {
+      const row = document.createElement('div'); row.className='row';
+      row.innerHTML = '<div class=qnum>'+(i+1)+'</div>'
+        + (s.artworkUrl ? '<img src="'+esc(s.artworkUrl)+'">' : '<img>')
+        + '<div class=grow><div class=t>'+esc(s.title)+'</div><div class=s>'+esc(s.artist)+'</div></div>';
+      if (data.canTransport){ row.style.cursor='pointer'; row.title='Tap to jump to this song';
+        row.onclick = async () => { row.style.opacity=.5; await call('/guest-play',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:'main',index:i})}); refresh(); }; }
+      mbox.appendChild(row);
+    });
+    if (!mq.length) mbox.innerHTML = '<div class=empty>Nothing queued on the TV.</div>';
   }
 }
 async function search(){

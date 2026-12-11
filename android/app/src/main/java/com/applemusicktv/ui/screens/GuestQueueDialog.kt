@@ -39,51 +39,79 @@ fun GuestQueueDialog(
     val level by guestPrefs.level.collectAsState()
     val token by guestPrefs.token.collectAsState()
     val url = remember(serverUrl, token) { "$serverUrl/guest?t=$token" }
-    val firstFocus = remember { FocusRequester() }
+    // One requester per level row so initial focus can land on the SELECTED level
+    // (not blindly the first row); retry a few frames like GetInfoDialog — a single
+    // request on first composition can fire before attach and lose focus entirely.
+    val rowFocus = remember { GuestLevel.entries.map { FocusRequester() } }
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(16.dp),
             colors = SurfaceDefaults.colors(containerColor = Color(0xFF1C1C1E)),
-            modifier = Modifier.width(440.dp),
+            modifier = Modifier.width(640.dp),
         ) {
-            Column(
-                Modifier.padding(22.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text("Guest Queue", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                Text(
-                    "Scan with a phone to search and add songs to the queue.",
-                    fontSize = 12.sp, color = Color(0xFF999999),
-                )
-                GuestQr(url)
-                Text(url, fontSize = 11.sp, color = Color(0xFF777777), maxLines = 1)
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    "Guests may:",
-                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
-                    modifier = Modifier.align(Alignment.Start),
-                )
-                GuestLevel.entries.forEachIndexed { i, l ->
-                    val selected = l == level
-                    AmClickBox(
-                        onClick = { guestPrefs.setLevel(l) },
-                        shape = RoundedCornerShape(8.dp),
-                        containerColor = if (selected) Color(0x33FA233B) else Color.Transparent,
-                        focusedColor = Color(0xFF2C2C2E),
-                        modifier = Modifier.fillMaxWidth()
-                            .then(if (i == 0) Modifier.focusRequester(firstFocus) else Modifier),
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(l.label, fontSize = 14.sp, color = Color.White, modifier = Modifier.weight(1f))
-                            if (selected) Text("✓", fontSize = 15.sp, color = Color(0xFFFA233B))
+            Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    // Left: QR + link (unchanged behaviour — token rotates on open).
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        GuestQr(url)
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            url, fontSize = 10.sp, color = Color(0xFF777777), maxLines = 2,
+                            modifier = Modifier.width(190.dp),
+                        )
+                    }
+                    // Right: options, styled exactly like the Now Playing \u22ef menu
+                    // (NpMenuItem): 26dp icon slot, label + secondary line, red check
+                    // on the selected row, \u2014same focused fill. Each level carries its
+                    // own hint inline instead of one shared line under the list.
+                    Column(Modifier.weight(1f)) {
+                        Text("Guest Queue", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(
+                            "Scan with a phone to search and add songs to the queue.",
+                            fontSize = 12.sp, color = Color(0xFF999999),
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            "Guests may",
+                            fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF888888),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        GuestLevel.entries.forEachIndexed { i, l ->
+                            val selected = l == level
+                            val icon = when (l) {
+                                GuestLevel.OFF -> com.applemusicktv.ui.components.Glyph.CLOSE
+                                GuestLevel.ADD -> com.applemusicktv.ui.components.Glyph.PLUS
+                                GuestLevel.REORDER -> com.applemusicktv.ui.components.Glyph.QUEUE
+                                GuestLevel.TRANSPORT -> com.applemusicktv.ui.components.Glyph.PLAY
+                            }
+                            AmClickBox(
+                                onClick = { guestPrefs.setLevel(l) },
+                                shape = RoundedCornerShape(8.dp),
+                                containerColor = Color.Transparent,
+                                focusedColor = Color(0xFF2E2E30),
+                                modifier = Modifier.fillMaxWidth().focusRequester(rowFocus[i]),
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(Modifier.width(26.dp), contentAlignment = Alignment.CenterStart) {
+                                        com.applemusicktv.ui.components.Icon(
+                                            icon, size = 16.dp,
+                                            color = if (selected) Color(0xFFFA233B) else Color(0xFFC0C0C4),
+                                        )
+                                    }
+                                    Column(Modifier.weight(1f)) {
+                                        Text(l.label, fontSize = 14.sp, color = Color.White)
+                                        Text(l.hint, fontSize = 10.5.sp, color = Color(0xFF888888), maxLines = 2)
+                                    }
+                                    if (selected) com.applemusicktv.ui.components.Icon(
+                                        com.applemusicktv.ui.components.Glyph.CHECK, size = 14.dp, color = Color(0xFFFA233B))
+                                }
+                            }
                         }
                     }
                 }
-                Text(level.hint, fontSize = 11.sp, color = Color(0xFF888888))
                 AmClickBox(
                     onClick = onDismiss,
                     shape = RoundedCornerShape(10.dp),
@@ -97,7 +125,13 @@ fun GuestQueueDialog(
                 }
             }
         }
-        LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
+        LaunchedEffect(Unit) {
+            val target = rowFocus[GuestLevel.entries.indexOf(level).coerceIn(0, rowFocus.lastIndex)]
+            repeat(20) {
+                if (runCatching { target.requestFocus() }.isSuccess) return@LaunchedEffect
+                kotlinx.coroutines.delay(16)
+            }
+        }
     }
 }
 

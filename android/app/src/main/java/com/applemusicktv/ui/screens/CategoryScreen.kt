@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.applemusicktv.ui.screens
 
 import androidx.compose.foundation.background
@@ -54,7 +56,12 @@ fun CategoryScreen(
             // glow can bleed into the margin instead of being clipped at the edges.
             // No horizontal contentPadding — each shelf handles start=24/end=0 itself so the first
             // card sits at the title margin and the row bleeds off the right edge (matches Home/New).
-            else -> LazyColumn(
+            // Centered column anchor + deadzone (same as Home) so horizontal card moves don't
+            // wobble the column; shelves below reset to the minimal spec.
+            else -> androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.applemusicktv.ui.components.AmCenteredBringIntoViewSpec,
+            ) {
+            LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = 40.dp, bottom = 40.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -102,6 +109,9 @@ fun CategoryScreen(
                 fun norm(s: String) = s.trim().removePrefix("Apple Music ").removePrefix("Apple ").trim().lowercase()
                 val pageTitleNorm = norm(state.title)
                 items(state.sections, key = { it.title }) { section ->
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.applemusicktv.ui.components.AmMinimalBringIntoViewSpec,
+                    ) {
                     Column {
                         // A shelf named after the page itself (curator/room pages do this) would print
                         // the title twice — hide the shelf header when it matches the page title after
@@ -176,8 +186,10 @@ fun CategoryScreen(
                             }
                         }
                     }
+                    }
                 }
                 item { Spacer(Modifier.height(20.dp)) }
+            }
             }
         }
         menuItem?.let { mi ->

@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.applemusicktv.ui.screens
 
 import androidx.compose.foundation.background
@@ -77,6 +79,11 @@ fun BrowseScreenV2(
     }
 
     Box(modifier.fillMaxSize()) {
+    // Centered column anchor + deadzone (same as Home) so horizontal card moves don't
+    // wobble the column; rows below reset to the minimal spec.
+    androidx.compose.runtime.CompositionLocalProvider(
+        androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.applemusicktv.ui.components.AmCenteredBringIntoViewSpec,
+    ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(AmTokens.Color.Background),
         contentPadding = PaddingValues(top = 28.dp, bottom = 102.dp),
@@ -100,6 +107,7 @@ fun BrowseScreenV2(
                 else -> ShelfRowV2(shelf, playerVm, onAlbumClick, onPlaylistClick, onCuratorClick, onSeeAll, onLong)
             }
         }
+    }
     }
         menuItem?.let { mi ->
             com.applemusicktv.ui.components.CardContextMenu(
@@ -136,6 +144,9 @@ private fun ShelfRowV2(
     Column(Modifier.fillMaxWidth()) {
         SectionHeader(shelf.title, modifier = Modifier.padding(start = 24.dp, end = 24.dp), onSeeAll = shelf.roomId?.let { { onSeeAll(it) } })
         val rowState = androidx.compose.foundation.lazy.rememberLazyListState()
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.applemusicktv.ui.components.AmMinimalBringIntoViewSpec,
+        ) {
         LazyRow(
             state = rowState,
             flingBehavior = androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior(rowState),
@@ -153,6 +164,7 @@ private fun ShelfRowV2(
                 )
             }
         }
+        }
     }
 }
 
@@ -169,6 +181,9 @@ private fun SpotlightRowV2(
 ) {
     Column(Modifier.fillMaxWidth()) {
         SectionHeader(title, modifier = Modifier.padding(start = 24.dp, end = 24.dp))
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.applemusicktv.ui.components.AmMinimalBringIntoViewSpec,
+        ) {
         LazyRow(
             contentPadding = PaddingValues(start = 24.dp, top = 6.dp, end = 0.dp, bottom = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -189,6 +204,7 @@ private fun SpotlightRowV2(
                 })
             }
         }
+        }
     }
 }
 
@@ -197,6 +213,9 @@ private fun SpotlightRowV2(
 private fun VideoRowV2(title: String, videos: List<Song>, playerVm: PlayerViewModel, onLong: (Album) -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         SectionHeader(title, modifier = Modifier.padding(start = 24.dp, end = 24.dp))
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.applemusicktv.ui.components.AmMinimalBringIntoViewSpec,
+        ) {
         LazyRow(
             contentPadding = PaddingValues(start = 24.dp, top = 6.dp, end = 0.dp, bottom = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -224,6 +243,7 @@ private fun VideoRowV2(title: String, videos: List<Song>, playerVm: PlayerViewMo
                     }
                 }
             }
+        }
         }
     }
 }

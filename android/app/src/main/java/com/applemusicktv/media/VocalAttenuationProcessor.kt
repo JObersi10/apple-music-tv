@@ -5,6 +5,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.exoplayer.audio.BaseAudioProcessor
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.tanh
 
@@ -56,6 +57,11 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
     private val bqCoeffs = Array(4) { FloatArray(5) }
     private val bqState = Array(4) { FloatArray(4) }
     private var smoothedMix = 0f
+    // Voice-likelihood envelopes (adaptive gating): fast-attack/slow-release followers on the
+    // vocal-band output and the broadband mid. Their ratio estimates "a voice is singing right
+    // now" vs "centred instruments only" — see voiceScale().
+    private var bandEnv = 0f
+    private var midEnv = 0f
     private var lastLoggedActive: Boolean? = null
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -82,6 +88,7 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
                 }
                 biquad(0, 120f, highPass = true); biquad(1, 120f, highPass = true)
                 biquad(2, 9000f, highPass = false); biquad(3, 9000f, highPass = false)
+                bandEnv = 0f; midEnv = 0f
                 inputAudioFormat
             }
             else -> AudioProcessor.AudioFormat.NOT_SET
@@ -108,6 +115,7 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
             // Straight pass-through; drop stale filter state so re-enabling doesn't burst.
             smoothedMix = 0f
             for (s in bqState) s.fill(0f)
+            bandEnv = 0f; midEnv = 0f
             out.put(inputBuffer); out.flip(); return
         }
 
@@ -121,7 +129,8 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
                 smoothedMix += (target - smoothedMix) * mixRamp
                 val mid = 0.5f * (l + r)
                 val side = 0.5f * (l - r)
-                val midOut = mid - smoothedMix * bandPass(mid)
+                val band = bandPass(mid)
+                val midOut = mid - smoothedMix * voiceScale(band, mid) * band
                 fout.put(softClip(midOut + side))
                 fout.put(softClip(midOut - side))
             }
@@ -133,7 +142,8 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
                 smoothedMix += (target - smoothedMix) * mixRamp
                 val mid = 0.5f * (l + r)
                 val side = 0.5f * (l - r)
-                val midOut = mid - smoothedMix * bandPass(mid)
+                val band = bandPass(mid)
+                val midOut = mid - smoothedMix * voiceScale(band, mid) * band
                 sout.put((softClip(midOut + side) * 32767f).toInt().toShort())
                 sout.put((softClip(midOut - side) * 32767f).toInt().toShort())
             }
@@ -173,6 +183,24 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
         // kept so a mid-track toggle-off ramp (or a Sing-allowed → Sing-allowed track change) stays
         // click-free across the flush.
         for (s in bqState) s.fill(0f)
+        bandEnv = 0f; midEnv = 0f
+    }
+
+    /**
+     * Adaptive voice-likelihood scale in [VOICE_FLOOR]..1: how much of the vocal band is
+     * currently voice-like, from the band/mid envelope ratio (attack ~fast, release ~28ms,
+     * so it tracks phrases, not transients). Singing → ratio high → full attenuation;
+     * centred kick/snare/bass with no voice → ratio low → attenuation eases to the floor,
+     * sparing centred instruments during intros/breaks. Floor (not 0) keeps Sing audibly
+     * doing its job even when the estimate is wrong — this is a heuristic, never a gate.
+     */
+    private fun voiceScale(band: Float, mid: Float): Float {
+        val ab = abs(band); val am = abs(mid)
+        bandEnv += (if (ab > bandEnv) 0.25f else 0.0008f) * (ab - bandEnv)
+        midEnv += (if (am > midEnv) 0.05f else 0.0005f) * (am - midEnv)
+        val ratio = bandEnv / (midEnv + 1e-6f)
+        val tt = ((ratio - 0.35f) / 0.40f).coerceIn(0f, 1f)
+        return VOICE_FLOOR + (1f - VOICE_FLOOR) * tt
     }
 
     companion object {
@@ -188,5 +216,6 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
 
         private const val MIX_EPSILON = 0.001f   // below this the ramp is settled → true pass-through
         private const val KNEE = 0.85f           // soft-limiter threshold, mirrors GainProcessor
+        private const val VOICE_FLOOR = 0.5f     // min attenuation scale when no voice is detected
     }
 }

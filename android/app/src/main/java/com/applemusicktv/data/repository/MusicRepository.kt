@@ -66,6 +66,12 @@ class MusicRepository @Inject constructor(
             .getOrDefault(false)
     }
 
+    /** Current rating: 1 loved / -1 disliked / 0 none. Used for the ⋯ menu highlight. */
+    suspend fun getRating(id: String, type: String): Int {
+        if (!useProxy) return direct.getRating(id, type)
+        return runCatching { api.getRating(type, id).value }.getOrDefault(0)
+    }
+
     private val _authErrorFlow = MutableSharedFlow<Unit>(replay = 0, extraBufferCapacity = 1)
     val authErrorFlow: SharedFlow<Unit> = _authErrorFlow
 
@@ -195,9 +201,11 @@ class MusicRepository @Inject constructor(
     }
 
     /** Spotify audio features (real analysed BPM) for AutoMix tempo-lock + Get Info.
-     *  Proxy-only; null on any miss (no Spotify match, offline, standalone). */
+     *  Metadata only (not the playback path), so it runs in standalone too — the onset
+     *  BPM it replaces is blind for the first seconds of a track and often reads 0 on
+     *  the incoming crossfade deck, which silently disabled tempo-lock. Null on any
+     *  miss (no Spotify match, proxy unreachable). */
     suspend fun audioFeatures(songId: String): com.applemusicktv.data.network.AudioFeaturesDto? {
-        if (!useProxy) return null
         val dto = runCatching { api.getAudioFeatures(songId) }.getOrNull() ?: return null
         return if ((dto.bpm ?: 0.0) > 0.0) dto else null
     }

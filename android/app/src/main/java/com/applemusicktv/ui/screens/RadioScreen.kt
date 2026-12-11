@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.applemusicktv.ui.screens
 
 import androidx.compose.foundation.background
@@ -56,6 +58,11 @@ fun RadioScreen(
     val addFocus = remember { FocusRequester() }
     LaunchedEffect(adding) { if (adding) runCatching { addFocus.requestFocus() } }
 
+    // Centered column anchor + deadzone (same as Home) so horizontal card moves don't
+    // wobble the column; shelves below reset to the minimal spec.
+    androidx.compose.runtime.CompositionLocalProvider(
+        androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.applemusicktv.ui.components.AmCenteredBringIntoViewSpec,
+    ) {
     LazyColumn(
         // No horizontal padding here — each shelf owns start=24/end=0 so the first card sits at the
         // margin and the row bleeds off the right edge, exactly like Home/New (fixes the cutoff).
@@ -139,6 +146,7 @@ fun RadioScreen(
             }
         }
     }
+    }
 }
 
 /** One Apple radio shelf — album/station cards, or 16:9 video cards for video shelves. */
@@ -154,6 +162,9 @@ private fun AppleShelf(
 ) {
     // Same shelf grammar as Home/New (SectionHeader + AmCard 156 + start-24/end-0 contentPadding so
     // the first card sits at the title margin and the row bleeds off the right edge, uncut).
+    androidx.compose.runtime.CompositionLocalProvider(
+        androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.applemusicktv.ui.components.AmMinimalBringIntoViewSpec,
+    ) {
     Column(Modifier.fillMaxWidth()) {
         com.applemusicktv.ui.components.SectionHeader(section.title, modifier = Modifier.padding(start = 24.dp, end = 24.dp))
         if (section.videos.isNotEmpty()) {
@@ -211,6 +222,7 @@ private fun AppleShelf(
                 )
             }
         }
+    }
     }
 }
 

@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.applemusicktv.ui.components
 
 import androidx.compose.foundation.BorderStroke
@@ -230,18 +232,58 @@ fun <T> SongGridRow(
     Column(Modifier.fillMaxWidth()) {
         SectionHeader(title, modifier = Modifier.padding(start = 24.dp, end = 24.dp))
         val columns = items.chunked(rows)
+        // Responsive column width: fit 3 columns to the viewport (24dp side padding + 2 gaps) so the
+        // last column isn't half-clipped off the right edge (that was the "cut off" Top Songs). Capped
+        // at columnWidth so wide screens don't stretch the cards absurdly.
+        val gap = AmTokens.Space.md
+        val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
+        val fitW = (screenW - 48.dp - gap * 2) / 3
+        val colW = minOf(columnWidth.dp, fitW).coerceAtLeast(200.dp)
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides AmMinimalBringIntoViewSpec,
+        ) {
         LazyRow(
             contentPadding = PaddingValues(start = 24.dp, top = 4.dp, end = 24.dp, bottom = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(AmTokens.Space.md),
+            horizontalArrangement = Arrangement.spacedBy(gap),
         ) {
             items(items = columns) { col ->
-                Column(Modifier.width(columnWidth.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.width(colW), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     col.forEach { item ->
                         val idx = items.indexOf(item)
                         SongCell(title2(item), subtitle(item), artUrl(item), onClick = { onClick(idx) }, onLongClick = { onLongClick(idx) })
                     }
                 }
             }
+        }
+        }
+    }
+}
+
+/**
+ * Shared bring-into-view specs (mirrors HomeScreenV2's, kept in sync by hand):
+ * [AmCenteredBringIntoViewSpec] anchors the focused shelf ~32% down the vertical column
+ * with a 12% deadzone so focus-scale animation no longer chases the column (the
+ * "parabola" wobble); [AmMinimalBringIntoViewSpec] resets horizontal rows to edge-only
+ * scrolling. Provide Centered around a screen's LazyColumn and Minimal around each
+ * horizontal LazyRow inside it.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+val AmCenteredBringIntoViewSpec = object : androidx.compose.foundation.gestures.BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        val target = (containerSize - size) * 0.32f
+        val d = offset - target
+        return if (kotlin.math.abs(d) < containerSize * 0.12f) 0f else d
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+val AmMinimalBringIntoViewSpec = object : androidx.compose.foundation.gestures.BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        val trailingEdge = offset + size
+        return when {
+            offset < 0f && trailingEdge <= containerSize -> offset
+            trailingEdge > containerSize && offset >= 0f -> trailingEdge - containerSize
+            else -> 0f
         }
     }
 }

@@ -254,6 +254,13 @@ interface DirectAppleApi {
         @Path("id") id: String,
     ): retrofit2.Response<Unit>
 
+    // Current rating for the loved/disliked highlight. 404 = no rating (value 0).
+    @GET("v1/me/ratings/{type}/{id}")
+    suspend fun getRating(
+        @Path("type") type: String,
+        @Path("id") id: String,
+    ): retrofit2.Response<RatingsEnvelope>
+
     // Append tracks to an editable library playlist.
     @POST("v1/me/library/playlists/{id}/tracks")
     suspend fun addTracksToPlaylist(

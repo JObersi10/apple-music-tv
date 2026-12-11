@@ -17,6 +17,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -154,13 +155,20 @@ fun NowPlayingScreen(
     // don't, so play/pause/skip from across the room leaves the clean view alone.
     var chromeVisible by remember { mutableStateOf(true) }
     var lastNavMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    // Programmatic focus parks (idle park below, per-song play focus) must not read as
+    // "the user just arrived" via the root onFocusChanged wake — that wake used to fire
+    // 1.7s into the idle settle, snap chromeVisible back to true, and abort the whole
+    // idle transition (cursor visibly jumping to play/pause as controls popped back).
+    // Suppress the wake briefly after a programmatic park; real nav keys still wake via
+    // the onPreviewKeyEvent path, and touch via the touch-to-wake overlay.
+    var parkSuppressWakeUntilMs by remember { mutableLongStateOf(0L) }
     Box(
         modifier = modifier.fillMaxSize()
             // Arriving into Now Playing from the top nav with the REMOTE (D-pad focus enters this
             // screen) wakes the chrome, same as a nav keypress — otherwise you'd land here with the
             // controls still hidden and have to press again. hasFocus flips false→true when focus
             // first enters any child; that's the "came in from the nav bar" moment.
-            .onFocusChanged { if (it.hasFocus) { val now = System.currentTimeMillis(); lastNavMs = now; chromeVisible = true } },
+            .onFocusChanged { if (it.hasFocus && System.currentTimeMillis() > parkSuppressWakeUntilMs) { val now = System.currentTimeMillis(); lastNavMs = now; chromeVisible = true } },
     ) {
         LaunchedEffect(chromeVisible, lastNavMs) {
             if (!chromeVisible) return@LaunchedEffect
@@ -186,7 +194,13 @@ fun NowPlayingScreen(
         // same float so its breathe mirror stays pixel-locked through the resize.
         val coverGrow by animateFloatAsState(
             if (chromeVisible) 0f else 1f,
-            animationSpec = tween(800, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            // Longer + gentle ease both ways so the idle↔regular settle (cover size, the top-weight
+            // raise, the breathe) reads as one smooth move instead of a quick reflow.
+            // Symmetric ease-in-out (NOT FastOutSlowIn): FastOut's max-velocity-at-t0 made the
+            // static cover jump ahead of the SurfaceFlinger plane in the first frames of the
+            // wake shrink, so the motion overlay visibly lagged the zoom-out. A gentle start
+            // keeps the two layers within a frame of each other throughout.
+            animationSpec = tween(1000, easing = androidx.compose.animation.core.CubicBezierEasing(0.45f, 0f, 0.55f, 1f)),
             label = "coverGrow",
         )
         val chromeAlpha = 1f - idle
@@ -248,9 +262,9 @@ fun NowPlayingScreen(
                 GuestCornerQr(
                     url = "${playerVm.guestServerUrl()}/guest?t=$guestToken",
                     accent = accent,
-                    // Top-LEFT: the lyrics live on the right half, so the QR sat on top of them there.
-                    // The left column's top is empty gradient (artwork sits lower), so it's clear here.
-                    modifier = Modifier.align(Alignment.TopStart).padding(start = 28.dp, top = 36.dp),
+                    // Top-LEFT corner, sized SHORT so the whole card sits ABOVE the cover's top edge
+                    // (even in idle where the cover grows + rides highest) — clears the art with margin.
+                    modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 6.dp),
                 )
             }
         }
@@ -258,16 +272,26 @@ fun NowPlayingScreen(
         val playFocus = remember { FocusRequester() }
         // The lyrics panel (Canvas) is one focusable surface, not a focusable-per-line list — this
         // requester lets it receive D-pad focus so up/down can select a line and OK can seek.
+        val moreFocus = remember { FocusRequester() }
+        val nextBtnFocus = remember { FocusRequester() }
+        val clusterLyricsFocus = remember { FocusRequester() }
+        val clusterAddFocus = remember { FocusRequester() }
+        val clusterInfoFocus = remember { FocusRequester() }
         val lyricsFocus = remember { FocusRequester() }
         // When the chrome hides for idle, park focus back on the play/pause button (after the fade), so
         // the moment you wake it the centre control is the highlighted one — not wherever you'd left it.
         LaunchedEffect(chromeVisible) {
             if (!chromeVisible) {
                 kotlinx.coroutines.delay(1700)
-                if (!chromeVisible) runCatching { playFocus.requestFocus() }
+                if (!chromeVisible) {
+                    parkSuppressWakeUntilMs = System.currentTimeMillis() + 1500
+                    runCatching { playFocus.requestFocus() }
+                }
             }
         }
         var fullScreenLyrics by remember { mutableStateOf(false) }
+        var showAddTo by remember { mutableStateOf(false) }
+        var showGetInfo by remember { mutableStateOf(false) }
         // System Back exits full-screen lyrics (the 3-dots menu isn't reachable there).
         androidx.activity.compose.BackHandler(enabled = fullScreenLyrics) { fullScreenLyrics = false }
 
@@ -401,7 +425,7 @@ fun NowPlayingScreen(
                 // controls to the extreme bottom (that over-spread it). On idle the top weight eases down
                 // (3.4→2.1) so the art+title ride a bit HIGHER in screensaver mode — a pure layout move
                 // (no graphicsLayer translate), so the motion cover stays locked to the static cover.
-                Spacer(Modifier.weight(androidx.compose.ui.util.lerp(4.1f, 2.1f, coverGrow)))
+                Spacer(Modifier.weight(androidx.compose.ui.util.lerp(4.1f, 1.8f, coverGrow)))
                 // Live radio: broadcast-style LIVE badge ABOVE the album art.
                 if (state.isLiveRadio) {
                     Row(
@@ -497,9 +521,11 @@ fun NowPlayingScreen(
                 Spacer(Modifier.height(16.dp))
 
                 var showOptionsMenu by remember { mutableStateOf(false) }
+                // Loved / disliked state for the ⋯ heart toggles — fetched per song, updated
+                // optimistically on tap. Re-tapping the active one clears the rating (value 0).
+                var npRating by remember(song.id) { mutableStateOf(0) }
+                LaunchedEffect(song.id) { npRating = runCatching { playerVm.getRating(song) }.getOrDefault(0) }
                 var showSleepSubmenu by remember { mutableStateOf(false) }
-                var showAddTo by remember { mutableStateOf(false) }
-                var showGetInfo by remember { mutableStateOf(false) }
                 var showGuestQueue by remember { mutableStateOf(false) }
                 if (showGetInfo) GetInfoDialog(song, playerVm) { showGetInfo = false }
                 if (showGuestQueue) GuestQueueDialog(playerVm.guestQueuePrefs, playerVm.guestServerUrl()) { showGuestQueue = false }
@@ -523,7 +549,7 @@ fun NowPlayingScreen(
                         onClick = { playerVm.logAction("MENU options open"); showOptionsMenu = true; showSleepSubmenu = false },
                         shape = RoundedCornerShape(50),
                         containerColor = Color(0x1AFFFFFF), focusedColor = Color(0x33FFFFFF),
-                        modifier = Modifier.align(Alignment.CenterEnd).size(32.dp).graphicsLayer { alpha = chromeAlpha },
+                        modifier = Modifier.align(Alignment.CenterEnd).size(32.dp).focusRequester(moreFocus).graphicsLayer { alpha = chromeAlpha },
                     ) { Box(Modifier.fillMaxSize(), Alignment.Center) {
                         androidx.compose.foundation.Canvas(Modifier.size(18.dp)) {
                             val r = size.minDimension * 0.07f
@@ -555,6 +581,9 @@ fun NowPlayingScreen(
                         modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = npContentFade.value })
                 }
                 LaunchedEffect(song.id) {
+                    // Same programmatic-park suppression: a song advancing while idle must
+                    // not pop the chrome back just because focus re-parked on play.
+                    parkSuppressWakeUntilMs = System.currentTimeMillis() + 1500
                     try { playFocus.requestFocus() } catch (_: Exception) {}
                 }
                 // "Mixing" glow pill — only while an AutoMix transition runs. Fixed-height slot so
@@ -604,7 +633,7 @@ fun NowPlayingScreen(
                         large = true,
                         modifier = Modifier.focusRequester(playFocus),
                     )
-                    TransportButton(TransportIcon.Next, onClick = playerVm::next)
+                    TransportButton(TransportIcon.Next, onClick = playerVm::next, modifier = Modifier.focusRequester(nextBtnFocus).focusProperties { right = if (state.lyrics.isNotEmpty()) clusterLyricsFocus else clusterAddFocus })
                     // Google TV and most non-Fire remotes have no Menu key, so the
                     // queue/lyrics toggle needs a control of its own. Fire TV keeps
                     // using Menu and doesn't need the extra button.
@@ -646,8 +675,12 @@ fun NowPlayingScreen(
                                         active = state.repeatMode != RepeatMode.Off, modifier = Modifier,
                                     ) { playerVm.toggleRepeat() }
                                     NpToggleIcon(Glyph.ADD_TO, active = false, modifier = Modifier) { showAddTo = true; showOptionsMenu = false }
-                                    NpToggleIcon(Glyph.HEART, active = false, modifier = Modifier) { playerVm.rateSong(song, 1); showOptionsMenu = false }
-                                    NpToggleIcon(Glyph.HEART_SLASH, active = false, modifier = Modifier) { playerVm.rateSong(song, -1); showOptionsMenu = false }
+                                    NpToggleIcon(Glyph.HEART, active = npRating == 1, modifier = Modifier) {
+                                        val nv = if (npRating == 1) 0 else 1; npRating = nv; playerVm.rateSong(song, nv); showOptionsMenu = false
+                                    }
+                                    NpToggleIcon(Glyph.HEART_SLASH, active = npRating == -1, modifier = Modifier) {
+                                        val nv = if (npRating == -1) 0 else -1; npRating = nv; playerVm.rateSong(song, nv); showOptionsMenu = false
+                                    }
                                 }
                                 val timerOn = state.sleepAfterSong || state.sleepTimerEndsAt != null
                                 // Second compact row — playback-mode toggles: Sing · Autoplay · Sleep.
@@ -905,6 +938,34 @@ fun NowPlayingScreen(
         }
             }
         } }
+        // EXPERIMENT (revertible): bottom-right cluster — Lyrics expand / Add / Info.
+        // Sits in dead space under the lyrics panel; the Next->cluster->more focus chain is
+        // explicit (requesters at playFocus) so Right from transport can't fall into lyrics.
+        // Revert = delete this block + the 5 requesters + the Next/More focus modifications.
+        if (!screensaverOn && chromeAlpha > 0.02f) {
+            Row(
+                Modifier.align(Alignment.BottomEnd).padding(end = 52.dp, bottom = 84.dp)
+                    .graphicsLayer { alpha = chromeAlpha },
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (state.lyrics.isNotEmpty()) {
+                    NpToggleIcon(Glyph.LYRICS, active = false,
+                        modifier = Modifier.focusRequester(clusterLyricsFocus).focusProperties {
+                            left = nextBtnFocus; right = clusterAddFocus
+                        }) { playerVm.logAction("CLUSTER fullscreen-lyrics open"); fullScreenLyrics = true }
+                }
+                NpToggleIcon(Glyph.ADD_TO, active = false,
+                    modifier = Modifier.focusRequester(clusterAddFocus).focusProperties {
+                        left = if (state.lyrics.isNotEmpty()) clusterLyricsFocus else nextBtnFocus
+                        right = clusterInfoFocus
+                    }) { playerVm.logAction("CLUSTER add-to open"); showAddTo = true }
+                NpToggleIcon(Glyph.INFO, active = false,
+                    modifier = Modifier.focusRequester(clusterInfoFocus).focusProperties {
+                        left = clusterAddFocus; right = moreFocus
+                    }) { playerVm.logAction("CLUSTER get-info open"); showGetInfo = true }
+            }
+        }
         // Touch-to-wake: while the chrome is auto-hidden, the transport buttons are invisible but a tap
         // still "ghost-hit" them. This overlay sits on top only while hidden and the first tap just
         // reveals the controls (like a D-pad nav press does); once visible it's gone so taps reach the
@@ -1194,32 +1255,46 @@ private fun SingAmountSlider(
     // white thumb at the current value, mic glyph on top, percent at the bottom.
     // D-pad Up/Down steps the amount while focused (same 0.1 step as the old horizontal one).
     var focused by remember { mutableStateOf(false) }
+    // Two-stage like a tvOS slider: OK ENTERS scroll mode (editing), Up/Down adjust, OK again CONFIRMS
+    // and hands focus back to play/pause. Before entering, Up/Down just move focus normally so the
+    // slider never traps you. Border: white = focused, red = actively editing.
+    var editing by remember { mutableStateOf(false) }
     val value = singMix.coerceIn(0f, 1f)
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    var boxH by remember { mutableStateOf(1) }
+    fun confirm() {
+        editing = false
+        if (exitFocus != null) runCatching { exitFocus.requestFocus() } else focusManager.clearFocus()
+    }
     Column(
         modifier = modifier.size(50.dp, 110.dp)
-            .clip(RoundedCornerShape(25.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(Color(0x26FFFFFF))
-            .border(2.dp, if (focused) Color.White else Color.Transparent, RoundedCornerShape(25.dp))
+            .border(2.dp, if (editing) Color(0xFFFA233B) else if (focused) Color.White else Color.Transparent, RoundedCornerShape(18.dp))
+            .onSizeChanged { boxH = it.height.coerceAtLeast(1) }
             .focusable()
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged { focused = it.isFocused; if (!it.isFocused) editing = false }
+            // Touch: tap or drag anywhere on the pill sets the amount by vertical position
+            // (top = 100%, bottom = 0%). Lets phones/touch devices use it at all.
+            .pointerInput(Unit) {
+                detectTapGestures { pos -> onChange((1f - pos.y / boxH).coerceIn(0f, 1f)) }
+            }
+            .pointerInput(Unit) {
+                detectVerticalDragGestures { change, _ ->
+                    onChange((1f - change.position.y / boxH).coerceIn(0f, 1f)); change.consume()
+                }
+            }
             .onKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown) {
-                    when (event.key) {
-                        Key.DirectionUp -> { onChange((value + 0.1f).coerceIn(0f, 1f)); true }
-                        Key.DirectionDown -> { onChange((value - 0.1f).coerceIn(0f, 1f)); true }
-                        // OK again = lock it in: send focus explicitly back to the play button.
-                        // (Plain clearFocus() let Compose auto-restore focus onto this slider —
-                        // the "kicked up, then snapped back here, trapped" behaviour.)
-                        // Back does the same (harmless alias — OK is the intended path).
-                        Key.DirectionCenter, Key.Enter, Key.Back -> {
-                            if (exitFocus != null) runCatching { exitFocus.requestFocus() }
-                            else focusManager.clearFocus()
-                            true
-                        }
-                        else -> false
-                    }
-                } else false
+                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                when (event.key) {
+                    Key.DirectionCenter, Key.Enter ->
+                        if (editing) { confirm(); true } else { editing = true; true }  // 1st OK enters, 2nd confirms
+                    // Up/Down adjust ONLY while editing; otherwise let them move focus away normally.
+                    Key.DirectionUp -> if (editing) { onChange((value + 0.1f).coerceIn(0f, 1f)); true } else false
+                    Key.DirectionDown -> if (editing) { onChange((value - 0.1f).coerceIn(0f, 1f)); true } else false
+                    Key.Back -> if (editing) { editing = false; true } else { confirm(); true }
+                    else -> false
+                }
             },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -1427,16 +1502,26 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
         val v = surfaceView ?: return@LaunchedEffect
         if (measuredSize.width <= 0 || measuredSize.height <= 0) return@LaunchedEffect
         v.pivotX = measuredSize.width / 2f; v.pivotY = measuredSize.height / 2f
-        v.scaleX = 1f + 0.01f * idle; v.scaleY = 1f + 0.01f * idle
+        // Scale is owned by the AndroidView update block (it runs every animation frame and
+        // applies velocity compensation); setting it here too made the two writers fight
+        // mid-transition with different values.
         v.translationX = 0f; v.translationY = 0f
         v.invalidateOutline()
-        exo.setVideoSurfaceView(v)
-        v.requestLayout()
+        // No rebind/requestLayout here: during the regular->idle grow the measured size
+        // changes EVERY frame, and rebinding each frame forced the decoder surface to
+        // resize/re-render continuously, so the overlay plane visibly lagged behind the
+        // Compose-drawn static cover ("motion not keeping up with the zoom"). The view's
+        // layout bounds already track the growing Box (fillMaxSize); SurfaceHolder resize
+        // callbacks handle buffer resizes on their own. Bind once when the first frame lands.
+        if (ready) exo.setVideoSurfaceView(v)
     }
     // The video now FOLLOWS the breathe (scale+translate applied to the SurfaceView's own view below),
     // so it no longer needs to fade out on idle — it stays fully visible and moves with the cover.
     val effAlpha = readyFade.coerceIn(0f, 1f)
-    val breatheScale = 1f + 0.01f * idle
+    val breatheScale = 1.02f // match the static cover graphicsLayer scale exactly (was 1.0->1.01: static corner tip poked past the motion corner at idle)
+    // Previous idle value/timestamp for the velocity-lead compensation in update{} below.
+    // Plain fields (not snapshot state): written every frame from a non-composition lambda.
+    val lagState = remember(url) { object { var prev = -1f; var tMs = 0L } }
 
     // SurfaceView renders on its own hardware overlay plane — nearly free on the GPU (TextureView had to
     // composite every frame → ~7fps here). setZOrderMediaOverlay keeps it above the window background but
@@ -1477,9 +1562,21 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
             // splay from the top-left and drift off. NO translate — a group translate exposed the black
             // Box top under the video (see the Column comment); the cover only grows in place.
             if (view.width > 0 && view.height > 0) { view.pivotX = view.width / 2f; view.pivotY = view.height / 2f }
-            view.scaleX = breatheScale; view.scaleY = breatheScale   // no overscan — sit exactly on the cover
+            // Velocity compensation: the overlay plane trails Compose layout by a few frames
+            // on this box, so during the wake shrink (idle velocity < 0) the plane is still
+            // too big, and during the idle grow too small. Lead the breathe scale by
+            // velocity × ~50ms so plane and static cover land together; clamp so rest state
+            // is exactly breatheScale (no overscan at rest, no poke past the cover edges).
+            val nowMs = System.currentTimeMillis()
+            val vel = if (lagState.tMs > 0 && nowMs > lagState.tMs)
+                (idle - lagState.prev) / ((nowMs - lagState.tMs) / 1000f) else 0f
+            lagState.prev = idle; lagState.tMs = nowMs
+            val lead = (1f + vel * 0.05f).coerceIn(0.96f, 1.04f)
+            view.scaleX = breatheScale * lead; view.scaleY = breatheScale * lead
             view.translationY = 0f
-            exo.setVideoSurfaceView(view); view.alpha = effAlpha
+            // No setVideoSurfaceView here: update runs every frame of the grow animation,
+            // and rebinding there was the motion-lag churn (see LaunchedEffect note above).
+            view.alpha = effAlpha
         },
         modifier = modifier.onSizeChanged { if (it != measuredSize) measuredSize = it },
     )
@@ -1669,24 +1766,28 @@ private fun GuestCornerQr(url: String, accent: Color, modifier: Modifier = Modif
     // look comes from the wrapper, not from recolouring the code: a dark album-tinted frosted panel
     // with an accent hairline + note emblem + caption, holding a crisp QR on a faintly-tinted light
     // tile with a proper quiet zone. module = near-black (faint album tint); tile = near-white.
-    val module = lerp(accent, Color.Black, 0.86f)
-    val tile = lerp(accent, Color.White, 0.90f)
-    val panel = lerp(accent, Color.Black, 0.80f).copy(alpha = 0.90f)
+    // Album colourway, but kept dark-on-light so it still scans: modules are a DARK album tint,
+    // the tile a visibly-tinted LIGHT album shade — same hue, high luminance contrast between them.
+    // The panel frame carries the richest colour so the whole chip reads as the album.
+    val module = lerp(accent, Color.Black, 0.80f)
+    val tile = lerp(accent, Color.White, 0.66f)
+    val panel = lerp(accent, Color.Black, 0.58f).copy(alpha = 0.92f)
     val appear = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(Unit) { appear.animateTo(1f, tween(420)) }
     Box(
         modifier
             .graphicsLayer { alpha = appear.value; val s = 0.92f + 0.08f * appear.value; scaleX = s; scaleY = s }
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(panel)
-            .border(1.dp, accent.copy(alpha = 0.40f), RoundedCornerShape(22.dp))
-            .padding(horizontal = 12.dp, vertical = 11.dp),
+            .border(1.dp, accent.copy(alpha = 0.40f), RoundedCornerShape(18.dp))
+            .padding(8.dp),
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            // Light tile = the QR's quiet zone + high-contrast field. 12dp padding ≈ 4+ modules of
-            // margin, which scanners need to lock on.
+            // Light tile = the QR's quiet zone + high-contrast field. 10dp padding ≈ 4+ modules of
+            // margin. NO centre emblem — a logo in the middle occluded enough modules to break the
+            // scan on some phones (that was the real "unreadable" cause, not contrast).
             Box(
-                Modifier.size(118.dp).clip(RoundedCornerShape(12.dp)).background(tile).padding(12.dp),
+                Modifier.size(64.dp).clip(RoundedCornerShape(10.dp)).background(tile).padding(7.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Canvas(Modifier.fillMaxSize()) {
@@ -1719,27 +1820,14 @@ private fun GuestCornerQr(url: String, accent: Color, modifier: Modifier = Modif
                         )
                     }
                 }
-                // Small note emblem in the centre well — kept tiny so it doesn't occlude enough modules
-                // to break EC-level-M recovery on this short URL.
-                Box(
-                    Modifier.size(20.dp).clip(RoundedCornerShape(50)).background(tile),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    androidx.compose.foundation.Image(
-                        painter = androidx.compose.ui.res.painterResource(com.applemusicktv.R.drawable.ic_music_note_tv_fill),
-                        contentDescription = null,
-                        colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(module),
-                        modifier = Modifier.size(12.dp),
-                    )
-                }
             }
-            Spacer(Modifier.height(7.dp))
+            Spacer(Modifier.height(5.dp))
             Text(
                 "Scan to add",
-                fontSize = 9.sp,
+                fontSize = 8.sp,
                 fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.5.sp,
-                color = lerp(accent, Color.White, 0.60f),
+                letterSpacing = 0.4.sp,
+                color = lerp(accent, Color.White, 0.75f),
             )
         }
     }
@@ -2761,7 +2849,7 @@ private fun QueuePanel(
             }
             if (userQueue.isNotEmpty()) {
                 item {
-                    Text("Queue", fontSize = 10.sp, color = Color(0xFFFA233B), fontWeight = FontWeight.SemiBold,
+                    Text("Guest Queue", fontSize = 10.sp, color = Color(0xFFFA233B), fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                 }
                 items(userQueue.size, key = { "uq_${userQueue[it].id}_$it" }) { idx ->

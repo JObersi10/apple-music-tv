@@ -30,6 +30,12 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
         true
     }.getOrDefault(false)
 
+    /** Current rating (1 loved / -1 disliked / 0 none) directly from amp-api. */
+    suspend fun getRating(id: String, type: String): Int = runCatching {
+        val res = api.getRating(type, id)
+        if (!res.isSuccessful) 0 else res.body()?.data?.firstOrNull()?.attributes?.value ?: 0
+    }.getOrDefault(0)
+
     /** Append a song to an editable library playlist. */
     suspend fun addToPlaylist(playlistId: String, songId: String, type: String = "songs"): Result<Unit> = runCatching {
         android.util.Log.i("AMPL", "addToPlaylist pl=$playlistId id=$songId type=$type")

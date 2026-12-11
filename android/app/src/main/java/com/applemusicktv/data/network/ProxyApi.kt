@@ -6,6 +6,9 @@ import retrofit2.http.*
 @JsonClass(generateAdapter = true)
 data class RatingBody(val value: Int)
 
+@JsonClass(generateAdapter = true)
+data class RatingValue(val value: Int = 0)
+
 /** Play-reporting (Apple listening history) — proxy injects live bearer+MUT server-side. */
 data class ReportPlayBody(
     val songId: String,
@@ -332,6 +335,10 @@ interface ProxyApi {
     // Love (value 1) / Dislike (value -1) / clear (0). X-Music-User-Token added by the OkHttp interceptor.
     @retrofit2.http.PUT("api/ratings/{type}/{id}")
     suspend fun setRating(@Path("type") type: String, @Path("id") id: String, @Body body: RatingBody)
+
+    // Current rating → { value: 1 | -1 | 0 }. Drives the loved/disliked highlight in the ⋯ menu.
+    @GET("api/ratings/{type}/{id}")
+    suspend fun getRating(@Path("type") type: String, @Path("id") id: String): RatingValue
 
     // Report a play START/STOP to Apple listening history via the proxy. Fire-and-forget.
     @POST("api/report/play")
