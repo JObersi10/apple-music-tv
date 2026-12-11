@@ -187,10 +187,12 @@ private fun ShelfV2(
     onCategoryClick: (String) -> Unit,
 ) {
     val open: (Album) -> Unit = { album ->
+        val isSong = album.type == "songs"
         val isPlaylist = album.id.startsWith("pl.") || album.id.startsWith("p.")
         val isStation = album.id.startsWith("ra.")
         val isCategory = album.id.startsWith("ac-") || album.id.startsWith("c-") || album.id.startsWith("mr-")
         when {
+            isSong     -> playerVm.playSong(album)
             isCategory -> onCategoryClick(album.id)
             isStation  -> playerVm.playStation(album.id, album.artworkUrl(600))
             isPlaylist -> onPlaylistClick(album.id, album.title, album.artworkUrl(500) ?: "")

@@ -27,11 +27,25 @@ async function withBearerRetry<T>(fn: () => Promise<T>): Promise<T> {
 
 export const ratingsRoutes = new Hono();
 
+// Apple's ratings endpoint is split catalog vs library. A LIBRARY id (i./l./p.) must go to the
+// library-* type; a CATALOG id is numeric and must go to the plain type. Callers aren't always
+// consistent, so normalise here (this is what fixed loving a library track — it was being sent to
+// the catalog `songs` endpoint and Apple 400'd it). Returns the (type,id) pair to actually use,
+// plus the OTHER pair to retry on failure when a numeric catalog id is embedded.
+function normalize(type: string, id: string): { type: string; id: string; alt?: { type: string; id: string } } {
+  const base = type.replace(/^library-/, "");                // songs | albums | playlists
+  const isLibraryId = /^[ilp]\./.test(id);                   // i.xxx / l.xxx / p.xxx
+  if (isLibraryId) return { type: `library-${base}`, id };    // library id → library-* always
+  const numeric = id.replace(/\D/g, "");                     // catalog ids are numeric
+  return { type: base, id: numeric || id };
+}
+
 // GET current rating → { value: 1 | -1 | 0 }
 ratingsRoutes.get("/:type/:id", async (c) => {
   const mut = resolveMUT(c);
   if (!mut) return c.json({ error: "Music-User-Token not set" }, 401);
-  const { type, id } = c.req.param();
+  const p = c.req.param();
+  const { type, id } = normalize(p.type, p.id);
   try {
     const r = await withBearerRetry(() =>
       axios.get(`${AMP}/${type}/${id}`, { headers: appleHeaders(mut) }));
@@ -46,19 +60,36 @@ ratingsRoutes.get("/:type/:id", async (c) => {
 ratingsRoutes.put("/:type/:id", async (c) => {
   const mut = resolveMUT(c);
   if (!mut) return c.json({ error: "Music-User-Token not set" }, 401);
-  const { type, id } = c.req.param();
+  const p = c.req.param();
   const value = Number((await c.req.json().catch(() => ({})))?.value ?? 0);
-  const url = `${AMP}/${type}/${id}`;
+  const { type, id, alt } = normalize(p.type, p.id);
+  const send = (t: string, i: string) => {
+    const url = `${AMP}/${t}/${i}`;
+    return value === 0
+      ? axios.delete(url, { headers: appleHeaders(mut) })
+      : axios.put(url, { type: "rating", attributes: { value } },
+          { headers: { ...appleHeaders(mut), "Content-Type": "application/json" } });
+  };
+  const t0 = Date.now();
   try {
-    await withBearerRetry(() =>
-      value === 0
-        ? axios.delete(url, { headers: appleHeaders(mut) })
-        : axios.put(url, { type: "rating", attributes: { value } },
-            { headers: { ...appleHeaders(mut), "Content-Type": "application/json" } }));
-    return c.json({ ok: true, value });
+    await withBearerRetry(() => send(type, id));
+    console.log(`✓ ${value === 0 ? "DELETE" : "PUT"} /v1/me/ratings/${type}/${id} (value=${value}) → ok (${Date.now() - t0}ms)`);
+    return c.json({ ok: true, value, type, id });
   } catch (e: any) {
-    console.error(`[ratings] ${type}/${id} = ${value} failed:`, e?.response?.status, e?.response?.data ?? e?.message);
-    return c.json({ error: e?.message ?? "failed" }, 500);
+    const s = e?.response?.status;
+    // Fall back to the other id form (catalog↔library) when one shape is rejected but a usable
+    // alternate exists — covers matched/uploaded rows where only one side is accepted.
+    if (alt && (s === 400 || s === 404)) {
+      try {
+        await withBearerRetry(() => send(alt.type, alt.id));
+        console.log(`✓ PUT /v1/me/ratings/${alt.type}/${alt.id} (value=${value}, fallback) → ok`);
+        return c.json({ ok: true, value, type: alt.type, id: alt.id });
+      } catch (e2: any) {
+        console.error(`✗ ratings ${alt.type}/${alt.id} = ${value}:`, e2?.response?.status, e2?.response?.data ?? e2?.message);
+      }
+    }
+    console.error(`✗ ratings ${type}/${id} = ${value}:`, s, e?.response?.data ?? e?.message);
+    return c.json({ error: e?.message ?? "failed", status: s }, 500);
   }
 });
 

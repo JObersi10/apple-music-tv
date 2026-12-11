@@ -239,6 +239,21 @@ interface DirectAppleApi {
     @POST("v1/me/library")
     suspend fun addToLibrary(@QueryMap ids: Map<String, String>): retrofit2.Response<Unit>
 
+    // Love (value 1) / Dislike (-1) a catalog or library item directly on amp-api (standalone path).
+    // Body shape is Apple's: {type:"rating",attributes:{value}}. DELETE clears it.
+    @retrofit2.http.PUT("v1/me/ratings/{type}/{id}")
+    suspend fun setRating(
+        @Path("type") type: String,
+        @Path("id") id: String,
+        @Body body: AmpRatingBody,
+    ): retrofit2.Response<Unit>
+
+    @retrofit2.http.DELETE("v1/me/ratings/{type}/{id}")
+    suspend fun clearRating(
+        @Path("type") type: String,
+        @Path("id") id: String,
+    ): retrofit2.Response<Unit>
+
     // Append tracks to an editable library playlist.
     @POST("v1/me/library/playlists/{id}/tracks")
     suspend fun addTracksToPlaylist(
@@ -441,7 +456,7 @@ interface DirectAppleApi {
     @GET("v1/me/recent/played")
     suspend fun recentPlayed(
         @Query("limit") limit: Int = 20,
-        @Query("types") types: String = "albums,playlists",
+        @Query("types") types: String? = null,
     ): Map<String, Any>
 
     @GET("v1/catalog/{sf}/groupings")

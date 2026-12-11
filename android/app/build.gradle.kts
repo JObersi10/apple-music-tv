@@ -88,6 +88,9 @@ android {
                 "META-INF/NOTICE*",
                 "META-INF/LICENSE*",
                 "META-INF/DEPENDENCIES",
+                // BouncyCastle multi-release manifests collide with other deps' at merge time.
+                "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+                "META-INF/MANIFEST.MF",
             )
         }
     }

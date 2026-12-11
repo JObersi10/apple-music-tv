@@ -37,8 +37,37 @@ class GuestQueuePreferences @Inject constructor(@ApplicationContext private val 
     private val _token = MutableStateFlow(prefs.getString("token", "") ?: "")
     val token: StateFlow<String> = _token
 
+    // Master switch (default OFF). When on, the ⋯ menu shows the Guest Queue entry and the
+    // on-screen corner QR becomes eligible. When off, the whole feature is hidden.
+    private val _enabled = MutableStateFlow(prefs.getBoolean("enabled", false))
+    val enabled: StateFlow<Boolean> = _enabled
+
+    // Whether the always-on QR renders in the Now Playing top-right corner (only when enabled
+    // AND the level isn't OFF). Default ON so an enabled feature is visibly joinable.
+    private val _cornerQr = MutableStateFlow(prefs.getBoolean("corner_qr", true))
+    val cornerQr: StateFlow<Boolean> = _cornerQr
+
     fun level(): GuestLevel = _level.value
     fun token(): String = _token.value
+    fun enabled(): Boolean = _enabled.value
+    fun cornerQr(): Boolean = _cornerQr.value
+
+    fun setEnabled(on: Boolean) {
+        prefs.edit { putBoolean("enabled", on) }
+        _enabled.value = on
+        if (on && _token.value.isBlank()) rotateToken()
+    }
+
+    fun setCornerQr(on: Boolean) {
+        prefs.edit { putBoolean("corner_qr", on) }
+        _cornerQr.value = on
+    }
+
+    /** A stable token for the always-on corner QR — only mints one if none exists (never rotates a live one). */
+    fun ensureToken(): String {
+        if (_token.value.isBlank()) rotateToken()
+        return _token.value
+    }
 
     fun setLevel(level: GuestLevel) {
         prefs.edit { putInt("level", level.ordinal) }

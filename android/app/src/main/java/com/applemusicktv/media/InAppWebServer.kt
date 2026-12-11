@@ -17,6 +17,8 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.security.KeyStore
+import java.security.KeyPairGenerator
+import java.security.cert.X509Certificate
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import java.text.SimpleDateFormat
@@ -46,6 +48,11 @@ class InAppWebServer @Inject constructor(
     private var appScope: CoroutineScope? = null
     private var serverSocket: ServerSocket? = null
     private var eventSocket: ServerSocket? = null
+    // True only when the main listener actually came up over TLS. serverUrl() reads this so the
+    // scheme it advertises (guest QR/link, sign-in banner, :8080 status url) matches the real
+    // socket — on this Fire TV the PKCS12 unwrap fails and we fall back to plain HTTP, and an
+    // https:// link at a plain-HTTP socket is exactly the "site can't be reached" the guest hit.
+    @Volatile private var tlsActive = false
     val port = 8080
     val eventPort = 8081
 
@@ -81,6 +88,7 @@ class InAppWebServer @Inject constructor(
     data class GuestSnapshot(
         val nowTitle: String?,
         val nowArtist: String?,
+        val nowArtworkUrl: String?,
         val isPlaying: Boolean,
         val queue: List<com.applemusicktv.data.model.Song>,
     )
@@ -111,6 +119,10 @@ class InAppWebServer @Inject constructor(
      * Falls back to plain HTTP if TLS init fails for any reason, so the page never bricks.
      */
     private fun createListenerSocket(): ServerSocket {
+        // TLS on this Fire TV (MTK, API 30) is a proven dead end: Conscrypt has no PBKDF2 so the
+        // bundled PKCS12 can't unwrap, framework BouncyCastle is stripped, and runtime AndroidKeyStore
+        // keygen hung the box twice. So :8080 serves plain HTTP (LAN-only, trusted home network). We
+        // still TRY the bundled PKCS12 first in case a future ROM can parse it, then fall back to HTTP.
         try {
             val pw = "amtvtls".toCharArray()
             // keytool emits PKCS12 by default; Android's default type (BKS) rejects it
@@ -121,10 +133,10 @@ class InAppWebServer @Inject constructor(
             kmf.init(ks, pw)
             val sslCtx = SSLContext.getInstance("TLS")
             sslCtx.init(kmf.keyManagers, null, null)
-            return sslCtx.serverSocketFactory.createServerSocket(port).also { serverSocket = it }
+            return sslCtx.serverSocketFactory.createServerSocket(port).also { serverSocket = it; tlsActive = true }
         } catch (e: Exception) {
             addLog("WARN", "TLS init failed (${e.message}) — serving plain HTTP")
-            return ServerSocket(port).also { serverSocket = it }
+            return ServerSocket(port).also { serverSocket = it; tlsActive = false }
         }
     }
 
@@ -213,7 +225,8 @@ class InAppWebServer @Inject constructor(
     fun serverUrl(): String {
         val wm = context.getSystemService(Context.WIFI_SERVICE) as WifiManager
         val ip = wm.connectionInfo.ipAddress
-        return "https://${ip and 0xff}.${ip shr 8 and 0xff}.${ip shr 16 and 0xff}.${ip shr 24 and 0xff}:$port"
+        val scheme = if (tlsActive) "https" else "http"
+        return "$scheme://${ip and 0xff}.${ip shr 8 and 0xff}.${ip shr 16 and 0xff}.${ip shr 24 and 0xff}:$port"
     }
 
     private fun handle(socket: Socket) {
@@ -410,10 +423,12 @@ class InAppWebServer @Inject constructor(
         snap?.queue?.forEach { s ->
             queue.put(org.json.JSONObject()
                 .put("id", s.id).put("title", s.title).put("artist", s.artistName)
+                .put("artworkUrl", s.artworkUrl(200) ?: "")
                 .put("durationMs", s.durationMs))
         }
         val now = snap?.nowTitle?.let {
             org.json.JSONObject().put("title", it).put("artist", snap.nowArtist ?: "")
+                .put("artworkUrl", snap.nowArtworkUrl ?: "")
                 .put("playing", snap.isPlaying)
         } ?: org.json.JSONObject.NULL
         return org.json.JSONObject()
@@ -433,6 +448,10 @@ class InAppWebServer @Inject constructor(
             arr.put(org.json.JSONObject()
                 .put("id", s.id).put("title", s.title).put("artistName", s.artistName)
                 .put("albumName", s.albumName).put("artworkUrl", s.artworkUrl(200) ?: "")
+                // Raw {w}x{h} template too: the phone shows the 200px thumb, but the TV stores
+                // THIS on add so the big Now Playing cover can resize to 1000px (a baked 200px URL
+                // blown up to ~260dp was the pixelated guest-song cover).
+                .put("artworkTemplate", s.artworkUrl ?: "")
                 .put("durationMs", s.durationMs))
         }
         return arr.toString()
@@ -487,77 +506,149 @@ class InAppWebServer @Inject constructor(
         send(out, 200, "application/json", "{\"ok\":true}")
     }
 
-    /** Phone guest page: search → Add / Play Next; queue list with ↑/↓ and (level permitting) play/pause. */
+    /** Phone guest page: search → Add / Play Next; live queue with ↑/↓ and (level permitting)
+     *  play/pause. Polls /guest-api every 2s so TV-side changes show without a refresh. A 403
+     *  (token rotated on the TV / level set to Off) surfaces an "expired" banner and stops the
+     *  poll instead of silently blanking the queue — that silent-blank was the "stuck" freeze. */
     private fun guestHtml(token: String): String = """<!DOCTYPE html><html lang=en><head><meta charset=UTF-8>
-<meta name=viewport content="width=device-width, initial-scale=1">
+<meta name=viewport content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Guest Queue</title>
 <style>
-body{background:#0a0a0a;color:#eee;font-family:-apple-system,system-ui,sans-serif;margin:0;padding:16px}
-h1{font-size:20px;margin:4px 0 2px} h2{font-size:15px;color:#999;margin:22px 0 8px}
-.sub{color:#888;font-size:13px;margin-bottom:12px}
-input[type=text]{width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid #333;background:#1c1c1e;color:#fff;font-size:16px}
-button{padding:10px 14px;border-radius:10px;border:0;background:#fa233b;color:#fff;font-size:14px;font-weight:600;cursor:pointer}
-button.ghost{background:#2c2c2e} button.small{padding:6px 10px;font-size:13px}
+:root{--bg:#000;--card:#161618;--card2:#1f1f22;--line:#262628;--red:#fa233b;--txt:#f2f2f5;--dim:#8e8e93}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{background:var(--bg);color:var(--txt);font-family:-apple-system,system-ui,sans-serif;margin:0;padding:0 16px 40px;max-width:640px;margin:auto}
+header{position:sticky;top:0;background:linear-gradient(#000 70%,transparent);padding:18px 0 10px;z-index:5}
+.title{font-size:24px;font-weight:800;letter-spacing:-.3px}
+.title span{color:var(--red)}
+#banner{display:none;margin:8px 0;padding:11px 13px;border-radius:12px;font-size:13px;font-weight:600;line-height:1.4}
+#banner.warn{display:block;background:#3a1113;color:#ff6b73;border:1px solid #5a1a1f}
+#banner.off{display:block;background:#1c1c1e;color:var(--dim)}
+.now{display:flex;align-items:center;gap:12px;background:var(--card);border-radius:16px;padding:12px;margin-bottom:14px}
+.now img{width:56px;height:56px;border-radius:9px;background:#2a2a2e;object-fit:cover;flex-shrink:0}
+.now .cap{font-size:11px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:var(--red)}
+.now .nt{font-size:16px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.now .na{font-size:13px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.now button{margin-left:auto;flex-shrink:0;width:52px;height:52px;border-radius:50%;border:0;background:var(--red);color:#fff;font-size:22px;cursor:pointer}
+.search{display:flex;gap:8px;margin-bottom:6px}
+input[type=text]{flex:1;min-width:0;padding:14px;border-radius:13px;border:1px solid #333;background:var(--card2);color:#fff;font-size:16px;outline:none}
+input[type=text]:focus{border-color:var(--red)}
+h2{font-size:12px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:var(--dim);margin:22px 2px 8px}
+.row{display:flex;align-items:center;gap:12px;padding:10px 6px;border-radius:12px}
+.row:active{background:var(--card)}
+.row img{width:48px;height:48px;border-radius:8px;background:#2a2a2e;object-fit:cover;flex-shrink:0}
+.grow{flex:1;min-width:0}
+.t{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.s{font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acts{display:flex;gap:6px;flex-shrink:0}
+button.pill{padding:9px 13px;border-radius:999px;border:0;background:var(--red);color:#fff;font-size:13px;font-weight:700;cursor:pointer}
+button.pill.ghost{background:var(--card2);color:#fff}
+button.mv{width:40px;height:40px;border-radius:50%;border:0;background:var(--card2);color:#fff;font-size:17px;cursor:pointer}
 button:disabled{opacity:.35}
-.row{display:flex;align-items:center;gap:10px;padding:10px 4px;border-bottom:1px solid #222}
-.row img{width:44px;height:44px;border-radius:6px;background:#2a2a2a}
-.grow{flex:1;min-width:0} .t{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.s{font-size:12px;color:#888;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.now{background:#1c1c1e;border-radius:10px;padding:12px;margin-bottom:8px}
+.empty{color:var(--dim);font-size:14px;padding:14px 6px}
+.qnum{width:22px;text-align:center;color:var(--dim);font-size:13px;font-weight:700;flex-shrink:0}
+.spin{animation:p 1s infinite}@keyframes p{50%{opacity:.4}}
 </style></head><body>
-<h1>🎵 Guest Queue</h1>
-<div class=sub id=now>…</div>
-<div id=transportRow style="margin-bottom:12px"></div>
-<input type=text id=q placeholder="Search songs…" autocomplete=off>
+<header>
+<div class=title>Guest <span>Queue</span></div>
+<div id=banner></div>
+</header>
+<div class=now id=now><div class=grow><div class=na id=nowTxt>Connecting…</div></div></div>
+<div class=search><input type=text id=q placeholder="Search songs to add…" autocomplete=off></div>
 <div id=results></div>
-<h2>Up next (guest queue)</h2>
+<h2>Up Next</h2>
 <div id=queue></div>
 <script>
 const T = ${org.json.JSONObject.quote(token)};
 let LV = {canAdd:false,canReorder:false,canTransport:false};
+let dead = false;          // stop polling once the link is expired/off
+let lastQ = '';            // skip DOM rebuild when the queue hasn't changed
 const $ = id => document.getElementById(id);
-async function api(path, opts){ const r = await fetch(path + (path.includes('?')?'&':'?') + 't=' + encodeURIComponent(T), opts); return r.json().catch(()=>({})); }
 function esc(s){ return String(s||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
-async function refresh(){
-  const d = await api('/guest-api'); LV = d;
-  $('now').innerHTML = d.now && d.now.title ? ('Now playing: <b>'+esc(d.now.title)+'</b> — '+esc(d.now.artist)) : 'Nothing playing right now';
-  $('transportRow').innerHTML = d.canTransport ? '<button id=tp>⏯ Play / pause</button>' : '';
-  const tp = $('tp'); if (tp) tp.onclick = async () => { await post('/guest-transport', {action:'playpause'}); refresh(); };
-  const q = $('queue'); q.innerHTML = '';
-  (d.queue||[]).forEach((s,i) => {
-    const row = document.createElement('div'); row.className = 'row';
-    row.innerHTML = '<div class=grow><div class=t>'+esc(s.title)+'</div><div class=s>'+esc(s.artist)+'</div></div>'
-      + (d.canReorder ? '<button class="ghost small" data-m="-1">↑</button><button class="ghost small" data-m="1">↓</button>' : '');
-    row.querySelectorAll('button').forEach(b => b.onclick = async () => {
-      const to = i + parseInt(b.dataset.m); if (to < 0 || to >= d.queue.length) return;
-      await post('/guest-move', {from:i, to:to}); refresh();
-    });
-    q.appendChild(row);
-  });
-  if (!(d.queue||[]).length) q.innerHTML = '<div class=s>Queue is empty — search above to add a song.</div>';
+function banner(cls, msg){ const b=$('banner'); b.className=cls||''; b.textContent=msg||''; }
+// Every call carries the token. Returns {ok, status, data}. A 403 kills the session
+// (token rotated on the TV or guest queue turned Off) — surfaced, never silent.
+async function call(path, opts){
+  try {
+    const sep = path.includes('?') ? '&' : '?';
+    const r = await fetch(path + sep + 't=' + encodeURIComponent(T), opts);
+    const data = await r.json().catch(()=>null);
+    if (r.status === 403){ expire(); return {ok:false, status:403, data}; }
+    return {ok:r.ok, status:r.status, data};
+  } catch(e){ return {ok:false, status:0, data:null}; }
 }
-async function post(path, body){
-  const r = await fetch(path + '?t=' + encodeURIComponent(T), {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
-  return r.json().catch(()=>({}));
+function expire(){
+  if (dead) return; dead = true;
+  banner('warn','This link expired — the TV rotated the code or turned guest queue off. Scan the new QR on the TV.');
+}
+async function refresh(){
+  if (dead) return;
+  const {ok, status, data} = await call('/guest-api');
+  if (!ok){
+    if (status === 0) banner('off','Can’t reach the TV — same Wi-Fi? Retrying…');
+    return;   // keep the last-known queue on screen; don't blank it
+  }
+  banner('', ''); LV = data;
+  // Now playing
+  const now = data.now;
+  $('now').innerHTML = (now && now.title)
+    ? (now.artworkUrl ? '<img src="'+esc(now.artworkUrl)+'">' : '<img>')
+      + '<div class=grow><div class=cap>'+(now.playing?'Now Playing':'Paused')+'</div>'
+      + '<div class=nt>'+esc(now.title)+'</div><div class=na>'+esc(now.artist)+'</div></div>'
+      + (data.canTransport ? '<button id=tp>'+(now.playing?'⏸':'▶')+'</button>' : '')
+    : '<div class=grow><div class=na>Nothing playing right now</div></div>';
+  const tp = $('tp'); if (tp) tp.onclick = async () => { tp.disabled=true; await call('/guest-transport',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'playpause'})}); refresh(); };
+  // Queue — rebuild only when it changed (keeps taps from fighting the 2s poll)
+  const q = data.queue || [];
+  const sig = JSON.stringify(q.map(s=>s.id)) + data.canReorder;
+  if (sig !== lastQ){
+    lastQ = sig;
+    const box = $('queue'); box.innerHTML = '';
+    q.forEach((s,i) => {
+      const row = document.createElement('div'); row.className='row';
+      row.innerHTML = '<div class=qnum>'+(i+1)+'</div>'
+        + (s.artworkUrl ? '<img src="'+esc(s.artworkUrl)+'">' : '<img>')
+        + '<div class=grow><div class=t>'+esc(s.title)+'</div><div class=s>'+esc(s.artist)+'</div></div>'
+        + (data.canReorder ? '<div class=acts><button class=mv data-m="-1" '+(i===0?'disabled':'')+'>↑</button><button class=mv data-m="1" '+(i===q.length-1?'disabled':'')+'>↓</button></div>' : '');
+      row.querySelectorAll('button').forEach(b => b.onclick = async () => {
+        const to = i + parseInt(b.dataset.m); if (to<0 || to>=q.length) return;
+        row.querySelectorAll('button').forEach(x=>x.disabled=true);
+        await call('/guest-move',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({from:i,to:to})});
+        refresh();
+      });
+      box.appendChild(row);
+    });
+    if (!q.length) box.innerHTML = '<div class=empty>Queue is empty — search above to add a song.</div>';
+  }
 }
 async function search(){
   const term = $('q').value.trim(); if (!term) return;
-  const songs = await api('/guest-search?q=' + encodeURIComponent(term));
+  $('results').innerHTML = '<div class="empty spin">Searching…</div>';
+  const {ok, data} = await call('/guest-search?q=' + encodeURIComponent(term));
   const box = $('results'); box.innerHTML = '';
-  (Array.isArray(songs) ? songs : []).forEach(s => {
-    const row = document.createElement('div'); row.className = 'row';
+  const songs = Array.isArray(data) ? data : [];
+  if (!ok){ box.innerHTML = '<div class=empty>Search failed — try again.</div>'; return; }
+  songs.forEach(s => {
+    const row = document.createElement('div'); row.className='row';
     row.innerHTML = (s.artworkUrl ? '<img src="'+esc(s.artworkUrl)+'">' : '<img>')
       + '<div class=grow><div class=t>'+esc(s.title)+'</div><div class=s>'+esc(s.artistName)+'</div></div>'
-      + '<button class="ghost small">Play next</button><button class=small>+ Queue</button>';
+      + '<div class=acts><button class="pill ghost">Next</button><button class=pill>+ Queue</button></div>';
     const [bNext, bAdd] = row.querySelectorAll('button');
-    bAdd.onclick = async () => { await post('/guest-add', {...s, action:'queue'}); refresh(); };
-    bNext.onclick = async () => { await post('/guest-add', {...s, action:'next'}); refresh(); };
+    const send = async (action, btn) => {
+      btn.disabled = true; const orig = btn.textContent; btn.textContent = '✓';
+      const {ok} = await call('/guest-add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:s.id,title:s.title,artistName:s.artistName,albumName:s.albumName,artworkUrl:(s.artworkTemplate||s.artworkUrl),durationMs:s.durationMs,action:action})});
+      if (!ok){ btn.textContent = '✕'; }
+      setTimeout(()=>{ btn.textContent = orig; btn.disabled = false; }, 1100);
+      refresh();
+    };
+    bAdd.onclick = () => send('queue', bAdd);
+    bNext.onclick = () => send('next', bNext);
     box.appendChild(row);
   });
-  if (!box.children.length) box.innerHTML = '<div class=s style="padding:10px 4px">No results.</div>';
+  if (!box.children.length) box.innerHTML = '<div class=empty>No results.</div>';
 }
-$('q').addEventListener('keydown', e => { if (e.key === 'Enter') search(); });
+$('q').addEventListener('keydown', e => { if (e.key === 'Enter'){ e.target.blur(); search(); } });
 refresh();
+setInterval(refresh, 2000);
 </script></body></html>"""
 
     private fun handleRelay(out: BufferedOutputStream, body: String) {

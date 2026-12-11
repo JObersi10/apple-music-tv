@@ -60,7 +60,8 @@ class MusicRepository @Inject constructor(
     /** Love (1) / Dislike (-1) / clear (0) a song (or album/playlist). Proxy path for now; a
      *  standalone (direct amp-api) mirror is a TODO. Returns false if it couldn't reach the server. */
     suspend fun setRating(id: String, type: String, value: Int): Boolean {
-        if (!useProxy) return false
+        // Standalone / server-down → rate directly on amp-api so love/dislike still works.
+        if (!useProxy) return direct.setRating(id, type, value)
         return runCatching { api.setRating(type, id, com.applemusicktv.data.network.RatingBody(value)); true }
             .getOrDefault(false)
     }
@@ -177,6 +178,30 @@ class MusicRepository @Inject constructor(
         else apiCall { api.getArtistAlbums(id).albums.map(::albumFromDto) }
 
     // ── Home ─────────────────────────────────────────────────────────────
+    /** Report a play START/STOP to Apple listening history via the proxy (which
+     *  injects its bearer+MUT). Proxy-mode only; standalone is a silent no-op.
+     *  Fire-and-forget — callers launch it and never await playback on it. */
+    suspend fun reportPlay(songId: String, event: String, durationMs: Long, endPositionMs: Long? = null) {
+        if (!useProxy) return
+        runCatching {
+            api.reportPlay(
+                com.applemusicktv.data.network.ReportPlayBody(
+                    songId = songId, event = event, durationMs = durationMs,
+                    endPositionMs = endPositionMs,
+                    utcOffsetSeconds = (java.util.TimeZone.getDefault().rawOffset / 1000).toInt(),
+                )
+            )
+        }
+    }
+
+    /** Spotify audio features (real analysed BPM) for AutoMix tempo-lock + Get Info.
+     *  Proxy-only; null on any miss (no Spotify match, offline, standalone). */
+    suspend fun audioFeatures(songId: String): com.applemusicktv.data.network.AudioFeaturesDto? {
+        if (!useProxy) return null
+        val dto = runCatching { api.getAudioFeatures(songId) }.getOrNull() ?: return null
+        return if ((dto.bpm ?: 0.0) > 0.0) dto else null
+    }
+
     suspend fun getHome() =
         if (!useProxy) runCatching { sectionsOf(directBrowse.home(mutPrefs.hasMUT())) }
         else runCatching { api.getHome() }.recoverCatching {

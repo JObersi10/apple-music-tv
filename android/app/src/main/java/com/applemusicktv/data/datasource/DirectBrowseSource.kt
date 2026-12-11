@@ -158,6 +158,28 @@ class DirectBrowseSource @Inject constructor(
                 if (topPicks.size >= 3) sections.add(0, "Top Picks for You" to topPicks)
                 android.util.Log.i("AMHome", "recommendation sections=${sections.size} picks=${topPicks.size}")
             }.onFailure { android.util.Log.w("AMHome", "recommendations failed: ${it.message}") }
+
+            // Recently Played — dedicated listening-history shelf from /v1/me/recent/played
+            // (no `types` param: Apple 400s types=songs here; songs come via this mixed list
+            // and via /recent/played/tracks). Albums/playlists render as cards via itemFromRaw;
+            // songs via songCard (type "songs" — HomeScreen routes those to playSong).
+            // Stations skipped. Skipped entirely if the recommendations feed already emitted
+            // a "Recently Played" shelf, so Home never shows it twice. Mirrors home.ts.
+            if (sections.none { it.first.equals("Recently Played", ignoreCase = true) }) {
+                runCatching {
+                    val raw = api.recentPlayed(limit = 20)
+                    val items = ((raw["data"] as? List<*>).orEmpty())
+                        .mapNotNull { it as? Map<*, *> }
+                        .mapNotNull { item ->
+                            when (item["type"] as? String) {
+                                "songs" -> songCard(item)
+                                "albums", "playlists" -> itemFromRaw(item)
+                                else -> null
+                            }
+                        }
+                    if (items.isNotEmpty()) sections += "Recently Played" to items
+                }.onFailure { android.util.Log.w("AMHome", "recently-played failed: ${it.message}") }
+            }
         }
 
         // "Find Your Mood" — Apple's Moods & Activities editorial room, same shelf the web Home

@@ -18,6 +18,18 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
         if (!res.isSuccessful) error("HTTP ${res.code()}")
     }
 
+    /** Love (1) / Dislike (-1) / clear (0) directly on amp-api — the standalone mirror of the proxy
+     *  ratings route, so loving a song works even when the PC server is off. [type] is already
+     *  resolved to catalog/library by the caller (library ids → library-songs, etc.). */
+    suspend fun setRating(id: String, type: String, value: Int): Boolean = runCatching {
+        val res = if (value == 0) api.clearRating(type, id)
+                  else api.setRating(type, id,
+                      com.applemusicktv.data.network.AmpRatingBody(
+                          com.applemusicktv.data.network.AmpRatingAttrs(value)))
+        if (!res.isSuccessful) { android.util.Log.e("AMRATE", "direct rating HTTP ${res.code()} $type/$id"); error("HTTP ${res.code()}") }
+        true
+    }.getOrDefault(false)
+
     /** Append a song to an editable library playlist. */
     suspend fun addToPlaylist(playlistId: String, songId: String, type: String = "songs"): Result<Unit> = runCatching {
         android.util.Log.i("AMPL", "addToPlaylist pl=$playlistId id=$songId type=$type")

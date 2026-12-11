@@ -85,8 +85,11 @@ class AutoMixPreferences @Inject constructor(@ApplicationContext private val con
         _tempoLock.value = on
     }
 
-    fun cycleTransitionMs() {
-        val next = if (_transitionMs.value >= 16_000L) 4_000L else _transitionMs.value + 2_000L
+    /** [up] false = the "−" button: actually step DOWN (it used to increment like "+"). 4–16s, wraps. */
+    fun cycleTransitionMs(up: Boolean = true) {
+        val cur = _transitionMs.value
+        val next = if (up) { if (cur >= 16_000L) 4_000L else cur + 2_000L }
+                   else     { if (cur <= 4_000L) 16_000L else cur - 2_000L }
         prefs.edit { putLong("transition_ms", next) }
         _transitionMs.value = next
     }

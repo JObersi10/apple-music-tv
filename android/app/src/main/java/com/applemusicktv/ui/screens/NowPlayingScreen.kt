@@ -11,6 +11,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
@@ -20,12 +21,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -97,7 +100,9 @@ import com.applemusicktv.data.network.LyricWord
 import com.applemusicktv.ui.viewmodel.NavigationViewModel
 import com.applemusicktv.ui.viewmodel.NowPlayingBackground
 import com.applemusicktv.ui.viewmodel.PlayerViewModel
+import com.applemusicktv.data.GuestLevel
 import com.applemusicktv.ui.components.Glyph
+import com.applemusicktv.util.QrCode
 import com.applemusicktv.ui.components.AmClickBox
 import androidx.compose.foundation.clickable
 import com.applemusicktv.ui.viewmodel.RepeatMode
@@ -175,6 +180,15 @@ fun NowPlayingScreen(
                 tween(1600, easing = androidx.compose.animation.core.FastOutSlowInEasing),
             label = "idle",
         )
+        // Cover grow is DECOUPLED from idle: idle's asymmetric spec (240ms back-in vs 1600ms
+        // into idle, tuned for the chrome snap) made the artwork shrink ~7x faster than it
+        // grew. coverGrow eases symmetrically (800ms both ways); MotionCover receives this
+        // same float so its breathe mirror stays pixel-locked through the resize.
+        val coverGrow by animateFloatAsState(
+            if (chromeVisible) 0f else 1f,
+            animationSpec = tween(800, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            label = "coverGrow",
+        )
         val chromeAlpha = 1f - idle
         val backgroundMode = if (screensaverOn && !state.screensaverKeepBackground)
             NowPlayingBackground.BLACK else state.nowPlayingBackground
@@ -216,6 +230,29 @@ fun NowPlayingScreen(
                 Text(sleepLabel, style = TextStyle(fontSize = 15.sp, color = Color(0xCCFFFFFF), shadow = Shadow(Color.Black.copy(alpha = 0.8f), blurRadius = 8f)))
             }
             Text(clockText, style = TextStyle(fontSize = 15.sp, color = Color(0xCCFFFFFF), shadow = Shadow(Color.Black.copy(alpha = 0.8f), blurRadius = 8f)))
+        }
+
+        // Guest Queue (S6) — master switch + corner-QR visibility, both set in Settings.
+        val guestEnabled by playerVm.guestQueuePrefs.enabled.collectAsState()
+        val guestLevel by playerVm.guestQueuePrefs.level.collectAsState()
+        val guestCornerQr by playerVm.guestQueuePrefs.cornerQr.collectAsState()
+        // Always-on scan-to-join QR in the top-right corner: shown only when the feature is on, the
+        // level isn't OFF, and the corner toggle is on. Album-tinted translucent card with a music
+        // note in the centre; it holds a STABLE token (never rotates while displayed) so a mid-scan
+        // phone isn't invalidated. Opening the ⋯ dialog rotates the token and this updates with it.
+        if (guestEnabled && guestLevel != GuestLevel.OFF && guestCornerQr) {
+            LaunchedEffect(Unit) { playerVm.guestQueuePrefs.ensureToken() }
+            val guestToken by playerVm.guestQueuePrefs.token.collectAsState()
+            val accent = rememberArtworkPalette(song.artworkUrl(256), seed = song.id).firstOrNull() ?: Color(0xFFFA233B)
+            if (guestToken.isNotBlank()) {
+                GuestCornerQr(
+                    url = "${playerVm.guestServerUrl()}/guest?t=$guestToken",
+                    accent = accent,
+                    // Top-LEFT: the lyrics live on the right half, so the QR sat on top of them there.
+                    // The left column's top is empty gradient (artwork sits lower), so it's clear here.
+                    modifier = Modifier.align(Alignment.TopStart).padding(start = 28.dp, top = 36.dp),
+                )
+            }
         }
 
         val playFocus = remember { FocusRequester() }
@@ -299,7 +336,16 @@ fun NowPlayingScreen(
         val npHPad = (npCfg.screenWidthDp * 0.055f).dp.coerceIn(20.dp, 72.dp)
         val npVPad = (npCfg.screenHeightDp * 0.07f).dp.coerceIn(16.dp, 40.dp)
         val npColW = (npCfg.screenWidthDp * 0.36f).dp.coerceIn(280.dp, 440.dp)
-        val npCoverSz = (npColW.value * 0.753f).dp   // ~256dp at the 340dp reference column
+        // Cap by height so the column (cover+title+chrome+progress) never exceeds the screen and
+        // clip the scrubber off the bottom — 0.44·height keeps a big cover (~237dp at 1080p) but
+        // guarantees the progress bar fits. In idle the chrome collapses, so there's extra room.
+        val npCoverSz = minOf(npColW.value * 0.753f, npCfg.screenHeightDp * 0.44f).dp
+        // Idle/screensaver cover target (~294dp at 1080p = 0.85 of the 345dp column;
+        // trimmed from 0.91/315dp at user request — a little smaller);
+        // the cover Box size lerps capped→idle with the idle float (real layout size, so
+        // MotionCover fillMaxSize tracks it exactly). Normal mode stays capped (scrubber fits).
+        val npCoverIdleSz = (npColW.value * 0.78f).dp
+        val coverSz = androidx.compose.ui.unit.lerp(npCoverSz, npCoverIdleSz, coverGrow)
         val npGap = (npCfg.screenWidthDp * 0.045f).dp.coerceIn(28.dp, 56.dp)
         Row(
             modifier = Modifier.fillMaxSize().padding(horizontal = npHPad, vertical = npVPad)
@@ -347,13 +393,15 @@ fun NowPlayingScreen(
                 // cover fine (the Box moves as one filled unit) but pushes the fixed video frame down past
                 // its fill, exposing the black Box top (a black bar). So: no group translate at all — the
                 // cover just grows in place; the controls fade (they don't need the cover to move).
-                modifier = Modifier.width(npColW).fillMaxHeight().padding(vertical = 8.dp),
+                modifier = Modifier.width(npColW).fillMaxHeight(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 // The whole block (cover + title + artist + transport + progress) stays TOGETHER but sits
                 // a bit below centre: a bigger top spacer than bottom biases it down, without pinning the
-                // controls to the extreme bottom (that over-spread it). Tune the 1.35/1f ratio to taste.
-                Spacer(Modifier.weight(2.4f))
+                // controls to the extreme bottom (that over-spread it). On idle the top weight eases down
+                // (3.4→2.1) so the art+title ride a bit HIGHER in screensaver mode — a pure layout move
+                // (no graphicsLayer translate), so the motion cover stays locked to the static cover.
+                Spacer(Modifier.weight(androidx.compose.ui.util.lerp(4.1f, 2.1f, coverGrow)))
                 // Live radio: broadcast-style LIVE badge ABOVE the album art.
                 if (state.isLiveRadio) {
                     Row(
@@ -369,13 +417,14 @@ fun NowPlayingScreen(
                             fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                     }
                 }
+                Box {
                 Box(
                     modifier = Modifier
-                        .size(npCoverSz)
+                        .size(coverSz)
                         // GROW about the Box's own centre (pivot defaults to centre). The MotionCover
                         // SurfaceView applies this same scale about its own centre, so video + static
                         // cover stay locked together through the breathe.
-                        .graphicsLayer { val s = 1f + 0.03f * idle; scaleX = s; scaleY = s }
+                        .graphicsLayer { val s = 1f + 0.01f * coverGrow; scaleX = s; scaleY = s }  // subtle few-px breathe on top of the size lerp
                         .clip(RoundedCornerShape(if (state.artworkRounded) 18.dp else 0.dp))
                         .background(Color(0xFF1A1A2E)),
                 ) {
@@ -429,11 +478,23 @@ fun NowPlayingScreen(
                         val portrait = LocalConfiguration.current.orientation ==
                             android.content.res.Configuration.ORIENTATION_PORTRAIT
                         val motion = if (portrait) (state.motionUrlTall ?: state.motionUrl!!) else state.motionUrl!!
-                        MotionCover(url = motion, idle = idle, cornerRadius = if (state.artworkRounded) 18.dp else 0.dp, modifier = Modifier.fillMaxSize())
+                        MotionCover(url = motion, idle = coverGrow, cornerRadius = if (state.artworkRounded) 18.dp else 0.dp, modifier = Modifier.fillMaxSize())
                     }
                 }
+                // Apple Music Sing intensity: VERTICAL slider immediately right of the cover
+                // (chrome mode only; fades with chrome, leaves composition near idle).
+                if (state.singEnabled && idle < 0.5f) {
+                    SingAmountSlider(
+                        singMix = state.singMix,
+                        onChange = { playerVm.setSingMix(it) },
+                        exitFocus = playFocus,
+                        modifier = Modifier.align(Alignment.CenterEnd).offset(x = 62.dp)
+                            .graphicsLayer { alpha = chromeAlpha },
+                    )
+                }
+                }
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(16.dp))
 
                 var showOptionsMenu by remember { mutableStateOf(false) }
                 var showSleepSubmenu by remember { mutableStateOf(false) }
@@ -502,7 +563,14 @@ fun NowPlayingScreen(
                 val mixingFade by animateFloatAsState(
                     if (mixingNow) 1f else 0f, tween(250), label = "mixingFade",
                 )
-                Box(Modifier.fillMaxWidth().height(26.dp), contentAlignment = Alignment.Center) {
+                // Slot collapses to a small comfortable gap when NOT mixing (was a fixed 26dp that read
+                // as too much air between artist and controls), and grows smoothly to fit the pill as
+                // the mix fades in — no jump, just the gap the pill needs.
+                Box(
+                    Modifier.fillMaxWidth()
+                        .height(androidx.compose.ui.unit.lerp(8.dp, 26.dp, mixingFade)),
+                    contentAlignment = Alignment.Center,
+                ) {
                     if (mixingFade > 0.01f) {
                         MixingPill(reduceMotion = state.reduceMotion, fade = mixingFade)
                     }
@@ -514,7 +582,16 @@ fun NowPlayingScreen(
                     // buffer, giving the glow (+1.10x focus scale) room so it isn't cropped. This
                     // padding replaces the old fixed Spacers around the row — adding both pushed the
                     // progress bar off the bottom of the fixed-height column.
-                    modifier = Modifier.graphicsLayer { alpha = chromeAlpha }.padding(horizontal = 14.dp, vertical = 12.dp),
+                    // Collapse height with chromeAlpha: when idle (chrome faded out) the transport
+                    // stops reserving vertical space, so the cover+title drop down and centre instead
+                    // of being pinned to the top by invisible controls. Chrome visible = full height.
+                    modifier = Modifier
+                        .layout { measurable, constraints ->
+                            val p = measurable.measure(constraints)
+                            val h = (p.height * chromeAlpha).toInt().coerceAtLeast(0)
+                            layout(p.width, h) { p.place(0, 0) }
+                        }
+                        .graphicsLayer { alpha = chromeAlpha }.padding(horizontal = 14.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(30.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -591,7 +668,7 @@ fun NowPlayingScreen(
                                 if (state.lyrics.isNotEmpty()) NpMenuItem("Translate Lyrics", icon = Glyph.TRANSLATE, checked = state.translateLyrics) { playerVm.toggleTranslateLyrics() }
                                 NpMenuItem("AutoMix", icon = Glyph.WAND_RAYS, checked = state.autoMixEnabled) { playerVm.toggleAutoMix() }
                                 NpMenuItem("Get Info", icon = Glyph.INFO) { playerVm.logAction("MENU get-info open"); showGetInfo = true; showOptionsMenu = false }
-                                NpMenuItem("Guest Queue", icon = Glyph.QUEUE) { playerVm.logAction("MENU guest-queue open"); showGuestQueue = true; showOptionsMenu = false }
+                                if (guestEnabled) NpMenuItem("Guest Queue", icon = Glyph.QUEUE) { playerVm.logAction("MENU guest-queue open"); showGuestQueue = true; showOptionsMenu = false }
                                 NpMenuItem("Start Screensaver", icon = Glyph.MUSIC_NOTE_TV) { lastInteractionMs = System.currentTimeMillis(); screensaverOn = true; showOptionsMenu = false }
                                 if (song.artistId != null) NpMenuItem("Go to Artist", icon = Glyph.ARTIST) { onArtistClick(song.artistId); showOptionsMenu = false }
                                 if (song.albumId != null) NpMenuItem("Go to Album", icon = Glyph.ALBUM) { onAlbumClick(song.albumId); showOptionsMenu = false }
@@ -600,22 +677,21 @@ fun NowPlayingScreen(
                     }
                 }
 
-                // Sing amount — only while Sing is on, so it costs no space normally. D-pad
-                // Left/Right on the focused slider steps the amount (see SingAmountSlider).
-                if (state.singEnabled) {
-                    SingAmountSlider(
-                        singMix = state.singMix,
-                        onChange = { playerVm.setSingMix(it) },
-                        modifier = Modifier.graphicsLayer { alpha = chromeAlpha },
-                    )
-                    Spacer(Modifier.height(4.dp))
-                }
-
                 Spacer(Modifier.height(2.dp))
 
                 // Column, not Box: PlayerProgressBar emits the bar AND a time row, which a Box would
                 // overlap (the elapsed/duration text clipped over the bar).
-                Column(Modifier.graphicsLayer { alpha = chromeAlpha }) {
+                // Collapses height with chromeAlpha too (same reason as the transport row) so idle
+                // reclaims the bar's space and the block centres lower.
+                Column(
+                    Modifier
+                        .layout { measurable, constraints ->
+                            val p = measurable.measure(constraints)
+                            val h = (p.height * chromeAlpha).toInt().coerceAtLeast(0)
+                            layout(p.width, h) { p.place(0, 0) }
+                        }
+                        .graphicsLayer { alpha = chromeAlpha },
+                ) {
                     PlayerProgressBar(
                         progressState = smoothProgress,
                         song = song,
@@ -1112,44 +1188,59 @@ private fun SingAmountSlider(
     singMix: Float,
     onChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
+    exitFocus: FocusRequester? = null,
 ) {
+    // Vertical pill (50x110dp) sitting right of the cover: red fill from the bottom,
+    // white thumb at the current value, mic glyph on top, percent at the bottom.
+    // D-pad Up/Down steps the amount while focused (same 0.1 step as the old horizontal one).
     var focused by remember { mutableStateOf(false) }
-    val noBorder = Border(BorderStroke(0.dp, Color.Transparent))
     val value = singMix.coerceIn(0f, 1f)
-    Row(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        com.applemusicktv.ui.components.Icon(Glyph.MIC_SING, size = 14.dp, color = Color(0xFFFA233B))
-        Text("Sing", fontSize = 11.sp, color = if (focused) Color.White else Color(0xFFAAAAAA))
-        Surface(
-            onClick = { /* OK on the slider is a no-op — Left/Right adjust the amount */ },
-            shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(4.dp)),
-            colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.Transparent),
-            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
-            border = ClickableSurfaceDefaults.border(border = noBorder, focusedBorder = noBorder),
-            modifier = Modifier.weight(1f)
-                .onFocusChanged { focused = it.isFocused }
-                .onKeyEvent { event ->
-                    if (event.type == KeyEventType.KeyDown) {
-                        when (event.key) {
-                            Key.DirectionLeft -> { onChange((value - 0.1f).coerceIn(0f, 1f)); true }
-                            Key.DirectionRight -> { onChange((value + 0.1f).coerceIn(0f, 1f)); true }
-                            else -> false
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    Column(
+        modifier = modifier.size(50.dp, 110.dp)
+            .clip(RoundedCornerShape(25.dp))
+            .background(Color(0x26FFFFFF))
+            .border(2.dp, if (focused) Color.White else Color.Transparent, RoundedCornerShape(25.dp))
+            .focusable()
+            .onFocusChanged { focused = it.isFocused }
+            .onKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown) {
+                    when (event.key) {
+                        Key.DirectionUp -> { onChange((value + 0.1f).coerceIn(0f, 1f)); true }
+                        Key.DirectionDown -> { onChange((value - 0.1f).coerceIn(0f, 1f)); true }
+                        // OK again = lock it in: send focus explicitly back to the play button.
+                        // (Plain clearFocus() let Compose auto-restore focus onto this slider —
+                        // the "kicked up, then snapped back here, trapped" behaviour.)
+                        // Back does the same (harmless alias — OK is the intended path).
+                        Key.DirectionCenter, Key.Enter, Key.Back -> {
+                            if (exitFocus != null) runCatching { exitFocus.requestFocus() }
+                            else focusManager.clearFocus()
+                            true
                         }
-                    } else false
-                },
-        ) {
+                        else -> false
+                    }
+                } else false
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        com.applemusicktv.ui.components.Icon(Glyph.MIC_SING, size = 14.dp, color = Color(0xFFFA233B),
+            modifier = Modifier.padding(top = 9.dp))
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            // Fill from the bottom up to the current value (round to whole percent: no float dust).
             Box(
-                Modifier.fillMaxWidth().height(if (focused) 6.dp else 4.dp)
-                    .clip(RoundedCornerShape(3.dp)).background(Color(0x44FFFFFF)),
-            ) {
-                // Round to whole percent so 0.1 steps don't show float dust (e.g. 70%).
-                Box(Modifier.fillMaxWidth((value * 100).toInt().coerceIn(0, 100) / 100f).fillMaxHeight().background(Color(0xFFFA233B)))
-            }
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .fillMaxHeight((value * 100).toInt().coerceIn(0, 100) / 100f)
+                    .background(Color(0xFFFA233B)),
+            )
+            // Thumb riding the fill's top edge.
+            Box(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = (value * 58f).dp)
+                    .size(14.dp).clip(RoundedCornerShape(7.dp)).background(Color.White),
+            )
         }
-        Text("${(value * 100).toInt()}%", fontSize = 11.sp, color = if (focused) Color.White else Color(0xFFAAAAAA))
+        Text("${(value * 100).toInt()}%", fontSize = 10.sp,
+            color = if (focused) Color.White else Color(0xFFAAAAAA),
+            modifier = Modifier.padding(bottom = 7.dp))
     }
 }
 
@@ -1258,6 +1349,12 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
         androidx.media3.exoplayer.ExoPlayer.Builder(context).setTrackSelector(selector).build().apply {
             setMediaItem(androidx.media3.common.MediaItem.fromUri(url))
             repeatMode = androidx.media3.common.Player.REPEAT_MODE_ALL
+            // Center-CROP the video to fill the surface instead of the default letterbox-FIT. A bare
+            // SurfaceView fits-with-bars, so any aspect mismatch (the motion loop is rarely perfectly
+            // square) left a thin black edge around the cover once the video loaded. Crop fills the box
+            // edge-to-edge — no overscan on the view (which would poke past the overlay plane), the
+            // decoder just paints past the surface bounds and the surface clips it.
+            videoScalingMode = androidx.media3.common.C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
             volume = 0f
             playWhenReady = true
             addListener(object : androidx.media3.common.Player.Listener {
@@ -1330,7 +1427,7 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
         val v = surfaceView ?: return@LaunchedEffect
         if (measuredSize.width <= 0 || measuredSize.height <= 0) return@LaunchedEffect
         v.pivotX = measuredSize.width / 2f; v.pivotY = measuredSize.height / 2f
-        v.scaleX = 1f + 0.03f * idle; v.scaleY = 1f + 0.03f * idle
+        v.scaleX = 1f + 0.01f * idle; v.scaleY = 1f + 0.01f * idle
         v.translationX = 0f; v.translationY = 0f
         v.invalidateOutline()
         exo.setVideoSurfaceView(v)
@@ -1339,7 +1436,7 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
     // The video now FOLLOWS the breathe (scale+translate applied to the SurfaceView's own view below),
     // so it no longer needs to fade out on idle — it stays fully visible and moves with the cover.
     val effAlpha = readyFade.coerceIn(0f, 1f)
-    val breatheScale = 1f + 0.03f * idle
+    val breatheScale = 1f + 0.01f * idle
 
     // SurfaceView renders on its own hardware overlay plane — nearly free on the GPU (TextureView had to
     // composite every frame → ~7fps here). setZOrderMediaOverlay keeps it above the window background but
@@ -1555,6 +1652,97 @@ private fun spreadByValue(colors: List<Color>, n: Int, minGap: Float = 0.13f): L
         }
     }
     return result
+}
+
+/**
+ * Always-on "scan to join" QR for the Now Playing corner. Built to feel like part of the artwork,
+ * not a pasted white square: a dark album-tinted frosted panel (big radius, hairline accent border),
+ * round-dot modules + rounded finder "eyes" in a LIGHT version of the album accent, a small note
+ * emblem in the centre well, and a faint caption. Light dots on the dark local panel stay scannable
+ * on any cover. [accent] is the album's dominant colour; [url] carries the rotating guest token.
+ */
+@Composable
+private fun GuestCornerQr(url: String, accent: Color, modifier: Modifier = Modifier) {
+    val matrix = remember(url) { runCatching { QrCode.encode(url) }.getOrNull() } ?: return
+    // SCANNABILITY FIRST: standard dark-on-light QR (a phone camera expects dark modules on a light
+    // field — the earlier light-on-dark round-dot version didn't scan on Samsung). The "integrated"
+    // look comes from the wrapper, not from recolouring the code: a dark album-tinted frosted panel
+    // with an accent hairline + note emblem + caption, holding a crisp QR on a faintly-tinted light
+    // tile with a proper quiet zone. module = near-black (faint album tint); tile = near-white.
+    val module = lerp(accent, Color.Black, 0.86f)
+    val tile = lerp(accent, Color.White, 0.90f)
+    val panel = lerp(accent, Color.Black, 0.80f).copy(alpha = 0.90f)
+    val appear = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(Unit) { appear.animateTo(1f, tween(420)) }
+    Box(
+        modifier
+            .graphicsLayer { alpha = appear.value; val s = 0.92f + 0.08f * appear.value; scaleX = s; scaleY = s }
+            .clip(RoundedCornerShape(22.dp))
+            .background(panel)
+            .border(1.dp, accent.copy(alpha = 0.40f), RoundedCornerShape(22.dp))
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            // Light tile = the QR's quiet zone + high-contrast field. 12dp padding ≈ 4+ modules of
+            // margin, which scanners need to lock on.
+            Box(
+                Modifier.size(118.dp).clip(RoundedCornerShape(12.dp)).background(tile).padding(12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val n = matrix.size
+                    val cell = size.minDimension / n
+                    fun inFinder(r: Int, c: Int): Boolean =
+                        (r < 7 && c < 7) || (r < 7 && c >= n - 7) || (r >= n - 7 && c < 7)
+                    // Solid square modules (crisp, maximally scannable). Finder patterns drawn as
+                    // slightly-rounded eyes for polish — still square-ish so detection isn't hurt.
+                    for (r in 0 until n) for (c in 0 until n) {
+                        if (!matrix[r][c] || inFinder(r, c)) continue
+                        drawRect(
+                            color = module,
+                            topLeft = Offset(c * cell, r * cell),
+                            size = Size(cell + 0.6f, cell + 0.6f),
+                        )
+                    }
+                    val eyes = listOf(0 to 0, 0 to (n - 7), (n - 7) to 0)
+                    for ((er, ec) in eyes) {
+                        val o = Offset(ec * cell, er * cell)
+                        drawRoundRect(
+                            color = module, topLeft = o, size = Size(7 * cell, 7 * cell),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(cell * 1.6f),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = cell),
+                        )
+                        drawRoundRect(
+                            color = module, topLeft = Offset(o.x + 2 * cell, o.y + 2 * cell),
+                            size = Size(3 * cell, 3 * cell),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(cell * 0.8f),
+                        )
+                    }
+                }
+                // Small note emblem in the centre well — kept tiny so it doesn't occlude enough modules
+                // to break EC-level-M recovery on this short URL.
+                Box(
+                    Modifier.size(20.dp).clip(RoundedCornerShape(50)).background(tile),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    androidx.compose.foundation.Image(
+                        painter = androidx.compose.ui.res.painterResource(com.applemusicktv.R.drawable.ic_music_note_tv_fill),
+                        contentDescription = null,
+                        colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(module),
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(7.dp))
+            Text(
+                "Scan to add",
+                fontSize = 9.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.5.sp,
+                color = lerp(accent, Color.White, 0.60f),
+            )
+        }
+    }
 }
 
 // Backdrop vibrancy. Raising SAT_* makes colors read as colors rather than tints;
@@ -2518,37 +2706,6 @@ private fun QueuePanel(
         }
         Spacer(Modifier.height(12.dp))
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (userQueue.isNotEmpty()) {
-                item {
-                    Text("Next Up", fontSize = 10.sp, color = Color(0xFFFA233B), fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-                }
-                items(userQueue.size, key = { "uq_${userQueue[it].id}_$it" }) { idx ->
-                    val song = userQueue[idx]
-                    com.applemusicktv.ui.components.AmClickBox(
-                        onClick = { onSelectUserQueue(idx) },
-                        shape = RoundedCornerShape(6.dp),
-                        containerColor = Color(0x15FA233B), focusedColor = Color(0x25FA233B),
-                        focusedScale = 1.02f,
-                        modifier = Modifier.fillMaxWidth().let { m ->
-                            if (leftFocus != null) m.focusProperties { left = leftFocus } else m
-                        },
-                    ) {
-                        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("◆", fontSize = 9.sp, color = Color(0xFFFA233B), modifier = Modifier.width(20.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(song.title + if (song.isMusicVideo) " (MV)" else "", style = TextStyle(fontSize = 13.sp, color = Color.White, shadow = QueueTextShadow), maxLines = 1)
-                                Text(song.artistName, style = TextStyle(fontSize = 11.sp, color = Color(0xFFCFCFCF), shadow = QueueTextShadow), maxLines = 1)
-                            }
-                            Text(song.durationFormatted, style = TextStyle(fontSize = 11.sp, color = Color(0xFFCFCFCF), shadow = QueueTextShadow))
-                        }
-                    }
-                }
-                item {
-                    Text("From Queue", fontSize = 10.sp, color = Color(0xFF666666), fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-                }
-            }
             val visibleQueue = queue.drop(currentIndex + 1)
             items(visibleQueue.size, key = { rel -> "${queue.getOrNull(currentIndex + 1 + rel)?.id}_${currentIndex + 1 + rel}" }) { rel ->
                 // visibleQueue[rel] == queue[currentIndex + 1 + rel]. The +1 was missing,
@@ -2599,6 +2756,33 @@ private fun QueuePanel(
                             Text(song.artistName, style = TextStyle(fontSize = 11.sp, color = Color(0xFFCFCFCF), shadow = QueueTextShadow), maxLines = 1)
                         }
                         Text(song.durationFormatted, style = TextStyle(fontSize = 11.sp, color = Color(0xFFCFCFCF), shadow = QueueTextShadow))
+                    }
+                }
+            }
+            if (userQueue.isNotEmpty()) {
+                item {
+                    Text("Queue", fontSize = 10.sp, color = Color(0xFFFA233B), fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                }
+                items(userQueue.size, key = { "uq_${userQueue[it].id}_$it" }) { idx ->
+                    val song = userQueue[idx]
+                    com.applemusicktv.ui.components.AmClickBox(
+                        onClick = { onSelectUserQueue(idx) },
+                        shape = RoundedCornerShape(6.dp),
+                        containerColor = Color(0x15FA233B), focusedColor = Color(0x25FA233B),
+                        focusedScale = 1.02f,
+                        modifier = Modifier.fillMaxWidth().let { m ->
+                            if (leftFocus != null) m.focusProperties { left = leftFocus } else m
+                        },
+                    ) {
+                        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("◆", fontSize = 9.sp, color = Color(0xFFFA233B), modifier = Modifier.width(20.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(song.title + if (song.isMusicVideo) " (MV)" else "", style = TextStyle(fontSize = 13.sp, color = Color.White, shadow = QueueTextShadow), maxLines = 1)
+                                Text(song.artistName, style = TextStyle(fontSize = 11.sp, color = Color(0xFFCFCFCF), shadow = QueueTextShadow), maxLines = 1)
+                            }
+                            Text(song.durationFormatted, style = TextStyle(fontSize = 11.sp, color = Color(0xFFCFCFCF), shadow = QueueTextShadow))
+                        }
                     }
                 }
             }
@@ -2737,6 +2921,10 @@ internal fun GetInfoDialog(
     val info = produceState<com.applemusicktv.data.model.SongInfo?>(initialValue = null, song.id) {
         value = runCatching { playerVm.songInfo(song.id) }.getOrNull()
     }.value
+    // Spotify audio features (real analysed BPM/key/time signature) — proxy-mode only.
+    val audioFeats = produceState<com.applemusicktv.data.network.AudioFeaturesDto?>(initialValue = null, song.id) {
+        value = runCatching { playerVm.audioFeatures(song.id) }.getOrNull()
+    }.value
     // Songwriters come free from the lyrics credits when THIS is the playing song.
     val writtenBy = if (isActiveSong) npState.lyricsCredits.filter { it.isNotBlank() } else emptyList()
     androidx.activity.compose.BackHandler(enabled = true) { onDismiss() }
@@ -2749,7 +2937,15 @@ internal fun GetInfoDialog(
         val scrollScope = rememberCoroutineScope()
         val scrollFocus = remember { FocusRequester() }
         val doneFocus = remember { FocusRequester() }
-        LaunchedEffect(Unit) { runCatching { scrollFocus.requestFocus() } }
+        // requestFocus() throws (and runCatching swallows it) if it runs before the focusable is
+        // attached — which is exactly what happened: focus stayed on Now Playing behind the dialog
+        // and the remote looked dead. Retry across a few frames until it actually lands.
+        LaunchedEffect(Unit) {
+            repeat(20) {
+                if (runCatching { scrollFocus.requestFocus() }.isSuccess) return@LaunchedEffect
+                kotlinx.coroutines.delay(16)
+            }
+        }
         Column(
             Modifier.width(360.dp).heightIn(max = 520.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF1C1C1E))
                 .focusRequester(scrollFocus).focusable()
@@ -2801,6 +2997,14 @@ internal fun GetInfoDialog(
             }
             GetInfoSection("TRACK")
             GetInfoRow("Duration", song.durationFormatted)
+            audioFeats?.let { f ->
+                val parts = listOfNotNull(
+                    f.bpm?.let { "${it.toInt()} BPM" },
+                    f.key?.let { "key $it" },
+                    f.timeSignature?.let { "$it/4" },
+                )
+                if (parts.isNotEmpty()) GetInfoRow("BPM · Key · Time sig", parts.joinToString(" · "))
+            }
             if (song.genreNames.isNotEmpty()) GetInfoRow("Genre", song.genreNames.joinToString(", "))
             song.trackNumber?.let { GetInfoRow("Track", "$it") }
             info?.releaseDate?.takeIf { it.isNotBlank() }?.let { GetInfoRow("Released", it) }
@@ -2861,22 +3065,29 @@ private fun GetInfoRow(label: String, value: String) {
 @Composable
 private fun MixingPill(reduceMotion: Boolean, fade: Float = 1f) {
     val transition = rememberInfiniteTransition(label = "mixingPill")
+    // Start mid-pulse (0.5) not at 0: mounting at pulse=0 made the first frames jump
+    // (scale 1.00→ growing + alpha fade-in together read as a font-size/spacing pop).
+    // LinearEasing: FastOutSlowIn's velocity snap at each reverse point also showed
+    // as a one-frame size jump.
     val pulse by transition.animateFloat(
-        initialValue = if (reduceMotion) 1f else 0f,
+        initialValue = if (reduceMotion) 1f else 0.5f,
         targetValue = if (reduceMotion) 1f else 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            animation = tween(900, easing = androidx.compose.animation.core.LinearEasing),
             repeatMode = AnimRepeatMode.Reverse,
         ),
         label = "mixingPulse",
     )
     val alpha = fade * (if (reduceMotion) 0.9f else 0.55f + 0.45f * pulse)
     val scale = if (reduceMotion) 1f else 1f + 0.06f * pulse
+    // graphicsLayer OUTERMOST with clip=false: the pulse is pure draw-time scaling of the
+    // whole pill (bg + icon + text) — layout size never changes, so no re-measure and the
+    // 1.06x overflow draws into the wrapper's headroom instead of clipping/reflowing text.
     Row(
         modifier = Modifier
+            .graphicsLayer { this.alpha = alpha; scaleX = scale; scaleY = scale; clip = false }
             .clip(RoundedCornerShape(50))
             .background(Color(0x26FFFFFF))
-            .graphicsLayer { this.alpha = alpha; scaleX = scale; scaleY = scale }
             .padding(horizontal = 12.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),

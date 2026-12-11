@@ -41,7 +41,7 @@ const EXPIRY_SKEW_MS = 60_000;
 
 let cachedToken: { token: string; expiresAtMs: number } | null = null;
 
-async function spotifyToken(force = false): Promise<string> {
+export async function spotifyToken(force = false): Promise<string> {
   const now = Date.now();
   if (!force && cachedToken && cachedToken.expiresAtMs - EXPIRY_SKEW_MS > now) return cachedToken.token;
   const res = await axios.get(BOOTSTRAP_URL, {
@@ -108,7 +108,7 @@ async function spotifySearch(query: string): Promise<SpotifyCandidate[]> {
 const norm = (s: string) => (s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
 
 /** Best Spotify ids for this track, closest duration first (up to 3 to try against Spicy). */
-async function resolveSpotifyIds(meta: SpicyMeta): Promise<string[]> {
+export async function resolveSpotifyIds(meta: SpicyMeta): Promise<string[]> {
   const wantTitle = norm(meta.title);
   const wantArtist = norm(meta.artist);
   const queries = [`${meta.title} ${meta.artist}`.trim()];

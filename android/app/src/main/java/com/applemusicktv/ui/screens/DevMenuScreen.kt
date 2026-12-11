@@ -70,7 +70,6 @@ fun DevMenuScreen(
 
     // Live network activity — polled from the shared NetworkLog buffer while Settings is open.
     var netLogs by remember { mutableStateOf(emptyList<String>()) }
-    var showGuestQueue by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         while (true) { netLogs = vm.networkLogs(); kotlinx.coroutines.delay(1000) }
     }
@@ -155,23 +154,20 @@ fun DevMenuScreen(
                       else "No background warm-up — each track loads when it starts",
                 onToggle = { playerVm.togglePrefetch() },
             )
-            AmClickBox(
-                onClick = { showGuestQueue = true },
-                shape = RoundedCornerShape(10.dp),
-                containerColor = Color(0xFF161618),
-                focusedColor = Color(0xFF232325),
-                focusedScale = 1.02f,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Guest Queue", fontSize = 15.sp, color = Color.White, fontWeight = FontWeight.Medium)
-                        Text("Phones scan a QR to search and add songs — permission level set here", fontSize = 10.sp, color = Color(0xFF777777), modifier = Modifier.padding(top = 2.dp))
-                    }
-                    Text("›", fontSize = 20.sp, color = Color(0xFF999999))
-                }
-            }
-            if (showGuestQueue) GuestQueueDialog(vm.guestPrefs, state.webServerUrl) { showGuestQueue = false }
+            val guestEnabled by vm.guestPrefs.enabled.collectAsState()
+            val guestCornerQr by vm.guestPrefs.cornerQr.collectAsState()
+            Toggle(
+                label = "Guest Queue", on = guestEnabled,
+                sub = if (guestEnabled) "On — open \"Guest Queue\" in the Now Playing ⋯ menu to show the QR and set what guests may do"
+                      else "Let phones scan a QR to search and add songs to the queue",
+                onToggle = { vm.guestPrefs.setEnabled(!guestEnabled) },
+            )
+            if (guestEnabled) Toggle(
+                label = "Guest QR on Now Playing", on = guestCornerQr,
+                sub = if (guestCornerQr) "Show a small QR in the corner while guests are allowed in"
+                      else "Hidden — guests join from the ⋯ menu QR only",
+                onToggle = { vm.guestPrefs.setCornerQr(!guestCornerQr) },
+            )
             if (state.advanced) {
             Stepper(
                 label = "Crossfade", value = "%.1fs".format(state.crossfadeMs / 1000f),
@@ -194,8 +190,8 @@ fun DevMenuScreen(
                 Stepper(
                     label = "AutoMix Transition length", value = "${pstate.autoMixTransitionMs / 1000}s",
                     sub = "How long the beat-matched blend lasts",
-                    onDec = { playerVm.cycleAutoMixTransition() },
-                    onInc = { playerVm.cycleAutoMixTransition() },
+                    onDec = { playerVm.cycleAutoMixTransition(up = false) },
+                    onInc = { playerVm.cycleAutoMixTransition(up = true) },
                 )
             }
             Toggle(
@@ -372,6 +368,13 @@ fun DevMenuScreen(
                 sub = "Google TV shows on-screen media + queue controls; Fire TV uses the Menu key",
                 onDec = { stepRemote(-1) },
                 onInc = { stepRemote(1) },
+            )
+            var playReporting by remember { mutableStateOf(playerVm.playReportingEnabled()) }
+            Toggle(
+                label = "Report plays to Apple",
+                on = playReporting,
+                sub = if (playReporting) "Plays are recorded in your Apple Music listening history (proxy server needed)" else "Off — nothing is reported to Apple",
+                onToggle = { playReporting = !playReporting; playerVm.setPlayReporting(playReporting) },
             )
           }
 

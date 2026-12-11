@@ -6,6 +6,25 @@ import retrofit2.http.*
 @JsonClass(generateAdapter = true)
 data class RatingBody(val value: Int)
 
+/** Play-reporting (Apple listening history) — proxy injects live bearer+MUT server-side. */
+data class ReportPlayBody(
+    val songId: String,
+    val event: String,                 // "start" | "stop"
+    val durationMs: Long = 0,
+    val endPositionMs: Long? = null,
+    val utcOffsetSeconds: Int? = null,
+)
+
+/** Spotify audio features via the proxy ({} → all-null on a miss). */
+data class AudioFeaturesDto(
+    val bpm: Double? = null,
+    val key: Int? = null,
+    val timeSignature: Int? = null,
+    val loudnessDb: Double? = null,
+    val danceability: Double? = null,
+    val energy: Double? = null,
+)
+
 @JsonClass(generateAdapter = true)
 data class SongInfoDto(
     val composer:      String? = null,
@@ -313,6 +332,14 @@ interface ProxyApi {
     // Love (value 1) / Dislike (value -1) / clear (0). X-Music-User-Token added by the OkHttp interceptor.
     @retrofit2.http.PUT("api/ratings/{type}/{id}")
     suspend fun setRating(@Path("type") type: String, @Path("id") id: String, @Body body: RatingBody)
+
+    // Report a play START/STOP to Apple listening history via the proxy. Fire-and-forget.
+    @POST("api/report/play")
+    suspend fun reportPlay(@Body body: ReportPlayBody): Map<String, Any>
+
+    // Real BPM/key/time-signature from Spotify's audio analysis (via proxy). Proxy-only.
+    @GET("api/audiofeatures/{id}")
+    suspend fun getAudioFeatures(@Path("id") id: String): AudioFeaturesDto
 
     @GET("api/songs")
     suspend fun getSongs(@Query("ids") ids: String): SongsResponse

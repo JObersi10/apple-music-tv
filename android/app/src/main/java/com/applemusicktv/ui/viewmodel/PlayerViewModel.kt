@@ -271,6 +271,7 @@ class PlayerViewModel @Inject constructor(
     private val autoMixPrefs: com.applemusicktv.data.AutoMixPreferences,
     private val onboardingPrefs: com.applemusicktv.data.OnboardingPreferences,
     private val standalonePrefs: com.applemusicktv.data.StandalonePreferences,
+    private val playReportingPrefs: com.applemusicktv.data.PlayReportingPreferences,
     private val cachePrefs: com.applemusicktv.data.CachePreferences,
     private val webServer: InAppWebServer,
     private val guestPrefs: com.applemusicktv.data.GuestQueuePreferences,
@@ -308,6 +309,7 @@ class PlayerViewModel @Inject constructor(
             InAppWebServer.GuestSnapshot(
                 nowTitle = s.currentSong?.title,
                 nowArtist = s.currentSong?.artistName,
+                nowArtworkUrl = s.currentSong?.artworkUrl(200),
                 isPlaying = s.isPlaying,
                 queue = s.userQueue,
             )
@@ -404,6 +406,12 @@ class PlayerViewModel @Inject constructor(
     private var motionJob: kotlinx.coroutines.Job? = null
     private var fadeJob: kotlinx.coroutines.Job? = null
     private var crossfadeInProgress = false
+    /** Commits the display to the incoming track (the fade's local flipDisplay). Set while a
+     *  crossfade runs so a mid-mix skip can snap to the incoming song with no "song 1" flash. */
+    @Volatile private var crossfadeCommitFlip: (() -> Unit)? = null
+    /** The OUTGOING song during a crossfade — so prev() mid-mix returns to it instead of leaving
+     *  the flipped incoming (song 2) on screen. */
+    @Volatile private var crossfadeOutgoingSong: Song? = null
     /** Mirrors [crossfadePrefs] — read on the polling thread, so keep it a plain field. */
     @Volatile private var crossfadeDurationMs = com.applemusicktv.data.CrossfadePreferences.DEFAULT_MS
     /** Mirrors [autoMixPrefs] — read on the polling thread. */
@@ -730,7 +738,7 @@ class PlayerViewModel @Inject constructor(
 
     fun cycleAutoMixStretch() = autoMixPrefs.cycleMaxStretch()
     fun toggleAutoMixTempoLock() = autoMixPrefs.setTempoLock(!autoMixTempoLock)
-    fun cycleAutoMixTransition() = autoMixPrefs.cycleTransitionMs()
+    fun cycleAutoMixTransition(up: Boolean = true) = autoMixPrefs.cycleTransitionMs(up)
 
     /**
      * One-tap "mix now": start a beat-matched transition to the next track immediately, wherever we
@@ -769,9 +777,18 @@ class PlayerViewModel @Inject constructor(
 
     /** Love (1) / Dislike (-1) a song — reports the rating to Apple (tunes recommendations). */
     fun rateSong(song: com.applemusicktv.data.model.Song, value: Int) {
-        logAction("rate ${song.id} = $value")
+        // A LIBRARY id (i./l./p.) must be rated on the library-* endpoint — Apple 400s a library id
+        // sent to the catalog `songs` endpoint, which is why loving a library track silently failed.
+        val type = when {
+            song.id.startsWith("i.") -> "library-songs"
+            song.id.startsWith("l.") -> "library-albums"
+            song.id.startsWith("p.") -> "library-playlists"
+            else -> "songs"
+        }
+        logAction("rate ${song.id} type=$type = $value")
         viewModelScope.launch {
-            val ok = repo.setRating(song.id, "songs", value)
+            val ok = repo.setRating(song.id, type, value)
+            webServer.addLog("RATE", "${song.title} type=$type value=$value ok=$ok")
             toast(when {
                 !ok        -> "Couldn't rate — need the server"
                 value > 0  -> "Loved “${song.title}”"
@@ -1434,6 +1451,58 @@ class PlayerViewModel @Inject constructor(
         _state.update { it.copy(quitOnExit = next) }
         prefs.edit { putBoolean("quit_on_exit", next) }
     }
+    // ── Play reporting to Apple listening history (default OFF, see PlayReportingPreferences) ──
+    private var reportTrackedSong: com.applemusicktv.data.model.Song? = null
+    private var reportTrackedAtMs: Long = 0L
+
+    // ── Spotify audio features (real BPM for AutoMix tempo-lock + Get Info) ──
+    private val audioFeaturesCache = mutableMapOf<String, com.applemusicktv.data.network.AudioFeaturesDto>()
+
+    /** Fetch + cache Spotify features for [song] — fire-and-forget, silent no-op on any miss. */
+    private fun prefetchAudioFeatures(song: Song) {
+        if (song.isMusicVideo || audioFeaturesCache.containsKey(song.id)) return
+        viewModelScope.launch {
+            val feats = runCatching { repo.audioFeatures(song.id) }.getOrNull() ?: return@launch
+            audioFeaturesCache[song.id] = feats
+        }
+    }
+
+    /** For Get Info: cached or fetch-on-demand. */
+    suspend fun audioFeatures(songId: String): com.applemusicktv.data.network.AudioFeaturesDto? {
+        audioFeaturesCache[songId]?.let { return it }
+        val feats = repo.audioFeatures(songId) ?: return null
+        audioFeaturesCache[songId] = feats
+        return feats
+    }
+
+    fun playReportingEnabled(): Boolean = playReportingPrefs.isEnabled()
+    fun setPlayReporting(on: Boolean) {
+        playReportingPrefs.setEnabled(on)
+        webServer.addLog("RPT", "play reporting ${if (on) "ON" else "OFF"}")
+    }
+
+    /** Fire STOP for the tracked song if it has played ≥3s. Clears tracking either way. */
+    private fun reportStopCurrent() {
+        val song = reportTrackedSong ?: return
+        reportTrackedSong = null
+        if (!playReportingPrefs.isEnabled() || song.isMusicVideo) return
+        val elapsed = android.os.SystemClock.elapsedRealtime() - reportTrackedAtMs
+        if (elapsed < 3_000L) return
+        val endPos = runCatching { player.currentPosition }.getOrDefault(0L).coerceAtLeast(0L)
+        val dur = if (song.durationMs > 0) song.durationMs else runCatching { player.duration }.getOrDefault(0L).coerceAtLeast(0L)
+        viewModelScope.launch { repo.reportPlay(song.id, "stop", dur, endPos) }
+    }
+
+    /** Begin tracking [song] and fire START. Flushes STOP for the previous song first
+     *  (player position still belongs to it at every call site). */
+    private fun beginReport(song: com.applemusicktv.data.model.Song) {
+        if (reportTrackedSong?.id != song.id) reportStopCurrent()
+        reportTrackedSong = song
+        reportTrackedAtMs = android.os.SystemClock.elapsedRealtime()
+        if (!playReportingPrefs.isEnabled() || song.isMusicVideo) return
+        viewModelScope.launch { repo.reportPlay(song.id, "start", song.durationMs) }
+    }
+
     /** Save the current position SYNCHRONOUSLY, in order, before the process is killed — so the
      *  restore lands on the position actually left, not 0. */
     fun prepareForQuit() {
@@ -1554,10 +1623,22 @@ class PlayerViewModel @Inject constructor(
         }
         val standalone = r.full && useStandalone()
         usingStandalone = standalone
+        // Generation guard: a skip/play pressed while this async restore is still building must win.
+        // playQueueItem/advance bump playGen; if ours is stale when the build finishes, drop it instead
+        // of clobbering the skip's in-flight load (old song was becoming audible under the new UI).
+        val restoreGen = ++playGen
         viewModelScope.launch {
             val src = if (standalone) buildStandaloneSource(r.song) else null
+            if (restoreGen != playGen) {
+                webServer.addLog("PLR", "restore superseded (gen) — dropping stale load ${r.song.title}")
+                return@launch
+            }
             _state.update { it.copy(standaloneActive = src != null) }
             val uri = if (r.full) repo.streamUrl(r.song.id) else (r.song.previewUrl ?: repo.streamUrl(r.song.id))
+            if (restoreGen != playGen) {
+                webServer.addLog("PLR", "restore superseded (gen) — dropping stale load ${r.song.title}")
+                return@launch
+            }
             if (src != null) player.setMediaSource(src, r.posMs) else player.setMediaItem(buildMediaItem(r.song, uri), r.posMs)
             player.prepare(); player.play()
             val nextSong = _state.value.queue.getOrNull(_state.value.queueIndex + 1)
@@ -1578,6 +1659,7 @@ class PlayerViewModel @Inject constructor(
         // shows the cause (natural end vs error vs crossfade-snap vs proxy-down). A near-zero pos with a
         // tiny/unset duration here = a premature end (the song never really buffered), not a real finish.
         webServer.addLog("ADV", "advanceQueue reason=$reason pos=${pos}ms dur=${durMs}ms from=${s.currentSong?.title} idx=${s.queueIndex}/${s.queue.size}")
+        reportStopCurrent()   // Apple listening history: STOP for the outgoing track
         // Claim the advance NOW, before any async work. The exhausted-queue branch below fetches
         // related songs over the network and only calls playQueueItem (which sets awaitingSongStart)
         // when it returns — so without this, STATE_ENDED keeps polling and re-fires advanceQueue every
@@ -1705,6 +1787,7 @@ class PlayerViewModel @Inject constructor(
      * the output explicitly so exiting actually stops the music.
      */
     fun stopPlayback() {
+        reportStopCurrent()
         player.pause()
         player.stop()
         _state.update { it.copy(isPlaying = false) }
@@ -1869,6 +1952,8 @@ class PlayerViewModel @Inject constructor(
         com.applemusicktv.media.GainProcessor.currentTrackKey = song.id   // per-track volume-leveling memory
         _state.update { it.copy(currentSong = song, song = song, queueIndex = idx, lyrics = lyricsCache[song.id] ?: emptyList(), motionUrl = null, progressMs = 0L, crossfadeActive = false) }
         saveState()
+        beginReport(song)   // Apple listening history: STOP previous (flush) + START this one
+        prefetchAudioFeatures(song)   // outgoing BPM for the next fade's tempo-lock + Get Info
         player.repeatMode = Player.REPEAT_MODE_OFF
         // Silence the outgoing track immediately on selection — building a standalone
         // source (webPlayback + decrypt) takes a beat, and the old song shouldn't keep
@@ -1980,6 +2065,7 @@ class PlayerViewModel @Inject constructor(
         hasPlayedSomething = true
         _state.update { it.copy(currentSong = song, song = song, queue = listOf(song), userQueue = emptyList(), queueIndex = 0, lyrics = emptyList(), isFullStream = useFullStream, motionUrl = null) }
         val uri = if (useFullStream) repo.streamUrl(song.id) else (song.previewUrl ?: repo.streamUrl(song.id))
+        beginReport(song)
         player.setMediaItem(buildMediaItem(song, uri))
         player.prepare()
         player.play()
@@ -2434,6 +2520,7 @@ class PlayerViewModel @Inject constructor(
      */
     private fun collapseCrossfade(resumePlaying: Boolean) {
         if (!crossfadeInProgress) return
+        crossfadeCommitFlip = null; crossfadeOutgoingSong = null
         fadeJob?.cancel()
         val cfExo = crossfadeExo
         crossfadeExo = null
@@ -2442,12 +2529,19 @@ class PlayerViewModel @Inject constructor(
         try { oldP.removeListener(playerListener); oldP.volume = 0f; oldP.stop(); oldP.release() } catch (_: Exception) {}
         if (cfExo != null && (cfExo.playbackState == Player.STATE_READY || cfExo.playbackState == Player.STATE_BUFFERING)) {
             cfExo.volume = 1f
+            // Reset any AutoMix tempo-lock stretch — a snapped (not glided) promotion must not
+            // leave the incoming track stuck playing fast/slow forever.
+            if (amSpeedPlayer === cfExo || cfExo.playbackParameters.speed != 1f) {
+                runCatching { cfExo.setPlaybackParameters(androidx.media3.common.PlaybackParameters(1f)) }
+            }
+            amSpeedPlayer = null
             cfExo.playWhenReady = resumePlaying
             player = cfExo
             promoteCrossfadeBeat()
             cfExoErrListener?.let { cfExo.removeListener(it) }; cfExoErrListener = null
             cfExo.addListener(playerListener)
-            _state.update { it.copy(isPlaying = cfExo.isPlaying) }
+            // Clear the "Mixing" flag so the pill doesn't linger after a pause/skip snap.
+            _state.update { it.copy(isPlaying = cfExo.isPlaying, crossfadeActive = false) }
             // Rebuilding the MediaSession reinits the audio pipeline — defer so it doesn't gap audio.
             viewModelScope.launch {
                 delay(500)
@@ -2469,7 +2563,9 @@ class PlayerViewModel @Inject constructor(
 
     fun pause() {
         logAction("pause pwr=${player.playWhenReady} state=${player.playbackState}")
-        if (crossfadeInProgress) collapseCrossfade(resumePlaying = false)
+        // Mid-AutoMix: commit the incoming song's display, then fold to it PAUSED — so pausing during
+        // a mix lands cleanly on the next track instead of leaving a half-mixed / wrong-song state.
+        if (crossfadeInProgress) { crossfadeCommitFlip?.invoke(); collapseCrossfade(resumePlaying = false) }
         player.pause()
     }
     fun togglePlayPause() {
@@ -2486,6 +2582,7 @@ class PlayerViewModel @Inject constructor(
         // a single player and the audio actually stops. Preserve intent from either player's state.
         if (crossfadeInProgress) {
             val wasPlaying = player.playWhenReady || (crossfadeExo?.playWhenReady == true)
+            crossfadeCommitFlip?.invoke()   // land on the incoming song, display synced
             collapseCrossfade(resumePlaying = !wasPlaying)
             if (wasPlaying) saveState()
             return
@@ -2507,8 +2604,25 @@ class PlayerViewModel @Inject constructor(
      */
     fun next() {
         if (!radioActive && autoMixEnabled) {
-            if (crossfadeInProgress) {        // second skip while mixing → hard cut now
+            if (crossfadeInProgress) {        // second skip while mixing → snap to the incoming track NOW
+                val cf = crossfadeExo
+                if (cf != null && (cf.playbackState == Player.STATE_READY || cf.playbackState == Player.STATE_BUFFERING)) {
+                    // Commit the incoming song's display (idempotent) then promote its already-buffered
+                    // player at full volume, releasing the outgoing one — no restore of song 1, so no
+                    // half-second flash. Instant, like the user asked.
+                    logAction("skip: override → snap to incoming"); webServer.addLog("AMIX", "skip override: snap to incoming")
+                    crossfadeCommitFlip?.invoke(); crossfadeCommitFlip = null
+                    collapseCrossfade(resumePlaying = true)
+                    return
+                }
+                // Incoming not buffered yet (rare early skip) — plain hard cut.
                 logAction("skip: override → hard cut"); webServer.addLog("AMIX", "skip override: hard cut")
+                hardNext(); return
+            }
+            // Paused → never beat-match. A mix-in resumes playback (and takes ~10s); skipping while
+            // paused should just move to the next track, staying paused. Plain hard skip.
+            if (!player.isPlaying) {
+                logAction("skip while paused → hard skip (no automix)")
                 hardNext(); return
             }
             val s = _state.value
@@ -2536,10 +2650,11 @@ class PlayerViewModel @Inject constructor(
     /** Plain hard skip to the next track (no crossfade) — the classic behaviour. */
     private fun hardNext() {
         logAction("next radio=$radioActive idx=${_state.value.queueIndex} userQueue=${_state.value.userQueue.size}")
+        reportStopCurrent()
         if (radioActive) return   // live radio is a single continuous stream — no skipping
         val s = _state.value
         webServer.addLog("NAV", "next() pos=${player.currentPosition}ms idx=${s.queueIndex} userQueue=${s.userQueue.size}")
-        fadeJob?.cancel(); crossfadeInProgress = false; player.volume = 1f; player.repeatMode = Player.REPEAT_MODE_OFF
+        fadeJob?.cancel(); crossfadeInProgress = false; crossfadeCommitFlip = null; crossfadeOutgoingSong = null; player.volume = 1f; player.repeatMode = Player.REPEAT_MODE_OFF
         crossfadeExo?.let { cfExoErrListener?.let { l -> it.removeListener(l) }; it.stop(); it.release() }
         crossfadeExo = null; cfExoErrListener = null
         preloadedForSongId = null
@@ -2563,10 +2678,27 @@ class PlayerViewModel @Inject constructor(
         val s = _state.value
         val pos = player.currentPosition
         webServer.addLog("NAV", "prev() pos=${pos}ms idx=${s.queueIndex}")
-        fadeJob?.cancel(); crossfadeInProgress = false; player.volume = 1f; player.repeatMode = Player.REPEAT_MODE_OFF
+        val wasCrossfading = crossfadeInProgress
+        val outgoing = crossfadeOutgoingSong
+        fadeJob?.cancel(); crossfadeInProgress = false; crossfadeCommitFlip = null; crossfadeOutgoingSong = null; player.volume = 1f; player.repeatMode = Player.REPEAT_MODE_OFF
         crossfadeExo?.let { cfExoErrListener?.let { l -> it.removeListener(l) }; it.stop(); it.release() }
         crossfadeExo = null; cfExoErrListener = null
         preloadedForSongId = null
+        // Back during a mix: the display already flipped to the INCOMING (song 2), but the main
+        // player is still the OUTGOING track (song 1). Return to it — restore its display + index and
+        // restart it — instead of leaving song 2's details on screen.
+        if (wasCrossfading && outgoing != null) {
+            crossfadeOutgoingSong = null; amSpeedPlayer = null
+            runCatching { if (player.playbackParameters.speed != 1f) player.setPlaybackParameters(androidx.media3.common.PlaybackParameters(1f)) }
+            val outIdx = s.queue.indexOfFirst { it.id == outgoing.id }.takeIf { it >= 0 } ?: s.queueIndex
+            _state.update { it.copy(currentSong = outgoing, song = outgoing, queueIndex = outIdx,
+                crossfadeActive = false, lyrics = lyricsCache[outgoing.id] ?: emptyList(), progressMs = 0L) }
+            loadLyrics(outgoing.id); loadMotion(outgoing.id)
+            player.seekTo(0L)
+            webServer.addLog("NAV", "prev during mix → back to outgoing ${outgoing.title}")
+            return
+        }
+        crossfadeOutgoingSong = null
         // Past 10s, Prev restarts the current song (standard player behaviour);
         // only a quick double-press walks back to the previous track.
         if (pos > 10_000L) { player.seekTo(0L); _state.update { it.copy(progressMs = 0L) }; return }
@@ -2617,6 +2749,7 @@ class PlayerViewModel @Inject constructor(
     fun prefetchAudio(song: Song) { if (!song.isMusicVideo) prefetchSong(song) }
 
     private fun prefetchSong(song: Song) {
+        prefetchAudioFeatures(song)   // real BPM for the upcoming tempo-lock, independent of stream prefetch toggle
         if (!prefetchEnabledMirror) return
         // Warm the next cover into Coil's memory/disk cache so Now Playing doesn't fetch+decode it
         // on the song change (artwork, NOT the motion video — motion has its own heavier path).
@@ -3155,7 +3288,8 @@ class PlayerViewModel @Inject constructor(
                 }
                 // DYNAMIC: causally pick a mix-in point from live signals. Fire once per song when the
                 // energy has clearly decayed from the track's peak (an outro / breakdown), we're past
-                // halfway, there's still room before the END window, and we're NOT over a sung lyric line
+                // 75% of the track (user call: dynamic must not cut in earlier — the last quarter of
+                // the song always plays), there's still room before the END window, and we're NOT over a sung lyric line
                 // (don't cut a held vocal). If it never triggers, the END window above fires (fallback).
                 val curId = s.queue.getOrNull(s.queueIndex)?.id
                 val e = beatAnalyzer.energy.value
@@ -3164,7 +3298,7 @@ class PlayerViewModel @Inject constructor(
                 val dynamicFire = autoMixEnabled &&
                     autoMixPoint == com.applemusicktv.data.AutoMixPoint.DYNAMIC && dur > 0 &&
                     dynamicFiredSongId != curId &&
-                    pos >= dur / 2 &&
+                    pos >= (dur * 3) / 4 &&
                     remaining > amFadeMs + 2_000L &&
                     songEnergyPeak > 0.05f && e in 0.015f..(songEnergyPeak * 0.5f) &&
                     !overSungLine
@@ -3210,6 +3344,7 @@ class PlayerViewModel @Inject constructor(
                     }
                     if (nextSong != null && s.isFullStream && !gapless && nextSong.id != crossfadeSkipSongId) {
                         crossfadeInProgress = true
+                        crossfadeOutgoingSong = cur   // so prev() mid-mix can return to the outgoing song
                         // Start fading the outgoing lyrics out NOW — before the midpoint flip — so the
                         // previous song's lines don't keep scrolling through the first half of the fade.
                         _state.update { it.copy(crossfadeActive = true) }
@@ -3292,6 +3427,7 @@ class PlayerViewModel @Inject constructor(
                         val amOn = autoMixEnabled
                         val outProc = mainProc
                         val inProc = cfProc
+                        val outSongId = _state.value.currentSong?.id
                         fadeJob = viewModelScope.launch {
                             val startVol = oldPlayer.volume
                             var tempoLocked = false
@@ -3314,6 +3450,9 @@ class PlayerViewModel @Inject constructor(
                                 loadLyrics(nextSong.id); loadMotion(nextSong.id)
                                 if (nextSong.artistId == null || nextSong.albumId == null) enrichSongIds(nextSong.id)
                             }
+                            // Expose the flip so a mid-mix skip (next() override) can commit the
+                            // incoming song instantly — idempotent via displayFlipped.
+                            crossfadeCommitFlip = { flipDisplay() }
                             // PRE-WAIT (all fires): hold the outgoing player at full volume until
                             // cfExo is actually decoded (STATE_READY) BEFORE touching any volume.
                             // The old code faded into a still-buffering cfExo, then after the fade
@@ -3368,12 +3507,17 @@ class PlayerViewModel @Inject constructor(
                                     // Tempo-lock once both BPMs are known (cfProc needs a few seconds of
                                     // the incoming track first). Pitch-preserving via Media3's Sonic.
                                     if (!tempoLocked) {
-                                        val s = autoMixSpeed(outProc?.bpm ?: 0f, inProc?.bpm ?: 0f)
+                                        // Prefer Spotify's analysed BPM (prefetched) over on-device onset estimates.
+                                        val apiOut = outSongId?.let { audioFeaturesCache[it]?.bpm }?.toFloat()
+                                        val apiIn = audioFeaturesCache[nextSong.id]?.bpm?.toFloat()
+                                        val outBpm = apiOut ?: (outProc?.bpm ?: 0f)
+                                        val inBpm = apiIn ?: (inProc?.bpm ?: 0f)
+                                        val s = autoMixSpeed(outBpm, inBpm)
                                         if (s != null) {
                                             runCatching { cfExo.setPlaybackParameters(androidx.media3.common.PlaybackParameters(s)) }
                                             amSpeedPlayer = cfExo
                                             tempoLocked = true
-                                            webServer.addLog("AMIX", "tempo lock: out=${outProc?.bpm} in=${inProc?.bpm} → speed=%.3f".format(s))
+                                            webServer.addLog("AMIX", "tempo lock: out=$outBpm in=$inBpm → speed=%.3f bpm src=${if (apiOut != null || apiIn != null) "api" else "onset"}".format(s))
                                         }
                                     }
                                 } else {
