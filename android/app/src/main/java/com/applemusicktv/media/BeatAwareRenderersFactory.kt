@@ -13,6 +13,23 @@ class BeatAwareRenderersFactory(
     val vocal: VocalAttenuationProcessor = VocalAttenuationProcessor(),
 ) : DefaultRenderersFactory(context) {
 
+    // Audio-only players (songs + crossfade deck) build NO video renderers. DefaultRenderersFactory
+    // otherwise creates MediaCodec video renderers that probe HEVC/AVC decoders at startup — the
+    // +2.2s / +7.2s codec-query bursts in the cold-start trace. These players never show video;
+    // music video and motion artwork use their OWN factories/players, so stripping the unused video
+    // path here only speeds up the song players (empty `out` = no video renderers created).
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    override fun buildVideoRenderers(
+        context: Context,
+        extensionRendererMode: Int,
+        mediaCodecSelector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
+        enableDecoderFallback: Boolean,
+        eventHandler: android.os.Handler,
+        eventListener: androidx.media3.exoplayer.video.VideoRendererEventListener,
+        allowedVideoJoiningTimeMs: Long,
+        out: ArrayList<androidx.media3.exoplayer.Renderer>,
+    ) { /* no video renderers for audio-only players */ }
+
     override fun buildAudioSink(
         context: Context,
         enableFloatOutput: Boolean,

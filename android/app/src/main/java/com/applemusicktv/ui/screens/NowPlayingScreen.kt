@@ -525,8 +525,13 @@ fun NowPlayingScreen(
                         // the SurfaceView measures itself to the holder/video size (486px), NOT the
                         // layout size, so a fixed zoom ratio left a ~31px static frame around the
                         // video. MotionCover divides by its ACTUAL measured width instead.
-                        val coverPx = with(LocalDensity.current) { coverSz.toPx() }
-                        MotionCover(url = motion, idle = coverGrow, targetSizePx = coverPx, cornerRadius = if (state.artworkRounded) 18.dp else 0.dp, modifier = Modifier.align(Alignment.Center).size(npCoverSz))
+                        // SIMPLER sizing (fixes cold-start bars + low-res): route through the robust
+                        // screensaver path (targetSizePx = 0 → setSizeFromLayout + crop-fill + fixed 1.02
+                        // overscan clipped to the box) and size the view to the GROWING cover (coverSz).
+                        // Resizing then comes from normal layout — the SurfaceHolder follows the view and the
+                        // renderer crop-fills — with NO measured-width division (that division was 0 on cold
+                        // start → the video sat native-size top-left = right/bottom black bars + low-res).
+                        MotionCover(url = motion, idle = coverGrow, targetSizePx = 0f, cornerRadius = if (state.artworkRounded) 18.dp else 0.dp, modifier = Modifier.align(Alignment.Center).size(coverSz))
                     }
                 }
                 // Apple Music Sing intensity: VERTICAL slider immediately right of the cover
@@ -1540,7 +1545,12 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
     // curScale feeds the outline provider so the VISIBLE (scaled) rect lands exactly on the
     // cover Box bounds — without the inset, a >1 plane's corners poke past the rounded clip.
     val lagState = remember(url) { object { var prev = -1f; var tMs = 0L; var curScale = 1.02f; var logCount = 0 } }
-    LaunchedEffect(measuredSize, ready, targetSizePx) {
+    // Cold-start re-fit tick: bumped a beat after the first frame so the fit RE-APPLIES once NP's
+    // layout has actually settled. On a cold start the SurfaceView is built before NP has its final
+    // bounds, so the first-after-launch song fit on stale/zero bounds (sat inset) and only corrected
+    // on a later relayout. Later songs were already fine; this makes the first one self-correct.
+    var refitTick by remember(url) { androidx.compose.runtime.mutableIntStateOf(0) }
+    LaunchedEffect(measuredSize, ready, targetSizePx, refitTick) {
         val v = surfaceView ?: return@LaunchedEffect
         if (measuredSize.width <= 0 || measuredSize.height <= 0) return@LaunchedEffect
         v.pivotX = measuredSize.width / 2f; v.pivotY = measuredSize.height / 2f
@@ -1568,7 +1578,13 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
     // Bind exactly once when the first frame lands (NOT on every measuredSize change —
     // rebinding during the grow made the plane resize in visible pops, "resizes 3x").
     LaunchedEffect(ready) {
-        if (ready) surfaceView?.let { v -> runCatching { exo.setVideoSurfaceView(v) } }
+        if (ready) {
+            surfaceView?.let { v -> runCatching { exo.setVideoSurfaceView(v) } }
+            // Re-fit twice after the first frame: by now NP's layout has settled, so the cold-start
+            // first song's stale-bounds fit gets corrected (steady-state songs already fit right).
+            kotlinx.coroutines.delay(300); refitTick++
+            kotlinx.coroutines.delay(400); refitTick++
+        }
     }
     // The video now FOLLOWS the breathe (scale+translate applied to the SurfaceView's own view below),
     // so it no longer needs to fade out on idle — it stays fully visible and moves with the cover.

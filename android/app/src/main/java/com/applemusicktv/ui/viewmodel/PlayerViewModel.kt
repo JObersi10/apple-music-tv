@@ -1683,15 +1683,28 @@ class PlayerViewModel @Inject constructor(
     fun setPipMode(on: Boolean) { _state.update { it.copy(isInPip = on) } }
 
     private fun restoreState() = viewModelScope.launch {
-        val songJson = prefs.getString("song", null) ?: return@launch
         if (hasPlayedSomething) return@launch
-        try {
+        // Parse the saved state OFF the main thread. The first prefs access loads the whole
+        // player_state.xml (~198KB) and the song/queue/user_queue Moshi parse is heavy — doing it on
+        // Main blocked the first frames on cold start (239 skipped frames in the trace). The result is
+        // applied back on Main below (withContext returns to the viewModelScope's Main dispatcher), so
+        // all the player/_state interaction stays on the right thread.
+        val restored = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val songJson = prefs.getString("song", null) ?: return@withContext null
             val adapter = moshi.adapter(Song::class.java)
             val listType = Types.newParameterizedType(List::class.java, Song::class.java)
             val listAdapter = moshi.adapter<List<Song>>(listType)
-            val song  = adapter.fromJson(songJson) ?: return@launch
-            val queue = listAdapter.fromJson(prefs.getString("queue", "[]") ?: "[]") ?: listOf(song)
-            val userQueue = listAdapter.fromJson(prefs.getString("user_queue", "[]") ?: "[]") ?: emptyList()
+            val s = adapter.fromJson(songJson) ?: return@withContext null
+            Triple(
+                s,
+                listAdapter.fromJson(prefs.getString("queue", "[]") ?: "[]") ?: listOf(s),
+                listAdapter.fromJson(prefs.getString("user_queue", "[]") ?: "[]") ?: emptyList<Song>(),
+            )
+        } ?: return@launch
+        try {
+            val song = restored.first
+            val queue = restored.second
+            val userQueue = restored.third
             val idx   = prefs.getInt("queue_index", 0).coerceIn(0, queue.lastIndex)
             val posMs = prefs.getLong("position_ms", 0L)
             val full  = hasMUT()
