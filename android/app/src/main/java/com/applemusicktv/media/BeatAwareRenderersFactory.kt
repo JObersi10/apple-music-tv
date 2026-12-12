@@ -10,7 +10,7 @@ class BeatAwareRenderersFactory(
     val beatProcessor: BeatProcessor,
     private val gapConceal: GapConcealProcessor,
     private val gain: GainProcessor = GainProcessor(),
-    private val vocal: VocalAttenuationProcessor = VocalAttenuationProcessor(),
+    val vocal: VocalAttenuationProcessor = VocalAttenuationProcessor(),
 ) : DefaultRenderersFactory(context) {
 
     override fun buildAudioSink(

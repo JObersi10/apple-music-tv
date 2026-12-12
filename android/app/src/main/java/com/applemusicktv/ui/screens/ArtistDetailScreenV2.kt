@@ -3,6 +3,10 @@ package com.applemusicktv.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -26,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -51,7 +56,7 @@ import com.applemusicktv.ui.viewmodel.PlayerViewModel
  * Apple's artist layout: full-bleed hero with the name + Play/Shuffle overlaid, then shelves (top
  * songs grid, albums, featured, similar-artist circles) in the same grammar as every other page.
  */
-@OptIn(ExperimentalTvMaterial3Api::class)
+@OptIn(ExperimentalTvMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ArtistDetailScreenV2(
     playerVm: PlayerViewModel,
@@ -83,8 +88,35 @@ fun ArtistDetailScreenV2(
     // loads behind the video and, with nothing focusable, D-pad focus escaped to the nav bar (looked
     // like "focuses on Home"). Grabbing the Play button keeps focus on this page.
     val heroPlayFocus = remember { FocusRequester() }
+    // Suppress bring-into-view for the hero subtree until the initial programmatic focus has
+    // landed: requestFocus() on Play otherwise scrolls the LazyColumn on open (the page visibly
+    // jumps/scrolls even though Play is already on screen at the hero's bottom).
+    val defaultBringIntoView = LocalBringIntoViewSpec.current
+    val noBringIntoView = remember {
+        object : BringIntoViewSpec {
+            override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = 0f
+        }
+    }
+    var heroFocusSettled by remember { mutableStateOf(false) }
+    // Only auto-grab Play on FIRST entry to this back-stack entry. On return from a child
+    // artist page, re-grabbing Play yanked the cursor to the top even though the scroll
+    // position restored — user wants the cursor back at their last spot. Saveable so the
+    // flag survives navigation away/back (scroll state is already saveable via listState).
+    var heroInitialFocusDone by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(state.topSongs.isNotEmpty()) {
-        if (state.topSongs.isNotEmpty()) { kotlinx.coroutines.delay(120); runCatching { heroPlayFocus.requestFocus() } }
+        if (state.topSongs.isNotEmpty()) {
+            if (!heroInitialFocusDone) {
+                kotlinx.coroutines.delay(120); runCatching { heroPlayFocus.requestFocus() }
+                heroInitialFocusDone = true
+                // Frame-gated suppression (Gemini-suggested refinement): bring-into-view
+                // dispatch lands within a frame or two of the focus request — flip right
+                // after those frames instead of an arbitrary 900ms timer.
+                withFrameNanos {}; withFrameNanos {}
+            } else {
+                withFrameNanos {}
+            }
+            heroFocusSettled = true
+        }
     }
 
     val scope = rememberCoroutineScope()
@@ -97,6 +129,9 @@ fun ArtistDetailScreenV2(
             else (listState.firstVisibleItemScrollOffset / 700f).coerceIn(0f, 1f)
         }
     }
+    // Smooth the dim/zoom: a focus-driven jump can scroll the full-height hero off in one
+    // frame, which would snap darkFrac 0 -> 1; animating it turns that into a readable fade.
+    val darkAnim by animateFloatAsState(darkFrac, tween(600), label = "heroDim")
     BoxWithConstraints(modifier.fillMaxSize().background(AmTokens.Color.Background)) {
         // Hero sizes to the viewport instead of a fixed TV height, so on a phone (short/portrait) or a
         // wide-but-short window it doesn't swallow the whole screen before the shelves. Clamped so it
@@ -105,7 +140,9 @@ fun ArtistDetailScreenV2(
         // (focus on the hero buttons) shows the full, bright image with NO songs in view. Pressing Down
         // scrolls Top Songs up into view and the scroll-driven dim takes over. Hero item = full height →
         // the shelves sit just below the fold.
-        val backdropH = (maxHeight * 0.88f).coerceIn(360.dp, 820.dp)
+        // FULL viewport height (was 0.88x, which left a background-coloured gap under the photo
+        // and read as "not fully covering"). Crop + top alignment keeps the face/framing.
+        val backdropH = maxHeight
         val overlayH = maxHeight
         val heroItemH = maxHeight
         // Artist photo as a FIXED backdrop behind the scroll — flush to the very top (no black border),
@@ -123,7 +160,10 @@ fun ArtistDetailScreenV2(
                 alignment = Alignment.TopCenter,
                 // Subtle Ken-Burns zoom as you scroll into the songs — the hero feels alive, not static.
                 modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(backdropH)
-                    .graphicsLayer { val s = 1f + 0.06f * darkFrac; scaleX = s; scaleY = s },
+                    .graphicsLayer {
+                        val s = 1f + 0.06f * darkAnim; scaleX = s; scaleY = s
+                        transformOrigin = TransformOrigin(0.5f, 0f)
+                    },
             )
             // Keep the top/middle of the photo bright; only the bottom fades to the page so the name +
             // controls stay readable over it. (Full-viewport hero, so the ramp lives in the lower third.)
@@ -137,7 +177,7 @@ fun ArtistDetailScreenV2(
             ))
             // Extra dim that grows with scroll — bright at top, darker going down.
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(overlayH)
-                .background(Color.Black.copy(alpha = 0.7f * darkFrac)))
+                .background(Color.Black.copy(alpha = 0.7f * darkAnim)))
         }
     LazyColumn(
         state = listState,
@@ -147,6 +187,9 @@ fun ArtistDetailScreenV2(
         // Hero item is now transparent — the backdrop above shows through it; this just holds the
         // name + genres + Play/Shuffle/Station controls at the bottom.
         item {
+            CompositionLocalProvider(
+                LocalBringIntoViewSpec provides if (heroFocusSettled) defaultBringIntoView else noBringIntoView,
+            ) {
             Box(Modifier.fillMaxWidth().height(heroItemH)) {
                 Column(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 48.dp),
@@ -167,6 +210,7 @@ fun ArtistDetailScreenV2(
                         }
                     }
                 }
+            }
             }
         }
 

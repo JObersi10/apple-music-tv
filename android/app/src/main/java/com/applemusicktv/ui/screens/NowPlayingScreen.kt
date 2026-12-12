@@ -379,8 +379,14 @@ fun NowPlayingScreen(
         val npCoverIdleSz = (npColW.value * 0.78f).dp
         val coverSz = androidx.compose.ui.unit.lerp(npCoverSz, npCoverIdleSz, coverGrow)
         val npGap = (npCfg.screenWidthDp * 0.045f).dp.coerceIn(28.dp, 56.dp)
+        // Aspect-ratio fit: on ultrawide / non-16:9 panels the two-pane Row would otherwise stretch
+        // edge-to-edge, leaving a huge empty gap to the right of the lyrics. Cap the content to a
+        // ~16:9 width for the current height and CENTER it by padding the slack equally on both sides.
+        // 0 on 16:9 and portrait, so those are unchanged; grows only as the screen gets wider than tall.
+        val npAspectInset = ((npCfg.screenWidthDp - npCfg.screenHeightDp * 1.9f) / 2f)
+            .coerceAtLeast(0f).dp
         Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = npHPad, vertical = npVPad)
+            modifier = Modifier.fillMaxSize().padding(horizontal = npHPad + npAspectInset, vertical = npVPad)
                 .onPreviewKeyEvent { e ->
                     // Navigation only: media keys don't count as activity, so they neither wake the
                     // chrome nor postpone the screensaver.
@@ -510,7 +516,17 @@ fun NowPlayingScreen(
                         val portrait = LocalConfiguration.current.orientation ==
                             android.content.res.Configuration.ORIENTATION_PORTRAIT
                         val motion = if (portrait) (state.motionUrlTall ?: state.motionUrl!!) else state.motionUrl!!
-                        MotionCover(url = motion, idle = coverGrow, cornerRadius = if (state.artworkRounded) 18.dp else 0.dp, modifier = Modifier.fillMaxSize())
+                        // FIXED layout size (= regular cover), centred in the animating cover Box;
+                        // the idle grow is carried by view transform (zoom below), NOT by layout
+                        // resize — a SurfaceView reallocating its buffer every frame of the grow
+                        // is what made the transition resize in visible pops. Transform-only zoom
+                        // is smooth and keeps the buffer (and holder size) constant.
+                        // targetSizePx = the cover's CURRENT visual size in px. Measured on-device:
+                        // the SurfaceView measures itself to the holder/video size (486px), NOT the
+                        // layout size, so a fixed zoom ratio left a ~31px static frame around the
+                        // video. MotionCover divides by its ACTUAL measured width instead.
+                        val coverPx = with(LocalDensity.current) { coverSz.toPx() }
+                        MotionCover(url = motion, idle = coverGrow, targetSizePx = coverPx, cornerRadius = if (state.artworkRounded) 18.dp else 0.dp, modifier = Modifier.align(Alignment.Center).size(npCoverSz))
                     }
                 }
                 // Apple Music Sing intensity: VERTICAL slider immediately right of the cover
@@ -570,24 +586,11 @@ fun NowPlayingScreen(
                 }
                 // No gap between title and artist — a fixed spacer here read as an abrupt
                 // collapse against the idle chrome fade. Artist sits directly under the title.
-                val npArtistId = shownNpSong.artistId
-                if (npArtistId != null) {
-                    AmClickBox(
-                        onClick = { onArtistClick(npArtistId) },
-                        shape = RoundedCornerShape(4.dp),
-                        containerColor = Color.Transparent, focusedColor = Color(0x1AFFFFFF),
-                        modifier = Modifier.focusRequester(artistFocusHolder).fillMaxWidth().padding(horizontal = 4.dp)
-                            .graphicsLayer { alpha = npContentFade.value },
-                    ) {
-                        MarqueeText(shownNpSong.artistName, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color(0xFFFA233B),
-                            scroll = false,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp))
-                    }
-                } else {
-                    MarqueeText(shownNpSong.artistName, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color(0xFFFA233B),
-                        scroll = false,
-                        modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = npContentFade.value })
-                }
+                // Artist name is display-only (UNSELECTABLE) — no focus, no click. "Go to Artist"
+                // lives in the ⋯ menu, so the name doesn't need to be a D-pad target.
+                MarqueeText(shownNpSong.artistName, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color(0xFFFA233B),
+                    scroll = false,
+                    modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = npContentFade.value })
                 LaunchedEffect(song.id) {
                     // Same programmatic-park suppression: a song advancing while idle must
                     // not pop the chrome back just because focus re-parked on play.
@@ -598,7 +601,9 @@ fun NowPlayingScreen(
                 // the block never jumps when it appears/disappears mid-transition.
                 val mixingNow = state.crossfadeActive && state.autoMixEnabled
                 val mixingFade by animateFloatAsState(
-                    if (mixingNow) 1f else 0f, tween(250), label = "mixingFade",
+                    if (mixingNow) 1f else 0f,
+                    tween(450, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                    label = "mixingFade",
                 )
                 // Slot collapses to a small comfortable gap when NOT mixing (was a fixed 26dp that read
                 // as too much air between artist and controls), and grows smoothly to fit the pill as
@@ -632,8 +637,7 @@ fun NowPlayingScreen(
                     horizontalArrangement = Arrangement.spacedBy(30.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TransportButton(TransportIcon.Prev, onClick = playerVm::prev,
-                        modifier = Modifier.focusProperties { left = artistFocusHolder })
+                    TransportButton(TransportIcon.Prev, onClick = playerVm::prev)
                     TransportButton(
                         if (state.isPlaying) TransportIcon.Pause else TransportIcon.Play,
                         loading = state.isLoading,
@@ -674,31 +678,38 @@ fun NowPlayingScreen(
                                     Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    NpToggleIcon(Glyph.SHUFFLE, active = state.isShuffled, modifier = Modifier.focusRequester(menuFocus)) { playerVm.toggleShuffle() }
+                                    NpToggleIcon(Glyph.SHUFFLE, active = state.isShuffled, modifier = Modifier.weight(1f).focusRequester(menuFocus)) { playerVm.toggleShuffle() }
                                     NpToggleIcon(
                                         if (state.repeatMode == RepeatMode.One) Glyph.REPEAT_ONE else Glyph.REPEAT,
-                                        active = state.repeatMode != RepeatMode.Off, modifier = Modifier,
+                                        active = state.repeatMode != RepeatMode.Off, modifier = Modifier.weight(1f),
                                     ) { playerVm.toggleRepeat() }
-                                    NpToggleIcon(Glyph.HEART, active = npRating == 1, modifier = Modifier) {
+                                    NpToggleIcon(Glyph.HEART, active = npRating == 1, modifier = Modifier.weight(1f)) {
                                         val nv = if (npRating == 1) 0 else 1; npRating = nv; playerVm.rateSong(song, nv); showOptionsMenu = false
                                     }
-                                    NpToggleIcon(Glyph.HEART_SLASH, active = npRating == -1, modifier = Modifier) {
+                                    NpToggleIcon(Glyph.HEART_SLASH, active = npRating == -1, modifier = Modifier.weight(1f)) {
                                         val nv = if (npRating == -1) 0 else -1; npRating = nv; playerVm.rateSong(song, nv); showOptionsMenu = false
                                     }
                                 }
                                 val timerOn = state.sleepAfterSong || state.sleepTimerEndsAt != null
+                                // Second icon strip — playback modes (AutoMix / Autoplay / Sing / Sleep):
+                                // kept as compact toggle squares instead of four full-width rows so the
+                                // whole menu stays short. Active state shows as the filled highlight.
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    NpToggleIcon(Glyph.WAND_RAYS, active = state.autoMixEnabled, modifier = Modifier.weight(1f)) { playerVm.toggleAutoMix() }
+                                    NpToggleIcon(Glyph.INFINITY, active = state.autoplayEnabled, modifier = Modifier.weight(1f)) { playerVm.toggleAutoplay() }
+                                    NpToggleIcon(Glyph.MIC_SING, active = state.singEnabled, modifier = Modifier.weight(1f)) { playerVm.toggleSing() }
+                                    NpToggleIcon(Glyph.MOON, active = timerOn, modifier = Modifier.weight(1f)) { showSleepSubmenu = true }
+                                }
                                 // ── Lyrics ──
                                 if (state.lyrics.isNotEmpty()) {
                                     NpMenuDivider()
                                     NpMenuItem("Full-Screen Lyrics", icon = Glyph.LYRICS) { fullScreenLyrics = true; showOptionsMenu = false }
                                     NpMenuItem("Translate Lyrics", icon = Glyph.TRANSLATE, checked = state.translateLyrics) { playerVm.toggleTranslateLyrics() }
                                 }
-                                // ── Playback ──
-                                NpMenuDivider()
-                                NpMenuItem("AutoMix", icon = Glyph.WAND_RAYS, checked = state.autoMixEnabled) { playerVm.toggleAutoMix() }
-                                NpMenuItem("Autoplay", icon = Glyph.INFINITY, checked = state.autoplayEnabled) { playerVm.toggleAutoplay() }
-                                NpMenuItem("Sing", icon = Glyph.MIC_SING, checked = state.singEnabled) { playerVm.toggleSing() }
-                                NpMenuItem("Sleep Timer", icon = Glyph.MOON, checked = timerOn) { showSleepSubmenu = true }
                                 // ── This song ──
                                 NpMenuDivider()
                                 NpMenuItem("Add to Playlist", icon = Glyph.ADD_TO) { showAddTo = true; showOptionsMenu = false }
@@ -1264,12 +1275,19 @@ private fun SingAmountSlider(
         editing = false
         if (exitFocus != null) runCatching { exitFocus.requestFocus() } else focusManager.clearFocus()
     }
+    // Focus must READ even at high mix: the red fill is opaque and covers most of the pill,
+    // so a background wash alone is invisible (user bug 2026-12-11: "when sing is highlighted
+    // it wont lighten up"). Scale + a thicker border carry the highlight regardless of fill.
+    val sliderScale by animateFloatAsState(if (focused) 1.08f else 1f, androidx.compose.animation.core.tween(160), label = "singSliderScale")
+    Box(modifier = modifier.size(36.dp, 110.dp)
+        .graphicsLayer { scaleX = sliderScale; scaleY = sliderScale }) {
     Column(
-        modifier = modifier.size(36.dp, 110.dp)
+        modifier = Modifier.fillMaxSize()
             .clip(RoundedCornerShape(18.dp))
-            // Pill lightens clearly on focus/hover (highlight), a touch more while editing.
-            .background(if (editing) Color(0x66FFFFFF) else if (focused) Color(0x59FFFFFF) else Color(0x26FFFFFF))
-            .border(2.dp, if (editing) Color(0xFFFA233B) else if (focused) Color.White else Color.Transparent, RoundedCornerShape(18.dp))
+            // Base dim only. The focus/edit highlight is an OVERLAY drawn LAST (below the Column) so it
+            // sits ON TOP of the opaque red fill — a background wash here was invisible at high mix
+            // because the fill covered it (user bug: "won't lighten up on hover").
+            .background(if (editing) Color(0x66FA233B) else Color(0x26FFFFFF))
             .onSizeChanged { boxH = it.height.coerceAtLeast(1) }
             .focusable()
             .onFocusChanged { focused = it.isFocused; if (!it.isFocused) editing = false }
@@ -1313,8 +1331,19 @@ private fun SingAmountSlider(
             )
         }
         Text("${(value * 100).toInt()}%", fontSize = 10.sp,
-            color = if (focused) Color.White else Color(0xFFAAAAAA),
+            color = if (focused && !editing) Color.White else if (focused) Color.White else Color(0xFFAAAAAA),
             modifier = Modifier.padding(bottom = 7.dp))
+    }
+        // Focus / editing highlight — drawn on TOP of the red fill so the pill visibly lightens on
+        // hover at ANY mix level (0% and 100%). White scrim + white border on focus; red on editing.
+        if (focused || editing) {
+            Box(Modifier.matchParentSize().clip(RoundedCornerShape(18.dp))
+                // Strong, unmistakable lighten on hover (was too faint): ~55% white scrim + a bold 4dp
+                // white ring, both ON TOP of the red fill so the whole pill clearly brightens vs the
+                // dim unfocused state at any mix level.
+                .background(if (editing) Color(0x40FA233B) else Color(0x8CFFFFFF))
+                .border(4.dp, if (editing) Color(0xFFFA233B) else Color.White, RoundedCornerShape(18.dp)))
+        }
     }
 }
 
@@ -1394,7 +1423,7 @@ private fun PlayerProgressBar(
 /** Looping, muted motion album-art video layered over the static cover. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, cornerRadius: Dp = 0.dp, modifier: Modifier = Modifier) {
+internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f, onTop: Boolean = false, cornerRadius: Dp = 0.dp, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val radiusPx = with(density) { cornerRadius.toPx() }
@@ -1423,6 +1452,9 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
         androidx.media3.exoplayer.ExoPlayer.Builder(context).setTrackSelector(selector).build().apply {
             setMediaItem(androidx.media3.common.MediaItem.fromUri(url))
             repeatMode = androidx.media3.common.Player.REPEAT_MODE_ALL
+            // NOTE: no shutter-color call — Media3 1.8 has no setShutterBackgroundColor on
+            // ExoPlayer (unresolved). The green-frame guard is structural instead: effAlpha
+            // stays 0 until onRenderedFirstFrame, so a warm-up/YUV surface is never revealed.
             // Center-CROP the video to fill the surface instead of the default letterbox-FIT. A bare
             // SurfaceView fits-with-bars, so any aspect mismatch (the motion loop is rarely perfectly
             // square) left a thin black edge around the cover once the video loaded. Crop fills the box
@@ -1436,6 +1468,11 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
                 // drawn surface is exactly when the green YUV frame shows, so gating the fade on
                 // onRenderedFirstFrame (not STATE_READY) means alpha never reveals a green surface.
                 override fun onRenderedFirstFrame() { ready = true }
+                // DIAGNOSTIC (border hunt): log native video size — screencap shows content
+                // anchored top-left, ~13px short on right/bottom inside the cover.
+                override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                    android.util.Log.i("MOTION", "videoSize=${videoSize.width}x${videoSize.height} prh=${videoSize.pixelWidthHeightRatio}")
+                }
             })
             prepare()
         }
@@ -1497,13 +1534,28 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
     // Re-apply sizing when the measured bounds settle (and when the first frame lands, which
     // is when the surface actually gets its real size): centre pivot, breathe scale, outline
     // invalidation (rounded corners are computed from v.width/v.height), layout + rebind.
-    LaunchedEffect(measuredSize, ready) {
+    val breatheScale = 1.02f * (1f + 0.01f * idle)
+    // Previous idle value/timestamp for the velocity-lead compensation in update{} below.
+    // Plain fields (not snapshot state): written every frame from a non-composition lambda.
+    // curScale feeds the outline provider so the VISIBLE (scaled) rect lands exactly on the
+    // cover Box bounds — without the inset, a >1 plane's corners poke past the rounded clip.
+    val lagState = remember(url) { object { var prev = -1f; var tMs = 0L; var curScale = 1.02f; var logCount = 0 } }
+    LaunchedEffect(measuredSize, ready, targetSizePx) {
         val v = surfaceView ?: return@LaunchedEffect
         if (measuredSize.width <= 0 || measuredSize.height <= 0) return@LaunchedEffect
         v.pivotX = measuredSize.width / 2f; v.pivotY = measuredSize.height / 2f
-        // Scale is owned by the AndroidView update block (it runs every animation frame and
-        // applies velocity compensation); setting it here too made the two writers fight
-        // mid-transition with different values.
+        // Fit-scale here too (same formula as update{} — identical values, no fight): update{}
+        // can run ONCE pre-layout (view.width == 0 → falls back to 1.02) and never again at
+        // rest, leaving the plane stuck ~31px inset inside the cover (screencap-diff proven
+        // 2026-12-11: motion 481px vs cover 545px). This effect fires after layout settles
+        // (and on every targetSizePx change during the idle grow), so the correction lands.
+        val vw = if (v.width > 0) v.width else measuredSize.width
+        if (vw > 0) {
+            val fit = if (targetSizePx > 0f) (targetSizePx / vw) * breatheScale else breatheScale
+            v.scaleX = fit; v.scaleY = fit
+            lagState.curScale = fit
+            if (lagState.logCount < 6) { lagState.logCount++; android.util.Log.i("MOTIONFIT", "vw=$vw meas=${measuredSize.width} target=$targetSizePx fit=$fit idle=$idle") }
+        }
         v.translationX = 0f; v.translationY = 0f
         v.invalidateOutline()
         // No rebind/requestLayout here: during the regular->idle grow the measured size
@@ -1512,15 +1564,21 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
         // Compose-drawn static cover ("motion not keeping up with the zoom"). The view's
         // layout bounds already track the growing Box (fillMaxSize); SurfaceHolder resize
         // callbacks handle buffer resizes on their own. Bind once when the first frame lands.
-        if (ready) exo.setVideoSurfaceView(v)
+    }
+    // Bind exactly once when the first frame lands (NOT on every measuredSize change —
+    // rebinding during the grow made the plane resize in visible pops, "resizes 3x").
+    LaunchedEffect(ready) {
+        if (ready) surfaceView?.let { v -> runCatching { exo.setVideoSurfaceView(v) } }
     }
     // The video now FOLLOWS the breathe (scale+translate applied to the SurfaceView's own view below),
     // so it no longer needs to fade out on idle — it stays fully visible and moves with the cover.
     val effAlpha = readyFade.coerceIn(0f, 1f)
-    val breatheScale = 1.02f // match the static cover graphicsLayer scale exactly (was 1.0->1.01: static corner tip poked past the motion corner at idle)
-    // Previous idle value/timestamp for the velocity-lead compensation in update{} below.
-    // Plain fields (not snapshot state): written every frame from a non-composition lambda.
-    val lagState = remember(url) { object { var prev = -1f; var tMs = 0L } }
+    // Rest scale mirrors the STATIC cover's total VISUAL scale at every idle value.
+    // The SurfaceView measures itself to its holder frame (video size, e.g. 486px), not the
+    // layout size we'd like (543px cover) — on-device screencap diff proved the video sits
+    // ~31px inset on all sides inside the static cover at scale 1.02. So when the caller
+    // gives a targetSizePx (cover's current visual px), the update block divides by the
+    // view's ACTUAL measured width. 0 = legacy fixed 1.02 overscan (screensaver).
 
     // SurfaceView renders on its own hardware overlay plane — nearly free on the GPU (TextureView had to
     // composite every frame → ~7fps here). setZOrderMediaOverlay keeps it above the window background but
@@ -1542,16 +1600,48 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
                 // same outline rounds the corners to match the cover (album 12dp / Now Playing 18dp).
                 outlineProvider = object : android.view.ViewOutlineProvider() {
                     override fun getOutline(v: android.view.View, o: android.graphics.Outline) {
-                        // No inset — the video must fill the box EXACTLY (an inset cropped the video and
-                        // revealed the static cover as an outer border). Round corners only; a bottom inset
-                        // of 1px just crops the decoder's green chroma row without a visible frame.
-                        o.setRoundRect(0, 0, v.width, v.height - 1, radiusPx)
+                        // Inset by the scale compensation: the outline is in LOCAL coords and scales
+                        // with the view, so inset = dim*(s-1)/(2s) makes the scaled visible rect land
+                        // exactly on the Box bounds (no corner poke, no rim). Radius likewise /s.
+                        // The extra 1px bottom inset crops the decoder's green chroma row.
+                        // Clip the SCALED plane to the target cover rect (NP path): local inset =
+                        // halfDim - (targetPx/2)/s lands the visible rect exactly on the cover
+                        // bounds after scaling about the centre. Legacy (target 0): old inset.
+                        val s = lagState.curScale.coerceAtLeast(0.5f)
+                        val ix = if (targetSizePx > 0f)
+                            (v.width / 2f - (targetSizePx / 2f) / s).toInt().coerceIn(0, v.width / 2)
+                        else (v.width * (s - 1f).coerceAtLeast(0f) / (2f * s)).toInt()
+                        val iy = if (targetSizePx > 0f)
+                            (v.height / 2f - (targetSizePx / 2f) / s).toInt().coerceIn(0, v.height / 2)
+                        else (v.height * (s - 1f).coerceAtLeast(0f) / (2f * s)).toInt()
+                        o.setRoundRect(ix, iy, v.width - ix, v.height - 1 - iy, radiusPx / s)
                     }
                 }
                 clipToOutline = true
                 scaleX = 1f; scaleY = 1f
+                // KEY FIX for the right/bottom black border: by default ExoPlayer's renderer
+                // fixes the holder to the VIDEO size (486x486) while the view is 475x475, so
+                // the buffer sits top-left-anchored in the view, ~11px short on right/bottom.
+                // setSizeFromLayout(true) makes the holder frame follow the VIEW layout size;
+                // the renderer then scales/crops (SCALE_TO_FIT_WITH_CROPPING) into that frame.
+                // NP path (targetSizePx>0): do NOT call it — buffer stays at native video size
+                // (no renderer crop into the smaller view frame, the "cut off a bit" edges);
+                // update{} scales by targetPx/measuredPx instead. Screensaver keeps legacy.
+                if (targetSizePx == 0f) runCatching { holder.setSizeFromLayout() }
                 exo.setVideoSurfaceView(this)
                 alpha = effAlpha
+                // DIAGNOSTIC: surfaceChanged tells us the real buffer (holder frame) size vs
+                // the view size — mismatch here is the top-left-anchored border suspect.
+                holder.addCallback(object : android.view.SurfaceHolder.Callback {
+                    override fun surfaceCreated(holder: android.view.SurfaceHolder) {}
+                    override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
+                        if (lagState.logCount < 4) {
+                            lagState.logCount++
+                            android.util.Log.i("MOTION", "surfaceChanged frame=${width}x${height} view=${this@apply.width}x${this@apply.height}")
+                        }
+                    }
+                    override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {}
+                })
             }
         },
         update = { view ->
@@ -1561,17 +1651,21 @@ internal fun MotionCover(url: String, idle: Float = 0f, onTop: Boolean = false, 
             // splay from the top-left and drift off. NO translate — a group translate exposed the black
             // Box top under the video (see the Column comment); the cover only grows in place.
             if (view.width > 0 && view.height > 0) { view.pivotX = view.width / 2f; view.pivotY = view.height / 2f }
-            // Velocity compensation: the overlay plane trails Compose layout by a few frames
-            // on this box, so during the wake shrink (idle velocity < 0) the plane is still
-            // too big, and during the idle grow too small. Lead the breathe scale by
-            // velocity × ~50ms so plane and static cover land together; clamp so rest state
-            // is exactly breatheScale (no overscan at rest, no poke past the cover edges).
-            val nowMs = System.currentTimeMillis()
-            val vel = if (lagState.tMs > 0 && nowMs > lagState.tMs)
-                (idle - lagState.prev) / ((nowMs - lagState.tMs) / 1000f) else 0f
-            lagState.prev = idle; lagState.tMs = nowMs
-            val lead = (1f + vel * 0.05f).coerceIn(0.96f, 1.04f)
-            view.scaleX = breatheScale * lead; view.scaleY = breatheScale * lead
+            // NO velocity lead (user-validated 2026-12-11): the old vel×50ms lead (±4%) made
+            // the plane zoom AHEAD of the static cover mid-transition — the static rim showed
+            // behind it and it read as offset. The plane now mirrors the static scale exactly;
+            // the zoom itself is carried by real layout size (fillMaxSize tracks coverSz),
+            // identically for both layers, so nothing can drift or race.
+            // Cover-fit compensation: scale so the plane's VISUAL width equals the target cover
+            // width (times the 1.02 overscan the static image uses, clipped by our outline).
+            val fitScale = if (targetSizePx > 0f && view.width > 16)
+                (targetSizePx / view.width.toFloat()) * breatheScale else breatheScale
+            val newScale = fitScale
+            view.scaleX = newScale; view.scaleY = newScale
+            // Track for the outline provider only — NO invalidateOutline here: invalidating
+            // per-frame during the transition churned SurfaceFlinger relayout (visible pops).
+            // The outline recomputes on the next natural layout pass (size is changing anyway).
+            lagState.curScale = newScale
             view.translationY = 0f
             // No setVideoSurfaceView here: update runs every frame of the grow animation,
             // and rebinding there was the motion-lag churn (see LaunchedEffect note above).
@@ -2786,6 +2880,10 @@ private fun QueuePanel(
 ) {
     val listState = rememberLazyListState()
     var movingIndex by remember { mutableStateOf<Int?>(null) }
+    // True between a long-press pickup and the release of that same hold: the pickup's own
+    // KeyUp must be swallowed (not drop, not click-toggle-off) — see the row key handling.
+    var pickupHeld by remember { mutableStateOf(false) }
+    val queueScope = rememberCoroutineScope()
     // Keep focus on the row being moved: it re-keys (its index changes) on every reorder, which would
     // otherwise drop focus to the nav bar. Re-request focus whenever the moving index changes.
     val moveFocus = remember { FocusRequester() }
@@ -2795,55 +2893,18 @@ private fun QueuePanel(
     LaunchedEffect(currentIndex, userQueue.size) {
         listState.animateScrollToItem(0)
     }
-    Column(modifier = Modifier.fillMaxSize()) {
+    // Shifted up a touch per user ("move up next a little up").
+    Column(modifier = Modifier.fillMaxSize().offset(y = (-14).dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("Up Next", style = TextStyle(fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.Medium, shadow = QueueTextShadow))
             if (movingIndex != null) Text("Hold OK to drop", fontSize = 10.sp, color = Color(0xFF888888))
         }
         Spacer(Modifier.height(12.dp))
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            val visibleQueue = queue.drop(currentIndex + 1)
-            items(visibleQueue.size, key = { rel -> "${queue.getOrNull(currentIndex + 1 + rel)?.id}_${currentIndex + 1 + rel}" }) { rel ->
-                // visibleQueue[rel] == queue[currentIndex + 1 + rel]. The +1 was missing,
-                // so tapping a row played the track before it.
-                val idx = currentIndex + 1 + rel
-                val song = visibleQueue[rel]
-                val isCurrent = false
-                val isMoving = idx == movingIndex
-                // onPreviewKeyEvent intercepts D-pad BEFORE Compose's focus search — otherwise Up at
-                // the top row escapes to the nav bar instead of moving the song. focusRequester keeps
-                // the handler on the row as it re-keys on each reorder.
-                val movingMod = if (isMoving) Modifier.focusRequester(moveFocus).onPreviewKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    when (event.key) {
-                        Key.DirectionUp -> {
-                            val target = (movingIndex!! - 1).coerceAtLeast(currentIndex + 1)
-                            if (target != movingIndex) { onMove(movingIndex!!, target); movingIndex = target }
-                            true
-                        }
-                        Key.DirectionDown -> {
-                            val target = (movingIndex!! + 1).coerceAtMost(queue.lastIndex)
-                            if (target != movingIndex) { onMove(movingIndex!!, target); movingIndex = target }
-                            true
-                        }
-                        Key.Enter, Key.DirectionCenter, Key.Back -> { movingIndex = null; true }
-                        else -> false
-                    }
-                } else Modifier
-                com.applemusicktv.ui.components.AmClickBox(
-                    onClick = { if (movingIndex == idx) movingIndex = null else onSelect(idx) },
-                    onLongClick = { movingIndex = idx },
-                    shape = RoundedCornerShape(6.dp),
-                    containerColor = when { isMoving -> Color(0x44FA233B); isCurrent -> Color(0x26FFFFFF); else -> Color.Transparent },
-                    focusedColor = if (isMoving) Color(0x55FA233B) else Color(0x33FFFFFF),
-                    focusedScale = 1.02f,
-                    modifier = Modifier.fillMaxWidth().then(movingMod).let { m ->
-                        if (leftFocus != null) m.focusProperties { left = leftFocus } else m
-                    },
-                ) {
-                    QueueRow(song = song, trailing = song.durationFormatted, moving = isMoving)
-                }
-            }
+            // Guest queue FIRST (user bug 2026-12-11: "showing another song in up next" —
+            // guest/userQueue songs play BEFORE the main-queue next song (advanceQueue takes
+            // userQueue first), so the panel's first row must be the guest song, not buried
+            // below the whole main queue. Main-queue rows follow below.
             if (userQueue.isNotEmpty()) {
                 item {
                     Text("Guest Queue", fontSize = 10.sp, color = Color(0xFFFA233B), fontWeight = FontWeight.SemiBold,
@@ -2862,6 +2923,91 @@ private fun QueuePanel(
                     ) {
                         QueueRow(song = song, trailing = song.durationFormatted, moving = false, guest = true)
                     }
+                }
+            }
+            val visibleQueue = queue.drop(currentIndex + 1)
+            items(visibleQueue.size, key = { rel -> "${queue.getOrNull(currentIndex + 1 + rel)?.id}_${currentIndex + 1 + rel}" }) { rel ->
+                // visibleQueue[rel] == queue[currentIndex + 1 + rel]. The +1 was missing,
+                // so tapping a row played the track before it.
+                val idx = currentIndex + 1 + rel
+                val song = visibleQueue[rel]
+                val isCurrent = false
+                val isMoving = idx == movingIndex
+                // onPreviewKeyEvent intercepts D-pad BEFORE Compose's focus search — otherwise Up at
+                // the top row escapes to the nav bar instead of moving the song. focusRequester keeps
+                // the handler on the row as it re-keys on each reorder.
+                // Pickup/drop state machine (user bug 2026-12-11: "hold OK to drop doesn't work,
+                // holding down in queue doesn't work"). Root causes in the old handler: (1) the
+                // pickup hold's own KeyUp reached AmClickBox.onClick, whose toggle-off cancelled
+                // the move instantly; (2) key-repeat KeyDowns from holding OK hit the drop branch
+                // immediately. Now: long-press (450ms) picks up; that hold's repeats/KeyUp are
+                // swallowed while pickupHeld; a FRESH press drops on its KeyUp (consumed, so no
+                // click-through select). Touch path mirrors it via onLongClick/onClick + pickupHeld.
+                var pressJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+                var longFired by remember { mutableStateOf(false) }
+                var dropArmed by remember { mutableStateOf(false) }
+                fun centerKey(k: Key) = k == Key.Enter || k == Key.DirectionCenter
+                val movingMod = if (isMoving) Modifier.focusRequester(moveFocus).onPreviewKeyEvent { event ->
+                    val k = event.key
+                    when {
+                        k == Key.DirectionUp || k == Key.DirectionDown -> {
+                            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            if (k == Key.DirectionUp) {
+                                val target = (movingIndex!! - 1).coerceAtLeast(currentIndex + 1)
+                                if (target != movingIndex) { onMove(movingIndex!!, target); movingIndex = target }
+                            } else {
+                                val target = (movingIndex!! + 1).coerceAtMost(queue.lastIndex)
+                                if (target != movingIndex) { onMove(movingIndex!!, target); movingIndex = target }
+                            }
+                            true
+                        }
+                        centerKey(k) -> when (event.type) {
+                            KeyEventType.KeyDown -> { if (!pickupHeld) dropArmed = true; true }
+                            else -> when {
+                                dropArmed -> { dropArmed = false; movingIndex = null; true }
+                                pickupHeld -> { pickupHeld = false; longFired = false; true }
+                                else -> false
+                            }
+                        }
+                        k == Key.Back && event.type == KeyEventType.KeyDown -> { movingIndex = null; true }
+                        else -> false
+                    }
+                } else Modifier.onPreviewKeyEvent { event ->
+                    if (!centerKey(event.key)) return@onPreviewKeyEvent false
+                    when (event.type) {
+                        KeyEventType.KeyDown -> {
+                            if (pressJob == null) {
+                                pressJob = queueScope.launch {
+                                    kotlinx.coroutines.delay(450)
+                                    pickupHeld = true; longFired = true; movingIndex = idx
+                                }
+                            }
+                            false
+                        }
+                        else -> {
+                            pressJob?.cancel(); pressJob = null
+                            if (longFired) { longFired = false; true } else false
+                        }
+                    }
+                }
+                com.applemusicktv.ui.components.AmClickBox(
+                    onClick = {
+                        when {
+                            movingIndex == idx && pickupHeld -> pickupHeld = false // touch pickup release: stay picked up
+                            movingIndex == idx -> movingIndex = null                // touch tap on moving row: drop
+                            else -> onSelect(idx)
+                        }
+                    },
+                    onLongClick = { pickupHeld = true; movingIndex = idx },
+                    shape = RoundedCornerShape(6.dp),
+                    containerColor = when { isMoving -> Color(0x44FA233B); isCurrent -> Color(0x26FFFFFF); else -> Color.Transparent },
+                    focusedColor = if (isMoving) Color(0x55FA233B) else Color(0x33FFFFFF),
+                    focusedScale = 1.02f,
+                    modifier = Modifier.fillMaxWidth().then(movingMod).let { m ->
+                        if (leftFocus != null) m.focusProperties { left = leftFocus } else m
+                    },
+                ) {
+                    QueueRow(song = song, trailing = song.durationFormatted, moving = isMoving)
                 }
             }
         }
@@ -3012,15 +3158,15 @@ private fun NpMenuItem(
         containerColor = Color.Transparent, focusedColor = Color(0xFF2E2E30),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (icon != null) {
-                Box(Modifier.width(26.dp), contentAlignment = Alignment.CenterStart) {
+                Box(Modifier.width(24.dp), contentAlignment = Alignment.CenterStart) {
                     com.applemusicktv.ui.components.Icon(icon, size = 16.dp, color = Color(0xFFC0C0C4))
                 }
             }
-            Text(label, fontSize = 14.sp, color = Color.White, modifier = Modifier.weight(1f))
+            Text(label, fontSize = 13.5.sp, color = Color.White, modifier = Modifier.weight(1f))
             if (checked) com.applemusicktv.ui.components.Icon(
                 com.applemusicktv.ui.components.Glyph.CHECK, size = 14.dp, color = Color(0xFFFA233B))
         }
@@ -3031,7 +3177,7 @@ private fun NpMenuItem(
 @Composable
 private fun NpMenuDivider() {
     Box(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp)
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp)
             .height(1.dp).background(Color(0x14FFFFFF)),
     )
 }
@@ -3214,7 +3360,10 @@ private fun MixingPill(reduceMotion: Boolean, fade: Float = 1f) {
         label = "mixingPulse",
     )
     val alpha = fade * (if (reduceMotion) 0.9f else 0.55f + 0.45f * pulse)
-    val scale = if (reduceMotion) 1f else 1f + 0.06f * pulse
+    // Entrance scale rides the fade (0.90 -> 1.00) so the pill grows in smoothly instead of
+    // popping at full size; the pulse multiplies on top of it.
+    val entranceScale = if (reduceMotion) 1f else 0.9f + 0.1f * fade
+    val scale = (if (reduceMotion) 1f else 1f + 0.06f * pulse) * entranceScale
     // graphicsLayer OUTERMOST with clip=false: the pulse is pure draw-time scaling of the
     // whole pill (bg + icon + text) — layout size never changes, so no re-measure and the
     // 1.06x overflow draws into the wrapper's headroom instead of clipping/reflowing text.
@@ -3280,11 +3429,14 @@ private fun NpToggleIcon(
 ) {
     AmClickBox(
         onClick = onClick,
-        // Fixed square — same size in the 5-icon and 3-icon strips (callers must not weight()).
-        modifier = modifier.size(44.dp),
+        // Height fixed; width comes from the caller's weight(1f) so the 4 icons fill the menu
+        // row evenly (wider tiles) instead of sitting as small squares with dead space.
+        modifier = modifier.height(44.dp),
         shape = RoundedCornerShape(10.dp),
         containerColor = if (active) Color(0x33FA233B) else Color(0xFF2A2A2C),
-        focusedColor = if (active) Color(0x55FA233B) else Color(0xFF3A3A3C),
+        // Highlight must READ when focused (user: the Sing toggle looked unchanged when
+        // highlighted vs the other buttons) — brighter step up from containerColor both states.
+        focusedColor = if (active) Color(0xA8FA233B) else Color(0xFF5E5E6B),
         focusedScale = 1.06f,
     ) {
         Box(Modifier.fillMaxSize(), Alignment.Center) {

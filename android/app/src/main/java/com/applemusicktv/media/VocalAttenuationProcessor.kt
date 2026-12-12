@@ -53,6 +53,12 @@ import kotlin.math.tanh
  */
 class VocalAttenuationProcessor : BaseAudioProcessor() {
 
+    /** Per-INSTANCE vocal duck, independent of the global Sing toggle: AutoMix ramps this up on the
+     *  OUTGOING player so song 1's vocals recede first (DJ-style vocal-out) while its volume is still
+     *  high. 0 = no duck. The effective attenuation is max(this, Sing mix). Reset to 0 when the
+     *  player is released or becomes the new main track. */
+    @Volatile var duckOverride: Float = 0f
+
     private var isFloat = false
     private var channels = 2
     private var sampleRate = 44100
@@ -140,7 +146,11 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
 
         // Mono has no centre to isolate (L+R would subtract the whole signal) — pass through.
         // Non-stereo (mono/surround) has no clean centre to isolate — pass through untouched.
-        val target = if (enabled && allowed && channels == 2) mix.coerceIn(0f, 1f) else 0f
+        // Effective attenuation = the stronger of the global Sing mix and this instance's AutoMix
+        // vocal-out duck. The duck still respects [allowed] (a track that forbids attenuation isn't
+        // touched) and needs a real stereo centre to subtract.
+        val singMix = if (enabled) mix else 0f
+        val target = if (allowed && channels == 2) maxOf(singMix, duckOverride).coerceIn(0f, 1f) else 0f
         if (channels != 2) smoothedMix = 0f
         // One log line per on/off transition (toggle, track-change gate flip), never per buffer.
         val active = target > 0f

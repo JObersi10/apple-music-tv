@@ -115,12 +115,13 @@ private val CenteredBringIntoViewSpec = object : androidx.compose.foundation.ges
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private val MinimalBringIntoViewSpec = object : androidx.compose.foundation.gestures.BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
-        val trailingEdge = offset + size
-        return when {
-            offset < 0f && trailingEdge <= containerSize -> offset
-            trailingEdge > containerSize && offset >= 0f -> trailingEdge - containerSize
-            else -> 0f
-        }
+        // Deterministic rest position: anchor the focused card's LEADING edge at a fixed inset
+        // (~24dp at 1080p width, expressed as a fraction so no density plumbing is needed).
+        // The old edge-only spec rest offset depended on scroll path/direction, so arrowing
+        // right then back landed cards (incl. the first) at different x positions.
+        val target = containerSize * 0.025f
+        val d = offset - target
+        return if (kotlin.math.abs(d) < size * 0.30f) 0f else d // deadzone ~1/3 card: no scroll-adjust every focus step (smoothness)
     }
 }
 
@@ -218,7 +219,7 @@ private fun ShelfV2(
         LazyRow(
             state = rowState,
             flingBehavior = androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior(rowState),
-            contentPadding = PaddingValues(start = 24.dp, top = 6.dp, end = 0.dp, bottom = 6.dp),
+            contentPadding = PaddingValues(start = 24.dp, top = 6.dp, end = 24.dp, bottom = 6.dp), // end matches start (user: right side same as left)
             horizontalArrangement = Arrangement.spacedBy(AmTokens.Space.md),
         ) {
             items(section.albums, key = { it.id }) { album ->

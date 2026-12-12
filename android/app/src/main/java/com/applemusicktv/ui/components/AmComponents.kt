@@ -279,12 +279,12 @@ val AmCenteredBringIntoViewSpec = object : androidx.compose.foundation.gestures.
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 val AmMinimalBringIntoViewSpec = object : androidx.compose.foundation.gestures.BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
-        val trailingEdge = offset + size
-        return when {
-            offset < 0f && trailingEdge <= containerSize -> offset
-            trailingEdge > containerSize && offset >= 0f -> trailingEdge - containerSize
-            else -> 0f
-        }
+        // Deterministic rest position (mirrors HomeScreenV2's MinimalBringIntoViewSpec):
+        // leading edge anchored at a fixed inset (~24dp at 1080p) so focus rest x is
+        // path-independent in both directions.
+        val target = containerSize * 0.025f
+        val d = offset - target
+        return if (kotlin.math.abs(d) < size * 0.30f) 0f else d // deadzone ~1/3 card: no scroll-adjust every focus step (smoothness)
     }
 }
 

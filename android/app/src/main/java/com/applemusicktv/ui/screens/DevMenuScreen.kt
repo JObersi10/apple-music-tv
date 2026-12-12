@@ -399,7 +399,7 @@ fun DevMenuScreen(
                 onToggle = { playerVm.setAvSyncAuto(!pstate.avSyncAuto) },
             )
             Toggle(
-                label = "Apple Music Sing", on = pstate.singEnabled,
+                label = "Apple Music Sing (Experimental)", on = pstate.singEnabled,
                 sub = if (pstate.singEnabled) "Lowers centre-channel vocals (karaoke-style)" else "Dim lead vocals — centre-band attenuation, not true stem separation",
                 onToggle = { playerVm.toggleSing() },
             )
