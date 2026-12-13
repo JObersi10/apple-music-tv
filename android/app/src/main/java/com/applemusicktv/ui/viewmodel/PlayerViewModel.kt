@@ -1177,6 +1177,10 @@ class PlayerViewModel @Inject constructor(
             val wasPlaying = player.playWhenReady
             val song = _state.value.currentSong?.title ?: "?"
             webServer.addLog("ERR", "${error.errorCodeName} pos=${pos}ms song=$song cfade=$crossfadeInProgress cause=${error.cause?.message}")
+            if (error.errorCodeName.contains("DRM")) {
+                webServer.addLog("ERROR", "DRM: couldn't decrypt \"$song\" (${error.errorCodeName})")
+                toast("$song — DRM couldn't be decrypted")
+            }
             // NOTE: each branch below owns its own toast — the generic "skipping" one lives on the
             // final give-up path so a single failure never fires two toasts (404 / proxy-retry did).
             val gone = error.errorCode ==
@@ -3678,7 +3682,8 @@ class PlayerViewModel @Inject constructor(
                                         // dead deck) and keep the current song playing. Mark the track so
                                         // the next natural advance plays it through the main path, which
                                         // has the full retry/skip failsafe.
-                                        webServer.addLog("AMIX", "mix aborted: no on-device source for ${nextSong.title}, server down — current song continues")
+                                        webServer.addLog("ERROR", "DRM: couldn't decrypt \"${nextSong.title}\" on-device, server down — mix aborted, current song continues")
+                                        toast("${nextSong.title} — DRM couldn't be decrypted")
                                         crossfadeSkipSongId = nextSong.id
                                         crossfadeInProgress = false; crossfadeExo = null
                                         cfExoErrListener?.let { runCatching { cfExo.removeListener(it) } }; cfExoErrListener = null
@@ -3701,6 +3706,10 @@ class PlayerViewModel @Inject constructor(
                         val errListener = object : Player.Listener {
                             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                                 webServer.addLog("CFXO", "cfExo error: ${error.errorCodeName} — restoring old player")
+                                if (error.errorCodeName.contains("DRM")) {
+                                    webServer.addLog("ERROR", "DRM: couldn't decrypt \"${nextSong.title}\" (${error.errorCodeName})")
+                                    toast("${nextSong.title} — DRM couldn't be decrypted")
+                                }
                                 fadeJob?.cancel()
                                 crossfadeInProgress = false; crossfadeExo = null; cfExoErrListener = null
                                 crossfadeSkipSongId = nextSong.id

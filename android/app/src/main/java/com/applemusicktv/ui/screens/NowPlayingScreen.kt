@@ -259,9 +259,13 @@ fun NowPlayingScreen(
             val guestToken by playerVm.guestQueuePrefs.token.collectAsState()
             val accent = rememberArtworkPalette(song.artworkUrl(256), seed = song.id).firstOrNull() ?: Color(0xFFFA233B)
             if (guestToken.isNotBlank()) {
-                // Fade the QR out in screensaver mode so it doesn't sit on the clean art.
+                // Fade the QR IN when it first appears (not a static pop), and OUT in screensaver.
+                // animateFloatAsState seeds at its first target, so starting from a false "shown"
+                // flag gives a real 0->1 fade on appear instead of popping in at full alpha.
+                var qrShown by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) { qrShown = true }
                 val qrAlpha by animateFloatAsState(
-                    targetValue = if (screensaverOn) 0f else 1f,
+                    targetValue = if (screensaverOn || !qrShown) 0f else 1f,
                     animationSpec = tween(600), label = "guestQrAlpha",
                 )
                 if (qrAlpha > 0.01f) GuestCornerQr(
