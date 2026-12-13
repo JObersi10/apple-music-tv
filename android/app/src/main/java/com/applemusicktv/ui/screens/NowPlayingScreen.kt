@@ -1542,12 +1542,15 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
     // overlaps the player's cover with the screensaver's), the new ExoPlayer can lose the decoder, error,
     // and then sit dead — no frame ever renders, so the screensaver motion art "doesn't play". Re-prepare
     // a few times until a real frame lands; by the second try the outgoing cover has been disposed and
-    // freed its decoder. Stops as soon as ready flips true.
+    // freed its decoder. Stops as soon as ready flips true. ONLY re-prepares a genuinely dead player
+    // (error / back to IDLE): the old version tore down the in-flight prepare every 900ms, and a cold
+    // HLS first frame routinely takes longer than that — so first load visibly restarted several
+    // times before the fade-in. Buffering is progress, leave it alone.
     LaunchedEffect(url) {
         var tries = 0
-        while (!ready && tries < 5) {
-            kotlinx.coroutines.delay(900)
-            if (!ready) {
+        while (!ready && tries < 3) {
+            kotlinx.coroutines.delay(2500)
+            if (!ready && exo.playbackState == androidx.media3.common.Player.STATE_IDLE) {
                 tries++
                 runCatching {
                     exo.setMediaItem(androidx.media3.common.MediaItem.fromUri(url))
@@ -1577,6 +1580,7 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
         // never resolves on API<29 devices (tierA is gated before any cast/use).
         var childControl: Any? = null; var childSurface: Any? = null; var geoTrans: Any? = null
         var lastGeoScale = -1f; var lastGeoAlpha = -1f; var tierFailed = false; var tierLogged = false
+        var bufW = 0; var bufH = 0   // actual child buffer size, for the geometry src rect
     } }
     // Tier A (modern surface): API 29+ AND the dev toggle on. Anything else = Tier B (today's
     // proven plain-SurfaceView path). The child-layer creation below falls back to B on ANY
@@ -1594,7 +1598,13 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
     // transforms then run on the child via Transaction.setGeometry/setAlpha (API 29), so the
     // buffer NEVER reallocates during the grow (the SurfaceView resize-pop problem).
     // Any failure at any step -> tierFailed -> Tier B for this instance.
-    LaunchedEffect(tierA, measuredSize, ready) {
+    // NOTE (device log 2026-12-12): Transaction.setCrop is API 31+ — on this API 30 box it threw
+    // NoSuchMethodError on EVERY load, so Tier A never actually ran: the failed attempt leaked a
+    // MotionChild layer (the control was built but never stored/released) and rebound the
+    // SurfaceView mid-reveal, every song. setCrop is now SDK-gated (the buffer size alone defines
+    // the extent on API 29/30), the control is stored BEFORE any throwing call so onDispose always
+    // releases it, and creation no longer restarts when `ready` flips (it binds once, here).
+    LaunchedEffect(tierA, measuredSize) {
         if (!tierA || lagState.tierFailed || lagState.childControl != null) return@LaunchedEffect
         val v = surfaceView ?: return@LaunchedEffect
         if (measuredSize.width <= 0 || measuredSize.height <= 0) return@LaunchedEffect
@@ -1603,13 +1613,16 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
             val builder = android.view.SurfaceControl.Builder().setParent(parent).setName("MotionChild")
             @Suppress("PrivateApi")
             val control = builder.javaClass.getMethod("build").invoke(builder) as android.view.SurfaceControl
+            lagState.childControl = control   // store FIRST: any failure below must not leak the layer
             val trans = android.view.SurfaceControl.Transaction()
             trans.setBufferSize(control, measuredSize.width, measuredSize.height)
-            trans.setCrop(control, android.graphics.Rect(0, 0, measuredSize.width, measuredSize.height))
+            if (android.os.Build.VERSION.SDK_INT >= 31)
+                trans.setCrop(control, android.graphics.Rect(0, 0, measuredSize.width, measuredSize.height))
             trans.apply()
             val surf = android.view.Surface::class.java
                 .getConstructor(android.view.SurfaceControl::class.java).newInstance(control)
-            lagState.childControl = control; lagState.childSurface = surf; lagState.geoTrans = trans
+            lagState.childSurface = surf; lagState.geoTrans = trans
+            lagState.bufW = measuredSize.width; lagState.bufH = measuredSize.height
             android.util.Log.i("MOTION", "tier=A child surface created buf=${measuredSize.width}x${measuredSize.height}")
             exo.setVideoSurface(surf as android.view.Surface)
         }.onFailure { e ->
@@ -1624,12 +1637,11 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
             runCatching { (lagState.childControl as? android.view.SurfaceControl)?.release() }
         }
     }
-    // Cold-start re-fit tick: bumped a beat after the first frame so the fit RE-APPLIES once NP's
-    // layout has actually settled. On a cold start the SurfaceView is built before NP has its final
-    // bounds, so the first-after-launch song fit on stale/zero bounds (sat inset) and only corrected
-    // on a later relayout. Later songs were already fine; this makes the first one self-correct.
-    var refitTick by remember(url) { androidx.compose.runtime.mutableIntStateOf(0) }
-    LaunchedEffect(measuredSize, ready, targetSizePx, refitTick) {
+    // Re-fit when the measured bounds settle, when the first frame lands (`ready` in the keys —
+    // that single re-run is the cold-start self-correct), and on target changes during the grow.
+    // The old +300ms/+700ms delayed refit ticks also forced scale changes mid-fade-in (visible
+    // pops); they are gone — this effect alone lands the correction before the reveal completes.
+    LaunchedEffect(measuredSize, ready, targetSizePx) {
         val v = surfaceView ?: return@LaunchedEffect
         if (measuredSize.width <= 0 || measuredSize.height <= 0) return@LaunchedEffect
         v.pivotX = measuredSize.width / 2f; v.pivotY = measuredSize.height / 2f
@@ -1653,24 +1665,6 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
         // Compose-drawn static cover ("motion not keeping up with the zoom"). The view's
         // layout bounds already track the growing Box (fillMaxSize); SurfaceHolder resize
         // callbacks handle buffer resizes on their own. Bind once when the first frame lands.
-    }
-    // Bind exactly once when the first frame lands (NOT on every measuredSize change —
-    // rebinding during the grow made the plane resize in visible pops, "resizes 3x").
-    LaunchedEffect(ready) {
-        if (ready) {
-            // Tier A binds to the child surface (creation effect above binds immediately too;
-            // this covers ready flipping after creation). Tier B/fallback binds the SurfaceView.
-            val childSurf = lagState.childSurface as? android.view.Surface
-            if (tierA && !lagState.tierFailed && childSurf != null) {
-                runCatching { exo.setVideoSurface(childSurf) }
-            } else if (!tierA || lagState.tierFailed) {
-                surfaceView?.let { v -> runCatching { exo.setVideoSurfaceView(v) } }
-            }
-            // Re-fit twice after the first frame: by now NP's layout has settled, so the cold-start
-            // first song's stale-bounds fit gets corrected (steady-state songs already fit right).
-            kotlinx.coroutines.delay(300); refitTick++
-            kotlinx.coroutines.delay(400); refitTick++
-        }
     }
     // The video now FOLLOWS the breathe (scale+translate applied to the SurfaceView's own view below),
     // so it no longer needs to fade out on idle — it stays fully visible and moves with the cover.
@@ -1775,7 +1769,13 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
                         (cx - dw / 2f).toInt(), (cy - dh / 2f).toInt(),
                         (cx + dw / 2f).toInt(), (cy + dh / 2f).toInt())
                     runCatching {
-                        t.setGeometry(ctlA, android.graphics.Rect(0, 0, view.width, view.height), dst, android.view.Surface.ROTATION_0)
+                        // src = the ACTUAL buffer rect, not the view size: the buffer was sized at
+                        // creation (measuredSize then) and never resizes, while view.width tracks the
+                        // growing cover. A src larger than the buffer samples outside it — clamped
+                        // edge pixels smeared along the right/bottom (the screencap flat strips).
+                        val sw = if (lagState.bufW > 0) lagState.bufW else view.width
+                        val sh = if (lagState.bufH > 0) lagState.bufH else view.height
+                        t.setGeometry(ctlA, android.graphics.Rect(0, 0, sw, sh), dst, android.view.Surface.ROTATION_0)
                         t.setAlpha(ctlA, effAlpha)
                         t.apply()
                     }
@@ -1806,11 +1806,15 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
 @Composable
 private fun rememberCoverBitmap(url: String?, size: Int = 512): Bitmap? {
     val ctx = LocalContext.current
-    var bmp by remember(url, size) { mutableStateOf<Bitmap?>(null) }
+    // NOT keyed by url: on a song change the previous cover stays up while the new one loads
+    // (both lava paths crossfade from it — Kawarp internally, Cheap layer-by-layer below).
+    // Keying by url reset to null here, which flashed the backdrop to black on every skip
+    // until the decode landed, then popped the new cover in at full opacity.
+    var bmp by remember { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(url, size) {
         if (url == null) { bmp = null; return@LaunchedEffect }
         val req = ImageRequest.Builder(ctx).data(url).allowHardware(false).size(size).build()
-        bmp = (Coil.imageLoader(ctx).execute(req) as? SuccessResult)?.drawable?.toBitmap()
+        (Coil.imageLoader(ctx).execute(req) as? SuccessResult)?.drawable?.toBitmap()?.let { bmp = it }
     }
     return bmp
 }
@@ -1862,26 +1866,75 @@ private fun rememberBlurredCover(url: String?): androidx.compose.ui.graphics.Ima
 @Composable
 private fun CheapLavaLampBackground(coverUrl: String?, playing: Boolean, reduceMotion: Boolean) {
     val img = rememberBlurredCover(coverUrl)
-    val move = playing && !reduceMotion
+    // Debounce `playing` like the orbs: a skip/buffer gap drops isPlaying for a fraction of a
+    // second, which used to snap the drift to the static pose and then jump back to the live
+    // phase on every song change. Only a sustained pause (>1.5s) actually freezes it.
+    var stablePlaying by remember { mutableStateOf(playing) }
+    LaunchedEffect(playing) {
+        if (playing) stablePlaying = true
+        else { kotlinx.coroutines.delay(1500); if (!playing) stablePlaying = false }
+    }
+    val move = stablePlaying && !reduceMotion
+    // The InfiniteTransition is created UNCONDITIONALLY (outside any null/pause branch) so its
+    // phase never restarts: previously it lived inside `if (img != null)` and the values were
+    // only animated while `move`, so every cover load and pause/resume snapped zoom/drift.
+    // When frozen we read a snapshot taken at freeze time instead of the live phase.
+    val infinite = rememberInfiniteTransition(label = "lava")
+    val zoomT = infinite.animateFloat(1.18f, 1.42f,
+        infiniteRepeatable(tween(19_000, easing = LinearEasing), AnimRepeatMode.Reverse), label = "z")
+    val dxT = infinite.animateFloat(-0.06f, 0.06f,
+        infiniteRepeatable(tween(23_000, easing = LinearEasing), AnimRepeatMode.Reverse), label = "lx")
+    val dyT = infinite.animateFloat(0.06f, -0.06f,
+        infiniteRepeatable(tween(31_000, easing = LinearEasing), AnimRepeatMode.Reverse), label = "ly")
+    var frozen by remember { mutableStateOf(Triple(1.3f, 0f, 0f)) }
+    LaunchedEffect(move) {
+        if (!move) frozen = Triple(zoomT.value, dxT.value, dyT.value)
+    }
+    val zoom = if (move) zoomT.value else frozen.first
+    val dx = if (move) dxT.value else frozen.second
+    val dy = if (move) dyT.value else frozen.third
+    // Cover crossfade: keep the outgoing blurred cover drawn underneath while the incoming one
+    // fades in over ~600ms, instead of swapping at full opacity the frame the decode lands.
+    var shown by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var prev by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    val coverFade = remember { androidx.compose.animation.core.Animatable(1f) }
+    LaunchedEffect(img) {
+        if (img != null && img !== shown) {
+            if (shown != null) {
+                prev = shown
+                coverFade.snapTo(0f)
+                shown = img
+                coverFade.animateTo(1f, tween(600))
+                prev = null
+            } else shown = img
+        }
+    }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        if (img != null) {
-            val infinite = rememberInfiniteTransition(label = "lava")
-            val zoom = if (move) infinite.animateFloat(1.18f, 1.42f,
-                infiniteRepeatable(tween(19_000, easing = LinearEasing), AnimRepeatMode.Reverse), label = "z").value else 1.3f
-            val dx = if (move) infinite.animateFloat(-0.06f, 0.06f,
-                infiniteRepeatable(tween(23_000, easing = LinearEasing), AnimRepeatMode.Reverse), label = "lx").value else 0f
-            val dy = if (move) infinite.animateFloat(0.06f, -0.06f,
-                infiniteRepeatable(tween(31_000, easing = LinearEasing), AnimRepeatMode.Reverse), label = "ly").value else 0f
+        // Both layers share the same drift transform, so the crossfade is a pure colour melt —
+        // the lava doesn't jump position when the cover changes under it.
+        fun Modifier.lavaLayer(alpha: Float) = this.graphicsLayer {
+            scaleX = zoom; scaleY = zoom
+            translationX = size.width * dx; translationY = size.height * dy
+            this.alpha = alpha
+        }
+        prev?.let { old ->
             androidx.compose.foundation.Image(
-                bitmap = img,
+                bitmap = old,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 colorFilter = androidx.compose.ui.graphics.ColorFilter.colorMatrix(
                     androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(1.45f) }),
-                modifier = Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = zoom; scaleY = zoom
-                    translationX = size.width * dx; translationY = size.height * dy
-                },
+                modifier = Modifier.fillMaxSize().lavaLayer(1f),
+            )
+        }
+        shown?.let { cur ->
+            androidx.compose.foundation.Image(
+                bitmap = cur,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                colorFilter = androidx.compose.ui.graphics.ColorFilter.colorMatrix(
+                    androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(1.45f) }),
+                modifier = Modifier.fillMaxSize().lavaLayer(coverFade.value),
             )
         }
         // Darken a little for lyric readability — light enough that the drifting blurred cover is
