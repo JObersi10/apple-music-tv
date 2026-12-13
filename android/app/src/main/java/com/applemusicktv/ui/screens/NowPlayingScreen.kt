@@ -342,7 +342,6 @@ fun NowPlayingScreen(
         ) { mode -> when (mode) {
             2 -> AmbientScreensaver(
                 song = song,
-                motionUrl = if (MOTION_ENABLED && state.motionUrl != null && !state.isInPip && !state.lowPowerMode) state.motionUrl else null,
             ) { screensaverOn = false; lastInteractionMs = System.currentTimeMillis() }
             1 -> FullScreenLyrics(
                 lyrics = state.lyrics,
@@ -1054,14 +1053,14 @@ private fun BoxScope.NextUpToast(progressState: androidx.compose.runtime.State<L
 
 /**
  * Ambient screensaver — the drifting background (rendered behind) plus a now-playing chip
- * bottom-left. When the song has animated (motion) art, that keeps playing here too, so the motion
- * cover follows into the screensaver instead of freezing to the static image. Grabs focus so any
- * key wakes it back to the player.
+ * bottom-left with the STATIC cover. No motion artwork here (user call): it also removes the
+ * second video decoder competing with the player's during the cross-dissolve, and the
+ * unrounded-corner flash the overlay plane showed on first load. Grabs focus so any key
+ * wakes it back to the player.
  */
 @Composable
 private fun AmbientScreensaver(
     song: com.applemusicktv.data.model.Song,
-    motionUrl: String?,
     onWake: () -> Unit,
 ) {
     val fr = remember { FocusRequester() }
@@ -1090,12 +1089,6 @@ private fun AmbientScreensaver(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
-                }
-                // Animated cover on top of the static one — same component the player uses, so it
-                // keeps looping through the screensaver.
-                if (motionUrl != null) {
-                    // onTop: the screensaver dim + static cover would otherwise hide the overlay-plane video.
-                    MotionCover(url = motionUrl, onTop = true, modifier = Modifier.fillMaxSize())   // screensaver stays Tier B
                 }
             }
             Column {
