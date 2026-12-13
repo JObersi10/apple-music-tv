@@ -1854,6 +1854,12 @@ class PlayerViewModel @Inject constructor(
         }
         val standalone = r.full && useStandalone()
         usingStandalone = standalone
+        // Boot-load spinner (user: "no loading bar on boot, only that i gotta wait"): every other
+        // play path sets awaitingSongStart+isLoading, this one never did, so the 10-20s standalone
+        // decrypt showed nothing. Cleared at prepare() below — BUFFERING (playWhenReady) governs
+        // the spinner from there, which also avoids the pos<2s clear condition restored songs miss.
+        awaitingSongStart = r.song.id
+        _state.update { it.copy(isLoading = true) }
         // Generation guard: a skip/play pressed while this async restore is still building must win.
         // playQueueItem/advance bump playGen; if ours is stale when the build finishes, drop it instead
         // of clobbering the skip's in-flight load (old song was becoming audible under the new UI).
@@ -1872,6 +1878,7 @@ class PlayerViewModel @Inject constructor(
             }
             if (src != null) player.setMediaSource(src, r.posMs) else player.setMediaItem(buildMediaItem(r.song, uri), r.posMs)
             player.prepare(); player.play()
+            awaitingSongStart = null
             val nextSong = _state.value.queue.getOrNull(_state.value.queueIndex + 1)
             if (r.full && !standalone && nextSong != null && preloadedForSongId != nextSong.id) {
                 preloadedForSongId = nextSong.id
