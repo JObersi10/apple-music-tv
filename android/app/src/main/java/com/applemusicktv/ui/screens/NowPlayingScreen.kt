@@ -254,21 +254,24 @@ fun NowPlayingScreen(
         // level isn't OFF, and the corner toggle is on. Album-tinted translucent card with a music
         // note in the centre; it holds a STABLE token (never rotates while displayed) so a mid-scan
         // phone isn't invalidated. Opening the ⋯ dialog rotates the token and this updates with it.
-        if (guestEnabled && guestLevel != GuestLevel.OFF && guestCornerQr) {
+        val guestOn = guestEnabled && guestLevel != GuestLevel.OFF && guestCornerQr
+        if (guestOn) {
             LaunchedEffect(Unit) { playerVm.guestQueuePrefs.ensureToken() }
-            val guestToken by playerVm.guestQueuePrefs.token.collectAsState()
+        }
+        val guestToken by playerVm.guestQueuePrefs.token.collectAsState()
+        // Fade IN on enable, OUT on disable/screensaver (600ms). The alpha state lives OUTSIDE
+        // the enabled gate: gating the whole block on guestOn removed the QR from composition
+        // the instant Guest Queue turned off, so the exit tween never ran — it just vanished.
+        // Stay composed while (guestOn || alpha > 0) and drop only once the fade completes.
+        var qrShown by remember { mutableStateOf(false) }
+        LaunchedEffect(guestOn) { if (guestOn) qrShown = true }
+        val qrAlpha by animateFloatAsState(
+            targetValue = if (!guestOn || screensaverOn || !qrShown) 0f else 1f,
+            animationSpec = tween(600), label = "guestQrAlpha",
+        )
+        if ((guestOn || qrAlpha > 0.01f) && guestToken.isNotBlank()) {
             val accent = rememberArtworkPalette(song.artworkUrl(256), seed = song.id).firstOrNull() ?: Color(0xFFFA233B)
-            if (guestToken.isNotBlank()) {
-                // Fade the QR IN when it first appears (not a static pop), and OUT in screensaver.
-                // animateFloatAsState seeds at its first target, so starting from a false "shown"
-                // flag gives a real 0->1 fade on appear instead of popping in at full alpha.
-                var qrShown by remember { mutableStateOf(false) }
-                LaunchedEffect(Unit) { qrShown = true }
-                val qrAlpha by animateFloatAsState(
-                    targetValue = if (screensaverOn || !qrShown) 0f else 1f,
-                    animationSpec = tween(600), label = "guestQrAlpha",
-                )
-                if (qrAlpha > 0.01f) GuestCornerQr(
+            GuestCornerQr(
                     url = "${playerVm.guestServerUrl()}/guest?t=$guestToken",
                     accent = accent,
                     // Top-LEFT corner, sized SHORT so the whole card sits ABOVE the cover's top edge
@@ -276,7 +279,6 @@ fun NowPlayingScreen(
                     modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 6.dp)
                         .graphicsLayer { alpha = qrAlpha },
                 )
-            }
         }
 
         val playFocus = remember { FocusRequester() }
