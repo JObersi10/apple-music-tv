@@ -120,3 +120,15 @@ On a **cold start, the FIRST motion-artwork song** shows **black bars on right+b
 **REAL FIX (device session, MOTIONFIT-verified):** don't gate the fit on `measuredSize`. Use the view's own post-layout width (`v.width`) or the known layout px (`.size(npCoverSz)` → px) as the authoritative size; drop the `measuredSize<=0` early-return (or also fire the effect from the SurfaceView's `addOnLayoutChangeListener`). Then `fit = targetSizePx / realWidth` lands on the first frame. Verify MOTIONFIT prints `vw/target/fit` on the FIRST motion song after a cold start and screencap-diff shows no inset. Also check the 720/2.5Mbps selector isn't the low-res cause once fit is correct.
 
 - **[ ] User device-test:** queue hold-OK pickup/move/drop; motion inset on a fresh song (MOTIONFIT capture); artist open no-scroll + back cursor; Home shelf right padding + smoothness; guest cold tap-to-play; AutoMix loudness during locked fade (headroom); loading spinner during cold decrypt; Sing highlight.
+
+## TODO (later) — Explicit (E) badge on tracks
+Apple exposes `contentRating: "explicit"` on songs, but our `Song` model does NOT carry it (only
+`SongInfo.contentRating` exists, used in Get Info). To show an "E" badge:
+1. Add `contentRating: String? = null` (or `isExplicit: Boolean`) to `data class Song`.
+2. Map it everywhere Song is built: proxy DTO mappers (server returns `attributes.contentRating`)
+   AND the standalone `DirectAppleApi`/`DirectMusicDataSource` mappers. Apple value = "explicit".
+3. Render a small ⅇ/"E" box in track rows: Library songs, Album/Playlist tracklists, Search song
+   rows, the NP QueueRow, and optionally next to the Now Playing title. One shared composable
+   (e.g. `ExplicitBadge`) reused everywhere; gate on `song.contentRating == "explicit"`.
+Cross-cutting (~10 files) but mechanical. Not a DRM signal — explicit tracks only fail on-device
+when the Apple ID has the Explicit-Content restriction ON (separate from the badge).

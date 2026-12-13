@@ -445,6 +445,11 @@ class PlayerViewModel @Inject constructor(
     private var crossfadeSkipSongId: String? = null
     /** Song whose crossfade-window decision has already been logged (see pollProgress). */
     private var cfWindowLoggedForSongId: String? = null
+    /** When the user last pressed skip/next/prev. The Now Playing screen uses this to NOT re-park
+     *  focus on the play button for a user-driven track change (only a natural auto-advance parks). */
+    @Volatile var lastManualNavMs: Long = 0L
+        private set
+
     /** Title of the song whose standalone attempt already failed — retry proxy once, then give up. */
     private var standaloneFailedSongId: String? = null
     /** Title of the song whose PROXY attempt failed to connect — fall back on-device once, then give up. */
@@ -2782,6 +2787,7 @@ class PlayerViewModel @Inject constructor(
      * transition is running OVERRIDES it with an immediate hard cut. AutoMix OFF = a plain hard skip.
      */
     fun next() {
+        lastManualNavMs = System.currentTimeMillis()
         if (!radioActive && autoMixEnabled) {
             if (crossfadeInProgress) {        // second skip while mixing → snap to the incoming track NOW
                 val cf = crossfadeExo
@@ -2858,6 +2864,7 @@ class PlayerViewModel @Inject constructor(
         }
     }
     fun prev() {
+        lastManualNavMs = System.currentTimeMillis()
         logAction("prev radio=$radioActive pos=${player.currentPosition}ms idx=${_state.value.queueIndex}")
         if (radioActive) return   // live radio — no skipping back
         val s = _state.value
@@ -3638,12 +3645,47 @@ class PlayerViewModel @Inject constructor(
                         }
                         if (cfStandalone) {
                             viewModelScope.launch {
-                                val src = buildStandaloneSource(nextSong)
-                                if (src != null) cfExo.setMediaSource(src)
-                                else cfExo.setMediaItem(buildMediaItem(nextSong, repo.streamUrl(nextSong.id)))
-                                if (mixPlan.entryOffsetMs > 0) cfExo.seekTo(mixPlan.entryOffsetMs)
-                                cfExo.prepare()
-                                cfExo.play()
+                                // DRM failsafe for the mix deck (mirrors the main player's onPlayerError
+                                // chain): standalone source → its catalog copy on-device → proxy ONLY if
+                                // reachable. Poking a dead proxy here was the ERROR_CODE_DRM_LICENSE_
+                                // ACQUISITION_FAILED stuck-mix bug when a track couldn't be licensed
+                                // on-device and the server was off.
+                                val src = buildStandaloneSource(nextSong) ?: run {
+                                    val mut = mutPrefs.getMUT()
+                                    val catId = runCatching {
+                                        appleClient.resolveCatalogFor(nextSong.id, mut)
+                                            ?: appleClient.searchCatalogSongId(nextSong.title, nextSong.artistName, mut)
+                                    }.getOrNull()
+                                    if (catId != null) {
+                                        webServer.addLog("AMIX", "mix: on-device source failed for ${nextSong.title} — trying catalog copy $catId")
+                                        buildStandaloneSource(nextSong.copy(id = catId))
+                                    } else null
+                                }
+                                when {
+                                    src != null -> {
+                                        cfExo.setMediaSource(src)
+                                        if (mixPlan.entryOffsetMs > 0) cfExo.seekTo(mixPlan.entryOffsetMs)
+                                        cfExo.prepare(); cfExo.play()
+                                    }
+                                    serverPrefs.serverReachable -> {
+                                        cfExo.setMediaItem(buildMediaItem(nextSong, repo.streamUrl(nextSong.id)))
+                                        if (mixPlan.entryOffsetMs > 0) cfExo.seekTo(mixPlan.entryOffsetMs)
+                                        cfExo.prepare(); cfExo.play()
+                                    }
+                                    else -> {
+                                        // Nothing can play this track on-device and the proxy is down:
+                                        // abort the crossfade (don't touch the proxy, don't fade into a
+                                        // dead deck) and keep the current song playing. Mark the track so
+                                        // the next natural advance plays it through the main path, which
+                                        // has the full retry/skip failsafe.
+                                        webServer.addLog("AMIX", "mix aborted: no on-device source for ${nextSong.title}, server down — current song continues")
+                                        crossfadeSkipSongId = nextSong.id
+                                        crossfadeInProgress = false; crossfadeExo = null
+                                        cfExoErrListener?.let { runCatching { cfExo.removeListener(it) } }; cfExoErrListener = null
+                                        try { cfExo.stop(); cfExo.release() } catch (_: Exception) {}
+                                        _state.update { it.copy(crossfadeActive = false) }
+                                    }
+                                }
                             }
                         }
                         val preFadeQueue = s.queue; val preFadeIdx = s.queueIndex; val preFadeUserQueue = s.userQueue

@@ -599,11 +599,11 @@ fun NowPlayingScreen(
                 LaunchedEffect(song.id) {
                     // Same programmatic-park suppression: a song advancing while idle must
                     // not pop the chrome back just because focus re-parked on play.
-                    // Do NOT steal focus during an AutoMix/crossfade flip: the display flips to the
-                    // incoming track at the mix midpoint while the user may be mid-interaction (e.g.
-                    // inside the Sing slider or on the seek bar), and yanking focus to play interrupts
-                    // them. Only re-park on a genuine, non-crossfade advance.
-                    if (!state.crossfadeActive) {
+                    // Do NOT steal focus for a USER-driven track change (skip / next / prev / mix-now)
+                    // or a crossfade flip: the user is already interacting (on Next, the switcher, the
+                    // Sing slider, the seek bar) and yanking focus to play interrupts them. Only a
+                    // genuine natural auto-advance (no recent manual nav, no crossfade) re-parks.
+                    if (!state.crossfadeActive && System.currentTimeMillis() - playerVm.lastManualNavMs > 2500) {
                         parkSuppressWakeUntilMs = System.currentTimeMillis() + 1500
                         try { playFocus.requestFocus() } catch (_: Exception) {}
                     }

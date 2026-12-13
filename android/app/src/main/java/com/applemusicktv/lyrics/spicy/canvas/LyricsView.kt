@@ -216,8 +216,31 @@ fun LyricsView(
     }
 
     val lyricsKeyHandler: (androidx.compose.ui.input.key.KeyEvent) -> Boolean = handler@{ ev ->
-        if (isStatic || selectableUpdated.isEmpty()) return@handler false
         if (ev.type != KeyEventType.KeyDown) return@handler false
+        // Unsynced (static) lyrics have no per-line timing, so there are no selectable lines — but the
+        // user still wants to scroll through them BY HAND with the D-pad (read ahead / back) instead of
+        // only auto-following the song. Drive the same scroll path touch drag uses; onDragStart sets
+        // isUserScrolling so the auto-glide yields. Up at the very top hands focus back out.
+        if (isStatic) {
+            val step = 240f
+            return@handler when (ev.key) {
+                Key.DirectionDown -> { scrollManager.onDragStart(); scrollManager.onDrag(-step, contentHeightForDrag[0]); wake.trySend(Unit); true }
+                Key.DirectionUp -> {
+                    if (scrollManager.animScrollY >= -1f) {
+                        escapeFocus?.let { runCatching { it.requestFocus() } }; true
+                    } else { scrollManager.onDragStart(); scrollManager.onDrag(step, contentHeightForDrag[0]); wake.trySend(Unit); true }
+                }
+                Key.DirectionLeft -> {
+                    if (!focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Left)) {
+                        escapeFocus?.let { runCatching { it.requestFocus() } }
+                    }
+                    true
+                }
+                Key.DirectionRight -> true
+                else -> false
+            }
+        }
+        if (selectableUpdated.isEmpty()) return@handler false
         when (ev.key) {
             Key.DirectionDown -> { moveSelection(+1); wake.trySend(Unit); true }
             Key.DirectionUp -> {
