@@ -627,7 +627,7 @@ fun NowPlayingScreen(
                 // stack ("mixing pill pushes up everything"). Fixed = zero layout shift; cover and
                 // controls stay put, the pill just appears in the gap already there.
                 Box(
-                    Modifier.fillMaxWidth().height(22.dp),
+                    Modifier.fillMaxWidth().height(26.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (mixingFade > 0.01f) {
@@ -3504,7 +3504,14 @@ private fun MixingPill(reduceMotion: Boolean, fade: Float = 1f) {
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         com.applemusicktv.ui.components.Icon(Glyph.WAND_RAYS, size = 14.dp, color = Color.White)
-        Text("Mixing", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+        // Explicit line height + font padding kept on: the default line-height trim clipped
+        // the "g" descender inside the fixed slot (user-validated). 12sp text in a 26dp slot
+        // with 5dp vertical padding now has headroom on both sides.
+        Text(
+            "Mixing", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
+            lineHeight = 16.sp,
+            style = androidx.compose.ui.text.TextStyle(platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = true)),
+        )
     }
 }
 
