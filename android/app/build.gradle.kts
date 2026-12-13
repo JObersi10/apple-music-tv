@@ -117,7 +117,7 @@ dependencies {
 
     // TV
     implementation("androidx.tv:tv-foundation:1.0.0")
-    implementation("androidx.tv:tv-material:1.0.0")
+    implementation("androidx.tv:tv-material:1.1.0")
 
     // Compose
     implementation("androidx.compose.ui:ui")
