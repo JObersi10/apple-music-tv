@@ -24,12 +24,17 @@
 ## Features
 
 - **Listen Now, Browse, Library, Search** — Apple's real editorial shelves, laid out for a remote.
-- **Now Playing** with a live album-colour background and **word-by-word synced lyrics** — plus **translation** and **pronunciation** (romaji / pinyin, downloadable kanji pack) in your language.
-- **Artist pages, playlists, albums** — full catalog navigation.
+- **Now Playing** with a live, beat-reactive album-colour background, **motion album art**, and **word-by-word synced lyrics** — plus **translation** and **pronunciation** (romaji / pinyin, downloadable kanji pack) in your language.
+- **Apple Music Sing** — attenuate the lead vocal so you can sing along, with an adjustable amount (and an optional "only while a line is sung" mode).
+- **AutoMix** — beat-matched, tempo-locked crossfades between tracks, like a DJ set.
+- **Radio tab** — Apple Music radio shelves plus a keyless internet-radio directory, with **Shazam** song ID for whatever's playing.
+- **Artist pages, playlists, albums** — full catalog navigation with an immersive artist hero.
 - **Music videos** and **radio / stations** — all playable.
 - **Uploaded & iTunes-Match songs** from your own library play too.
-- **Game controller support** — map tabs, transport and the menu to a gamepad, with optional **rumble to the bass**.
+- **Guest queue** — friends scan a QR with their phone to add or reorder songs, with TV-side permission levels.
+- **Game controller support** — map tabs, transport and the menu to a gamepad, with optional **rumble to the bass**. Also installs and works on **phones / tablets** (touch).
 - **Background playback**, Picture-in-Picture, and an ambient **screensaver**.
+- **In-app updates** — checks GitHub Releases and updates itself (stable or beta channel).
 - **Runs standalone on the TV** — a pure-Kotlin Widevine pipeline decrypts each song on-device, no computer required. An optional PC proxy server is also supported, with **automatic rediscovery** (mDNS) when its address changes.
 
 ---
