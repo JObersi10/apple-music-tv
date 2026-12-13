@@ -154,6 +154,8 @@ class InAppWebServer @Inject constructor(
         appScope = scope
         // Stream network-request lines live too, so :8081 and the web page show ALL logs, not just app logs.
         NetworkLog.listener = { line -> broadcastLive(line) }
+        // Let any class log to this stream without injecting the server (nav, data loads, lyrics source…).
+        com.applemusicktv.data.AppLog.sink = { level, msg -> addLog(level, msg) }
         job = scope.launch(Dispatchers.IO) {
             val server = try { createListenerSocket() } catch (_: Exception) { return@launch }
             while (isActive) {

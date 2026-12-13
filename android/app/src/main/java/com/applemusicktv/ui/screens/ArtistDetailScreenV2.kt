@@ -5,6 +5,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
@@ -98,6 +99,11 @@ fun ArtistDetailScreenV2(
         }
     }
     var heroFocusSettled by remember { mutableStateOf(false) }
+    // Suppress the hero's bring-into-view until the user ACTUALLY presses a key — not just for 2
+    // frames. The initial Play focus fires a bring-into-view, but so does the LATE relayout when the
+    // backdrop image + Top Songs load a beat later; the old 2-frame flip let that late scroll through,
+    // yanking the artist name to the top right after the page looked correct. Pinned until first input.
+    var userInteracted by remember { mutableStateOf(false) }
     // Only auto-grab Play on FIRST entry to this back-stack entry. On return from a child
     // artist page, re-grabbing Play yanked the cursor to the top even though the scroll
     // position restored — user wants the cursor back at their last spot. Saveable so the
@@ -181,14 +187,17 @@ fun ArtistDetailScreenV2(
         }
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize()
+            // First real key press (bubbles up from the focused Play/song) = the user is now driving;
+            // re-enable bring-into-view so UP back to the hero / DOWN into songs scrolls normally.
+            .onKeyEvent { ev -> if (ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) userInteracted = true; false },
         contentPadding = PaddingValues(bottom = 80.dp),
     ) {
         // Hero item is now transparent — the backdrop above shows through it; this just holds the
         // name + genres + Play/Shuffle/Station controls at the bottom.
         item {
             CompositionLocalProvider(
-                LocalBringIntoViewSpec provides if (heroFocusSettled) defaultBringIntoView else noBringIntoView,
+                LocalBringIntoViewSpec provides if (userInteracted) defaultBringIntoView else noBringIntoView,
             ) {
             Box(Modifier.fillMaxWidth().height(heroItemH)) {
                 Column(

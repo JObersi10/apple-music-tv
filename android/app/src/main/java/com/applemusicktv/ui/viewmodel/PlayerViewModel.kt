@@ -3126,6 +3126,7 @@ class PlayerViewModel @Inject constructor(
                 val src = lyricsSourceCache[songId]
                 if (lines.isNotEmpty()) {
                     val fx = footerCache[songId]
+                    com.applemusicktv.data.AppLog.log("LYRICS", "loaded ${lines.size} lines src=${src ?: "?"} synced=${lines.any { it.startMs > 0 }} for \"${song?.title ?: songId}\"")
                     _state.update { it.copy(lyrics = lines, lyricsLoaded = true, lyricsCredits = creditsCache[songId] ?: emptyList(), lyricsOrigin = fx?.origin, lyricsMaker = fx?.maker, lyricsUploader = fx?.uploader) }
                     if (_state.value.translateLyrics) fetchTranslation(songId)
                     prefetchNextLyrics(songId)
@@ -3134,6 +3135,7 @@ class PlayerViewModel @Inject constructor(
                 // Empty. Confirmed all-miss → show the message now. Otherwise cooldown + retry.
                 val confirmedNone = src == "none"
                 if (confirmedNone || attempt >= 3) {
+                    com.applemusicktv.data.AppLog.log("LYRICS", "no lyrics (src=${src ?: "null"}, attempt=$attempt) for \"${song?.title ?: songId}\"")
                     _state.update { it.copy(lyrics = emptyList(), lyricsLoaded = true) }
                     prefetchNextLyrics(songId)
                     return@launch
