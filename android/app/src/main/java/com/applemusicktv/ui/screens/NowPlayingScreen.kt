@@ -1095,7 +1095,7 @@ private fun AmbientScreensaver(
                 // keeps looping through the screensaver.
                 if (motionUrl != null) {
                     // onTop: the screensaver dim + static cover would otherwise hide the overlay-plane video.
-                    MotionCover(url = motionUrl, modernSurface = state.motionModernSurface, onTop = true, modifier = Modifier.fillMaxSize())
+                    MotionCover(url = motionUrl, onTop = true, modifier = Modifier.fillMaxSize())   // screensaver stays Tier B
                 }
             }
             Column {
@@ -1474,7 +1474,6 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
                 .setMaxVideoSize(720, 720)
                 .setMaxVideoBitrate(2_500_000)
                 .setMaxVideoFrameRate(30)
-                .setEnableDecoderFallback(true)
                 .build()
         }
         androidx.media3.exoplayer.ExoPlayer.Builder(context).setTrackSelector(selector)
@@ -1776,7 +1775,7 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
                         (cx - dw / 2f).toInt(), (cy - dh / 2f).toInt(),
                         (cx + dw / 2f).toInt(), (cy + dh / 2f).toInt())
                     runCatching {
-                        t.setGeometry(ctlA, android.graphics.Rect(0, 0, view.width, view.height), dst, android.view.SurfaceControl.ROTATION_0)
+                        t.setGeometry(ctlA, android.graphics.Rect(0, 0, view.width, view.height), dst, android.view.Surface.ROTATION_0)
                         t.setAlpha(ctlA, effAlpha)
                         t.apply()
                     }

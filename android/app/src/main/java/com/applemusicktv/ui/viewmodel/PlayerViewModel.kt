@@ -221,6 +221,7 @@ data class PlayerState(
     /** Accessibility: freeze/minimise background motion. */
     val reduceMotion: Boolean = false,
     val singEnabled:  Boolean = false,
+    val motionModernSurface: Boolean = true,
     /** Sing attenuation strength: 0.6 Light · 0.85 Medium · 1.0 Strong (mirrors the processor's static mix). */
     val singMix:      Float   = 0.85f,
     /** Low Power Mode: cheaper background rendering (also forces motion art off). */
@@ -275,6 +276,7 @@ class PlayerViewModel @Inject constructor(
     private val standalonePrefs: com.applemusicktv.data.StandalonePreferences,
     private val playReportingPrefs: com.applemusicktv.data.PlayReportingPreferences,
     private val cachePrefs: com.applemusicktv.data.CachePreferences,
+    private val motionSurfacePrefs: com.applemusicktv.data.MotionSurfacePreferences,
     private val webServer: InAppWebServer,
     private val guestPrefs: com.applemusicktv.data.GuestQueuePreferences,
     val beatAnalyzer: BeatAnalyzer,
@@ -698,6 +700,9 @@ class PlayerViewModel @Inject constructor(
             crossfadePrefs.durationMs.collect { crossfadeDurationMs = it }
         }
         viewModelScope.launch {
+            motionSurfacePrefs.enabled.collect { on -> _state.update { it.copy(motionModernSurface = on) } }
+        }
+        viewModelScope.launch {
             autoMixPrefs.enabled.collect { on ->
                 autoMixEnabled = on
                 _state.update { it.copy(autoMixEnabled = on) }
@@ -743,6 +748,9 @@ class PlayerViewModel @Inject constructor(
     }
 
     /** Apple-Music-Sing: centre vocal-band attenuation. Auto-off in Low Power. */
+    /** Motion-artwork renderer tier toggle (Dev → Playback): SurfaceControl child layer vs plain SurfaceView. */
+    fun setMotionModernSurface(on: Boolean) { motionSurfacePrefs.setEnabled(on) }
+
     fun toggleSing() {
         val n = !_state.value.singEnabled
         prefs.edit().putBoolean("sing_enabled", n).apply()
