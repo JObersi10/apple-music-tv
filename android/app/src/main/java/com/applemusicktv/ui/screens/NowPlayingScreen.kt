@@ -1455,6 +1455,11 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
     // re-apply pivot/scale/outline/surface-binding once it settles (and on first frame).
     var measuredSize by remember(url) { mutableStateOf(IntSize.Zero) }
     var surfaceView by remember(url) { mutableStateOf<android.view.SurfaceView?>(null) }
+    // Native video size (set by onVideoSizeChanged below): the codec negotiates child-surface
+    // buffers at THIS size (486²), overriding our creation-time setBufferSize — so the Tier-A
+    // geometry src must use it, not bufW. Declared before `exo` so the listener can write it.
+    var videoW by remember(url) { androidx.compose.runtime.mutableIntStateOf(0) }
+    var videoH by remember(url) { androidx.compose.runtime.mutableIntStateOf(0) }
 
     val exo = remember(url) {
         // Now rendered to a SurfaceView (hardware overlay plane — nearly free on the GPU), so we can
@@ -1499,10 +1504,9 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
                     android.util.Log.i("MOTION", "firstFrame url=${url.takeLast(24)}")
                     ready = true
                 }
-                // DIAGNOSTIC (border hunt): log native video size — screencap shows content
-                // anchored top-left, ~13px short on right/bottom inside the cover.
                 override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                     android.util.Log.i("MOTION", "videoSize=${videoSize.width}x${videoSize.height} prh=${videoSize.pixelWidthHeightRatio}")
+                    videoW = videoSize.width; videoH = videoSize.height
                 }
             })
             prepare()
@@ -1580,6 +1584,7 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
         var childControl: Any? = null; var childSurface: Any? = null; var geoTrans: Any? = null
         var lastGeoScale = -1f; var lastGeoAlpha = -1f; var tierFailed = false; var tierLogged = false
         var bufW = 0; var bufH = 0   // actual child buffer size, for the geometry src rect
+        var lastGeoSrcW = -1; var lastGeoSrcH = -1
     } }
     // Tier A (modern surface): API 29+ AND the dev toggle on. Anything else = Tier B (today's
     // proven plain-SurfaceView path). The child-layer creation below falls back to B on ANY
@@ -1759,8 +1764,16 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
                 // src = full buffer, dst = centred rect scaled by the same breathe factor the
                 // static cover uses — identical values, no Compose/GPU involvement per frame.
                 val bs = breatheScale
+                // src dims: REAL video size once known (codec buffers are video-sized, SF dump
+                // proven: 486² buffers under a 539² creation size), else creation buffer size.
+                // A src larger than the buffer sampled outside it and composited BLACK — the
+                // cold-boot black cover (first frame renders, alpha=1, layer bounds correct,
+                // picture absent) whenever creation measuredSize exceeded the video size.
+                val sw = if (videoW > 0) videoW else if (lagState.bufW > 0) lagState.bufW else view.width
+                val sh = if (videoH > 0) videoH else if (lagState.bufH > 0) lagState.bufH else view.height
                 if (kotlin.math.abs(bs - lagState.lastGeoScale) > 0.0005f ||
-                    kotlin.math.abs(effAlpha - lagState.lastGeoAlpha) > 0.004f) {
+                    kotlin.math.abs(effAlpha - lagState.lastGeoAlpha) > 0.004f ||
+                    sw != lagState.lastGeoSrcW || sh != lagState.lastGeoSrcH) {
                     val t = lagState.geoTrans as android.view.SurfaceControl.Transaction
                     val vw = view.width.toFloat(); val vh = view.height.toFloat()
                     val dw = vw * bs; val dh = vh * bs; val cx = vw / 2f; val cy = vh / 2f
@@ -1768,17 +1781,12 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
                         (cx - dw / 2f).toInt(), (cy - dh / 2f).toInt(),
                         (cx + dw / 2f).toInt(), (cy + dh / 2f).toInt())
                     runCatching {
-                        // src = the ACTUAL buffer rect, not the view size: the buffer was sized at
-                        // creation (measuredSize then) and never resizes, while view.width tracks the
-                        // growing cover. A src larger than the buffer samples outside it — clamped
-                        // edge pixels smeared along the right/bottom (the screencap flat strips).
-                        val sw = if (lagState.bufW > 0) lagState.bufW else view.width
-                        val sh = if (lagState.bufH > 0) lagState.bufH else view.height
                         t.setGeometry(ctlA, android.graphics.Rect(0, 0, sw, sh), dst, android.view.Surface.ROTATION_0)
                         t.setAlpha(ctlA, effAlpha)
                         t.apply()
                     }
                     lagState.lastGeoScale = bs; lagState.lastGeoAlpha = effAlpha
+                    lagState.lastGeoSrcW = sw; lagState.lastGeoSrcH = sh
                 }
                 view.scaleX = 1f; view.scaleY = 1f; view.alpha = 1f
                 lagState.curScale = bs
