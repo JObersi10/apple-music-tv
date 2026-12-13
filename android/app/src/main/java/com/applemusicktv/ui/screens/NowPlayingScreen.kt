@@ -1492,7 +1492,13 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
                 // ready tracks an ACTUAL rendered frame, not buffer state. A buffered-but-not-yet-
                 // drawn surface is exactly when the green YUV frame shows, so gating the fade on
                 // onRenderedFirstFrame (not STATE_READY) means alpha never reveals a green surface.
-                override fun onRenderedFirstFrame() { ready = true }
+                override fun onRenderedFirstFrame() {
+                    // Boot-black diagnosis: timestamp against "child surface created" /
+                    // "surfaceChanged" in logcat tells whether the first frame landed
+                    // before/after the Tier-A surface switch (and how long black lasts).
+                    android.util.Log.i("MOTION", "firstFrame url=${url.takeLast(24)}")
+                    ready = true
+                }
                 // DIAGNOSTIC (border hunt): log native video size — screencap shows content
                 // anchored top-left, ~13px short on right/bottom inside the cover.
                 override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
