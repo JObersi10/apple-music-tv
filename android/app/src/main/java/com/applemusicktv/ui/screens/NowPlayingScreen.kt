@@ -502,11 +502,11 @@ fun NowPlayingScreen(
                                 .build(),
                             contentDescription = shownNpSong.title,
                             contentScale = ContentScale.Crop,
-                            // scale 1.02 overscans the image a hair past the Box edges so the dark Box
-                            // background (0xFF1A1A2E) can't show as a 1px black rim at the clip's AA edge.
-                            // The Box's clip trims the overflow. Same reason the motion video overscans.
+                            // No overscan scale: match the album-detail framing (Crop at 1.0).
+                            // The old 1.02 graphicsLayer made NP art visibly more zoomed-in
+                            // than the same artwork on AlbumDetail (user-validated).
                             modifier = Modifier.fillMaxSize()
-                                .graphicsLayer { alpha = npContentFade.value; scaleX = 1.02f; scaleY = 1.02f },
+                                .graphicsLayer { alpha = npContentFade.value },
                         )
                     }
                     // DIAGNOSTIC: motion artwork spins up a SECOND ExoPlayer/video
@@ -532,7 +532,7 @@ fun NowPlayingScreen(
                         // layout size, so a fixed zoom ratio left a ~31px static frame around the
                         // video. MotionCover divides by its ACTUAL measured width instead.
                         // SIMPLER sizing (fixes cold-start bars + low-res): route through the robust
-                        // screensaver path (targetSizePx = 0 → setSizeFromLayout + crop-fill + fixed 1.02
+                        // screensaver path (targetSizePx = 0 → setSizeFromLayout + crop-fill + 1.0 base (album framing)
                         // overscan clipped to the box) and size the view to the GROWING cover (coverSz).
                         // Resizing then comes from normal layout — the SurfaceHolder follows the view and the
                         // renderer crop-fills — with NO measured-width division (that division was 0 on cold
@@ -1561,12 +1561,12 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
     // Re-apply sizing when the measured bounds settle (and when the first frame lands, which
     // is when the surface actually gets its real size): centre pivot, breathe scale, outline
     // invalidation (rounded corners are computed from v.width/v.height), layout + rebind.
-    val breatheScale = 1.02f * (1f + 0.01f * idle)
+    val breatheScale = (1f + 0.01f * idle)   // base 1.0 = album framing; idle factor mirrors the cover Box layer
     // Previous idle value/timestamp for the velocity-lead compensation in update{} below.
     // Plain fields (not snapshot state): written every frame from a non-composition lambda.
     // curScale feeds the outline provider so the VISIBLE (scaled) rect lands exactly on the
     // cover Box bounds — without the inset, a >1 plane's corners poke past the rounded clip.
-    val lagState = remember(url) { object { var prev = -1f; var tMs = 0L; var curScale = 1.02f; var logCount = 0 } }
+    val lagState = remember(url) { object { var prev = -1f; var tMs = 0L; var curScale = 1f; var logCount = 0 } }
     // Cold-start re-fit tick: bumped a beat after the first frame so the fit RE-APPLIES once NP's
     // layout has actually settled. On a cold start the SurfaceView is built before NP has its final
     // bounds, so the first-after-launch song fit on stale/zero bounds (sat inset) and only corrected
