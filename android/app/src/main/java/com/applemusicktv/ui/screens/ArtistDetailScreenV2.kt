@@ -101,6 +101,9 @@ fun ArtistDetailScreenV2(
     // press triggers already sees it true. (The provided-spec swap lagged a frame, so the first Down
     // moved the cursor but not the list — "had to press down twice".)
     var userInteracted by remember { mutableStateOf(false) }
+    // Last D-pad vertical direction (+1 Down / -1 Up): gates the hero-exit snap so focus
+    // leaving UP toward the nav bar doesn't yank the list down to the songs.
+    var lastKeyDirection by remember { mutableIntStateOf(0) }
     val lockSpec = remember(defaultBringIntoView) {
         object : BringIntoViewSpec {
             override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float =
@@ -199,7 +202,16 @@ fun ArtistDetailScreenV2(
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize()
-            .onPreviewKeyEvent { ev -> if (ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) userInteracted = true; false },
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) {
+                    userInteracted = true
+                    when (ev.key) {
+                        androidx.compose.ui.input.key.Key.DirectionDown -> lastKeyDirection = 1
+                        androidx.compose.ui.input.key.Key.DirectionUp -> lastKeyDirection = -1
+                    }
+                }
+                false
+            },
         contentPadding = PaddingValues(bottom = 80.dp),
     ) {
         // Hero item is now transparent — the backdrop above shows through it; this just holds the
@@ -213,7 +225,24 @@ fun ArtistDetailScreenV2(
                 // whole hero is restored. Default bring-into-view only scrolls enough to reveal Play,
                 // leaving the hero half-cut ("doesn't go back to how it was"). Only after first input,
                 // so the entry focus (list already at 0) is a no-op.
-                .onFocusChanged { if (it.hasFocus && userInteracted) scope.launch { listState.animateScrollToItem(0) } }) {
+                .onFocusChanged {
+                    // Snap BOTH ways, DELAYED two frames (user: going back up, "it doesn't move the
+                    // artist title all the way down to reveal the background"): focus back UP here
+                    // -> full hero restored, title+controls back at the very bottom (item 0 at top);
+                    // focus DOWN out of the hero (last key Down, so nav-ward exits don't count) ->
+                    // list fully up, Top Songs at the very top (item 1 at top). The 2-frame delay
+                    // matters: same-frame bring-into-view scrolls minimally to the newly focused
+                    // element and CANCELS a same-frame animateScrollToItem, landing partway —
+                    // letting it finish first, then animating to the snap target, always lands fully.
+                    if (!userInteracted) return@onFocusChanged
+                    if (it.hasFocus) scope.launch {
+                        withFrameNanos {}; withFrameNanos {}
+                        listState.animateScrollToItem(0)
+                    } else if (lastKeyDirection > 0) scope.launch {
+                        withFrameNanos {}; withFrameNanos {}
+                        listState.animateScrollToItem(1, 0)
+                    }
+                }) {
                 Column(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 48.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
