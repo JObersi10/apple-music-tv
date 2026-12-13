@@ -316,6 +316,10 @@ fun NowPlayingScreen(
         // re-trigger the fetch so motion art appears in the screensaver instead of staying static.
         LaunchedEffect(screensaverOn, state.currentSong?.id) {
             if (screensaverOn) playerVm.ensureMotionLoaded()
+            // Safety net: a restored song can reach NP with motionUrl still null (restore-paused
+            // viewing never hit a play path). This effect is keyed on song id → one attempt
+            // per song, no loop.
+            if (state.motionUrl == null && state.motionUrlTall == null) playerVm.ensureMotionLoaded()
         }
         // (screensaverOn / lastInteractionMs are declared above so the backdrop can read them.)
         LaunchedEffect(state.screensaverTimeoutMin, state.isPlaying) {
@@ -465,10 +469,6 @@ fun NowPlayingScreen(
                 Box(
                     modifier = Modifier
                         .size(coverSz)
-                        // GROW about the Box's own centre (pivot defaults to centre). The MotionCover
-                        // SurfaceView applies this same scale about its own centre, so video + static
-                        // cover stay locked together through the breathe.
-                        .graphicsLayer { val s = 1f + 0.01f * coverGrow; scaleX = s; scaleY = s }  // subtle few-px breathe on top of the size lerp
                         .clip(RoundedCornerShape(if (state.artworkRounded) 18.dp else 0.dp))
                         .background(Color(0xFF1A1A2E)),
                 ) {
@@ -537,19 +537,35 @@ fun NowPlayingScreen(
                         // Resizing then comes from normal layout — the SurfaceHolder follows the view and the
                         // renderer crop-fills — with NO measured-width division (that division was 0 on cold
                         // start → the video sat native-size top-left = right/bottom black bars + low-res).
-                        MotionCover(url = motion, idle = coverGrow, targetSizePx = 0f, cornerRadius = if (state.artworkRounded) 18.dp else 0.dp, modifier = Modifier.align(Alignment.Center).size(coverSz))
+                        // Layout size tracks the static cover (coverSz) so the plane is always locked
+                        // exactly on it (perfect alignment, fills in both regular + idle). The buffer is
+                        // pinned to a FIXED size (idle max) via setFixedSize, so it never reallocates
+                        // during the grow — SurfaceFlinger just scales that one buffer to the view bounds
+                        // (smooth, no jump, worst-case cold load included). No per-frame refit.
+                        // The animated coverSz already drives the grow for both layers. Keep the
+                        // SurfaceView and static artwork at identical layout bounds; a separate
+                        // 1% view/graphics transform left thin black strips on the right and bottom
+                        // on Fire TV even though both were nominally scaled by the same factor.
+                        MotionCover(url = motion, idle = 0f, targetSizePx = 0f, fixedBufferDp = npCoverIdleSz, cornerRadius = if (state.artworkRounded) 18.dp else 0.dp, modifier = Modifier.align(Alignment.Center).size(coverSz))
                     }
                 }
                 // Apple Music Sing intensity: VERTICAL slider immediately right of the cover
                 // (chrome mode only; fades with chrome, leaves composition near idle).
-                if (state.singEnabled && idle < 0.5f) {
+                // Keep the pill COMPOSED whenever Sing is on (not gated on idle) — a node that
+                // blinks in/out with the chrome can never reliably receive D-pad focus. It just
+                // fades via alpha; it's marked non-focusable while invisible (focusEligible).
+                if (state.singEnabled) {
                     SingAmountSlider(
                         singMix = state.singMix,
                         onChange = { playerVm.setSingMix(it) },
                         exitFocus = playFocus,
                         focusRequester = singFocus,
+                        downFocus = moreFocus,
+                        focusEligible = chromeAlpha > 0.05f,
+                        // Fade with the chrome AND with the song-change transition (npContentFade), so
+                        // the pill fades out during a crossfade/AutoMix flip like the cover + title.
                         modifier = Modifier.align(Alignment.CenterEnd).offset(x = 48.dp)
-                            .graphicsLayer { alpha = chromeAlpha },
+                            .graphicsLayer { alpha = chromeAlpha * npContentFade.value },
                     )
                 }
                 }
@@ -585,7 +601,8 @@ fun NowPlayingScreen(
                         onClick = { playerVm.logAction("MENU options open"); showOptionsMenu = true; showSleepSubmenu = false },
                         shape = RoundedCornerShape(50),
                         containerColor = Color(0x1AFFFFFF), focusedColor = Color(0x33FFFFFF),
-                        modifier = Modifier.align(Alignment.CenterEnd).focusRequester(moreFocus).size(32.dp).graphicsLayer { alpha = chromeAlpha },
+                        modifier = Modifier.align(Alignment.CenterEnd).focusRequester(moreFocus).size(32.dp).graphicsLayer { alpha = chromeAlpha }
+                            .focusProperties { if (state.singEnabled && idle < 0.5f) up = singFocus },
                     ) { Box(Modifier.fillMaxSize(), Alignment.Center) {
                         androidx.compose.foundation.Canvas(Modifier.size(18.dp)) {
                             val r = size.minDimension * 0.07f
@@ -664,8 +681,10 @@ fun NowPlayingScreen(
                         // Explicit route INTO the Sing slider (it's a tiny target beside the cover that
                         // spatial focus search never selects). Only when Sing is on + the slider is
                         // actually composed (chrome shown), else Up keeps its default behaviour.
+                        // Focus chain to reach Sing: Play --Up--> ⋯ --Up--> Sing (user: Up from play
+                        // must NOT jump straight to vocals). Only while Sing is on + chrome shown.
                         modifier = Modifier.focusRequester(playFocus)
-                            .focusProperties { if (state.singEnabled && idle < 0.5f) up = singFocus },
+                            .focusProperties { if (state.singEnabled && idle < 0.5f) up = moreFocus },
                     )
                     TransportButton(TransportIcon.Next, onClick = playerVm::next,
                         modifier = Modifier.focusRequester(nextBtnFocus)
@@ -760,7 +779,9 @@ fun NowPlayingScreen(
                             val h = (p.height * chromeAlpha).toInt().coerceAtLeast(0)
                             layout(p.width, h) { p.place(0, 0) }
                         }
-                        .graphicsLayer { alpha = chromeAlpha },
+                        // Fade + slide DOWN as the chrome hides (was collapsing upward, which read as
+                        // "fading up"). translationY is a draw transform so it won't clip at the edges.
+                        .graphicsLayer { alpha = chromeAlpha; translationY = (1f - chromeAlpha) * 20.dp.toPx() },
                 ) {
                     PlayerProgressBar(
                         progressState = smoothProgress,
@@ -1276,6 +1297,8 @@ private fun SingAmountSlider(
     modifier: Modifier = Modifier,
     exitFocus: FocusRequester? = null,
     focusRequester: FocusRequester? = null,
+    downFocus: FocusRequester? = null,
+    focusEligible: Boolean = true,
 ) {
     // Vertical pill (36x110dp) sitting right of the cover: red fill from the bottom,
     // white thumb at the current value, mic glyph on top, percent at the bottom.
@@ -1292,27 +1315,49 @@ private fun SingAmountSlider(
         editing = false
         if (exitFocus != null) runCatching { exitFocus.requestFocus() } else focusManager.clearFocus()
     }
-    // Focus must READ even at high mix: the red fill is opaque and covers most of the pill,
-    // so a background wash alone is invisible (user bug 2026-12-11: "when sing is highlighted
-    // it wont lighten up"). Scale + a thicker border carry the highlight regardless of fill.
-    val sliderScale by animateFloatAsState(if (focused) 1.12f else 1f, androidx.compose.animation.core.tween(160), label = "singSliderScale")
-    Box(modifier = modifier.size(36.dp, 110.dp)
-        .graphicsLayer { scaleX = sliderScale; scaleY = sliderScale }) {
+    // Keep the selected state readable without washing out the color, like the seek bar's
+    // restrained white overlay. Do not scale the whole pill while it sits beside the cover.
+    val highlighted = focused
+    Surface(
+        onClick = { if (editing) confirm() else editing = true },
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(18.dp)),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = Color.Transparent,
+            focusedContainerColor = Color.Transparent,
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(BorderStroke(0.dp, Color.Transparent)),
+            focusedBorder = Border(BorderStroke(0.dp, Color.Transparent)),
+        ),
+        modifier = modifier.size(36.dp, 110.dp)
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .focusProperties { canFocus = focusEligible; if (downFocus != null) down = downFocus }
+            // Key handling belongs on the Surface focus target. A handler on the visual child
+            // does not receive keys when TV Surface owns focus.
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (event.key) {
+                    // Center/Enter is handled by Surface.onClick exactly once.
+                    Key.DirectionUp -> if (editing) { onChange((value + 0.1f).coerceIn(0f, 1f)); true } else false
+                    Key.DirectionDown -> if (editing) { onChange((value - 0.1f).coerceIn(0f, 1f)); true } else false
+                    Key.Back -> if (editing) { editing = false; true } else { confirm(); true }
+                    else -> false
+                }
+            }
+            // Same TV Surface focus target and observer pattern as PlayerProgressBar.
+            .onFocusChanged {
+                android.util.Log.d("NowPlayingFocus", "SING focused=${it.isFocused} hasFocus=${it.hasFocus}")
+                focused = it.isFocused; if (!it.isFocused) editing = false
+            },
+    ) {
     Box(
         modifier = Modifier.fillMaxSize()
             .clip(RoundedCornerShape(18.dp))
             // Resting base is DARK (like the other transport controls); the focus highlight is an
             // OVERLAY drawn LAST so it reads over the fill at any level.
-            .background(if (editing) Color(0x66FA233B) else if (focused) Color(0x73FFFFFF) else Color(0x40000000))
+            .background(if (editing) Color(0x66FA233B) else Color(0x40000000))
             .onSizeChanged { boxH = it.height.coerceAtLeast(1) }
-            // Explicit D-pad entry: Play/Pause routes Up here; OK/Down returns to it.
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .then(if (exitFocus != null) Modifier.focusProperties { down = exitFocus } else Modifier)
-            .focusable()
-            .onFocusChanged {
-                android.util.Log.d("NowPlayingFocus", "SING focused=${it.isFocused} hasFocus=${it.hasFocus}")
-                focused = it.isFocused; if (!it.isFocused) editing = false
-            }
             // Touch: tap or drag anywhere on the pill sets the amount by vertical position
             // (top = 100%, bottom = 0%). Lets phones/touch devices use it at all.
             .pointerInput(Unit) {
@@ -1322,18 +1367,6 @@ private fun SingAmountSlider(
                 detectVerticalDragGestures { change, _ ->
                     onChange((1f - change.position.y / boxH).coerceIn(0f, 1f)); change.consume()
                 }
-            }
-            .onKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
-                when (event.key) {
-                    Key.DirectionCenter, Key.Enter ->
-                        if (editing) { confirm(); true } else { editing = true; true }  // 1st OK enters, 2nd confirms
-                    // Up/Down adjust ONLY while editing; otherwise let them move focus away normally.
-                    Key.DirectionUp -> if (editing) { onChange((value + 0.1f).coerceIn(0f, 1f)); true } else false
-                    Key.DirectionDown -> if (editing) { onChange((value - 0.1f).coerceIn(0f, 1f)); true } else false
-                    Key.Back -> if (editing) { editing = false; true } else { confirm(); true }
-                    else -> false
-                }
             },
     ) {
         // Level fill spans the WHOLE pill (Apple-style) — bottom-anchored, full width, height = value,
@@ -1342,7 +1375,7 @@ private fun SingAmountSlider(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .fillMaxHeight((value * 100).toInt().coerceIn(0, 100) / 100f)
                 .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 18.dp, bottomEnd = 18.dp))
-                .background(if (editing) Color(0xFFFF5C6E) else if (focused) Color(0xFFFF8296) else Color(0xFFFA233B)),
+                .background(if (editing) Color(0xFFFF5C6E) else if (highlighted) Color(0xFFFF5269) else Color(0xFFFA233B)),
         )
         // Mic glyph (top) + percent (bottom) drawn ON TOP of the fill.
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1353,15 +1386,13 @@ private fun SingAmountSlider(
                 color = Color.White, modifier = Modifier.padding(bottom = 7.dp))
         }
     }
-        // Focus / editing highlight — drawn on TOP of the red fill so the pill visibly lightens on
-        // hover at ANY mix level (0% and 100%). White scrim + white border on focus; red on editing.
-        if (focused || editing) {
+        // Focus / editing highlight sits over the fill so selection remains visible at every mix
+        // level without overpowering the pill color.
+        if (highlighted || editing) {
             Box(Modifier.matchParentSize().clip(RoundedCornerShape(18.dp))
-                // Strong, unmistakable lighten on hover (was too faint): ~55% white scrim + a bold 4dp
-                // white ring, both ON TOP of the red fill so the whole pill clearly brightens vs the
-                // dim unfocused state at any mix level.
-                .background(if (editing) Color(0x40FA233B) else Color(0x8CFFFFFF))
-                .border(4.dp, if (editing) Color(0xFFFA233B) else Color.White, RoundedCornerShape(18.dp)))
+                // Match the seek bar's gentle white wash so focus is visible without bleaching the pill.
+                .background(if (editing) Color(0x40FA233B) else Color.White.copy(alpha = 0.22f))
+                .border(1.dp, if (editing) Color(0xFFFA233B) else Color.White.copy(alpha = 0.72f), RoundedCornerShape(18.dp)))
         }
     }
 }
@@ -1452,7 +1483,7 @@ private fun PlayerProgressBar(
 /** Looping, muted motion album-art video layered over the static cover. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f, onTop: Boolean = false, cornerRadius: Dp = 0.dp, onReady: () -> Unit = {}, modifier: Modifier = Modifier) {
+internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f, fixedBufferDp: Dp = 0.dp, onTop: Boolean = false, cornerRadius: Dp = 0.dp, onReady: () -> Unit = {}, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val radiusPx = with(density) { cornerRadius.toPx() }
@@ -1464,6 +1495,10 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
     // re-apply pivot/scale/outline/surface-binding once it settles (and on first frame).
     var measuredSize by remember(url) { mutableStateOf(IntSize.Zero) }
     var surfaceView by remember(url) { mutableStateOf<android.view.SurfaceView?>(null) }
+    // Video aspect (w/h incl. pixel ratio) once known — tall-only motion variants (3:4) must
+    // FIT inside the square cover (static art shows at the sides) instead of center-cropping
+    // their top/bottom off ("cut off on some, fine on others" — square variants unaffected).
+    var videoAspect by remember(url) { mutableStateOf(1f) }
 
     val exo = remember(url) {
         // Now rendered to a SurfaceView (hardware overlay plane — nearly free on the GPU), so we can
@@ -1507,6 +1542,7 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
                 }
                 override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                     android.util.Log.i("MOTION", "videoSize=${videoSize.width}x${videoSize.height} prh=${videoSize.pixelWidthHeightRatio}")
+                    if (videoSize.height > 0) videoAspect = (videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height).coerceIn(0.3f, 3f)
                 }
             })
             prepare()
@@ -1575,6 +1611,7 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
     // is when the surface actually gets its real size): centre pivot, breathe scale, outline
     // invalidation (rounded corners are computed from v.width/v.height), layout + rebind.
     val breatheScale = (1f + 0.01f * idle)   // base 1.0 = album framing; idle factor mirrors the cover Box layer
+    val bufPx = with(androidx.compose.ui.platform.LocalDensity.current) { fixedBufferDp.roundToPx() }  // fixed surface buffer size (px); 0 = track layout
     // Previous idle value/timestamp for the velocity-lead compensation in update{} below.
     // Plain fields (not snapshot state): written every frame from a non-composition lambda.
     // curScale feeds the outline provider so the VISIBLE (scaled) rect lands exactly on the
@@ -1589,10 +1626,15 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
     // that single re-run is the cold-start self-correct), and on target changes during the grow.
     // The old +300ms/+700ms delayed refit ticks also forced scale changes mid-fade-in (visible
     // pops); they are gone — this effect alone lands the correction before the reveal completes.
-    LaunchedEffect(measuredSize, ready, targetSizePx) {
+    // surfaceView IN THE KEYS: if the SV arrives after the first effect run, the old keys
+    // never re-fired it and the plane stayed stuck inset until some interaction recomposed
+    // ("fixed by moving it" — MONACO repro). Pivot from the VIEW's own dims: for tall-aspect
+    // fit (narrower plane) the outer measuredSize centre is NOT the plane centre.
+    LaunchedEffect(measuredSize, surfaceView, ready, targetSizePx) {
         val v = surfaceView ?: return@LaunchedEffect
         if (measuredSize.width <= 0 || measuredSize.height <= 0) return@LaunchedEffect
-        v.pivotX = measuredSize.width / 2f; v.pivotY = measuredSize.height / 2f
+        v.pivotX = (if (v.width > 0) v.width else measuredSize.width) / 2f
+        v.pivotY = (if (v.height > 0) v.height else measuredSize.height) / 2f
         // Fit-scale here too (same formula as update{} — identical values, no fight): update{}
         // can run ONCE pre-layout (view.width == 0 → falls back to 1.02) and never again at
         // rest, leaving the plane stuck ~31px inset inside the cover (screencap-diff proven
@@ -1628,6 +1670,13 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
     // composite every frame → ~7fps here). setZOrderMediaOverlay keeps it above the window background but
     // below other views, and setAlpha fades the plane itself. The static cover Image sits UNDER it and
     // breathes; as effAlpha → 0 on idle the video reveals that breathing cover.
+    // Tall videos (aspect<1, e.g. Enough's 3:4-only album) fit INSIDE the cover box centered —
+    // the plane narrows to the video aspect and the static art shows at the sides — instead of
+    // the crop-fill scaling mode slicing their top/bottom off. Square/wide keep fillMaxSize.
+    Box(
+        modifier = modifier.onSizeChanged { if (it != measuredSize) measuredSize = it },
+        contentAlignment = Alignment.Center,
+    ) {
     androidx.compose.ui.viewinterop.AndroidView(
         factory = { ctx ->
             android.view.SurfaceView(ctx).apply {
@@ -1671,7 +1720,11 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
                 // NP path (targetSizePx>0): do NOT call it — buffer stays at native video size
                 // (no renderer crop into the smaller view frame, the "cut off a bit" edges);
                 // update{} scales by targetPx/measuredPx instead. Screensaver keeps legacy.
-                if (targetSizePx == 0f) runCatching { holder.setSizeFromLayout() }
+                // Pin the buffer to a FIXED size (idle max) so it never reallocates during the
+                // regular->idle grow — SurfaceFlinger scales this one buffer to the view bounds
+                // (smooth, no jump). Falls back to layout-tracking when no fixed size is given.
+                if (bufPx > 0) runCatching { holder.setFixedSize(bufPx, bufPx) }
+                else if (targetSizePx == 0f) runCatching { holder.setSizeFromLayout() }
                 exo.setVideoSurfaceView(this)
                 alpha = effAlpha
                 // DIAGNOSTIC: surfaceChanged tells us the real buffer (holder frame) size vs
@@ -1715,8 +1768,9 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
             // and rebinding there was the motion-lag churn (see LaunchedEffect note above).
             view.alpha = effAlpha
         },
-        modifier = modifier.onSizeChanged { if (it != measuredSize) measuredSize = it },
+        modifier = if (videoAspect < 0.98f) Modifier.fillMaxHeight().aspectRatio(videoAspect) else Modifier.fillMaxSize(),
     )
+    }
 }
 
 /** Loads the album cover as a software Bitmap (Coil, no hardware bitmap) for the Lava Lamp backgrounds. */

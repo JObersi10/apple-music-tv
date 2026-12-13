@@ -1149,6 +1149,11 @@ class PlayerViewModel @Inject constructor(
                     if (cfExo != null && (cfExo.playbackState == Player.STATE_READY || cfExo.playbackState == Player.STATE_BUFFERING)) {
                         cfExo.volume = 1f
                         player = cfExo
+                        // Commit the display flip NOW (idempotent): when the outgoing song ENDED
+                        // before the fade loop reached its midpoint, flipDisplay never ran — the
+                        // snap promoted the audio while lyrics/motion/title stayed on the OUTGOING
+                        // song (Borderline repro 14:55: incoming audio under outgoing lyrics).
+                        runCatching { crossfadeCommitFlip?.invoke() }
                         promoteCrossfadeBeat()
                         restoreAutoMixSpeed()   // if the fade tempo-locked cfExo, glide it back to 1×
                         cfExoErrListener?.let { cfExo.removeListener(it) }; cfExoErrListener = null
@@ -1890,6 +1895,7 @@ class PlayerViewModel @Inject constructor(
             }
             if (src != null) player.setMediaSource(src, r.posMs) else player.setMediaItem(buildMediaItem(r.song, uri), r.posMs)
             player.prepare(); player.play()
+            loadMotion(r.song.id)   // restore path never loaded motion art (LA FINE: static forever)
             awaitingSongStart = null
             val nextSong = _state.value.queue.getOrNull(_state.value.queueIndex + 1)
             if (r.full && !standalone && nextSong != null && preloadedForSongId != nextSong.id) {
