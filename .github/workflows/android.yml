@@ -20,7 +20,7 @@ jobs:
         working-directory: android
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           # Full history so the changelog step can diff this push's commit range.
           fetch-depth: 0
