@@ -59,6 +59,14 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
      *  player is released or becomes the new main track. */
     @Volatile var duckOverride: Float = 0f
 
+    /** Per-INSTANCE per-track gate (this deck's song's `isVocalAttenuationAllowed`), set by the
+     *  player when the deck is loaded. This exists because the companion [allowed] is GLOBAL and
+     *  flips to the INCOMING song at the AutoMix midpoint display-flip: gating the outgoing deck's
+     *  duck on that shared flag killed the duck mid-fade whenever the incoming track forbade
+     *  attenuation, so song 1's vocals dropped out then audibly came right back. The duck is now
+     *  gated only by THIS deck's own flag; the global Sing mix still needs both flags. */
+    @Volatile var trackAllowed: Boolean = true
+
     private var isFloat = false
     private var channels = 2
     private var sampleRate = 44100
@@ -147,10 +155,12 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
         // Mono has no centre to isolate (L+R would subtract the whole signal) — pass through.
         // Non-stereo (mono/surround) has no clean centre to isolate — pass through untouched.
         // Effective attenuation = the stronger of the global Sing mix and this instance's AutoMix
-        // vocal-out duck. The duck still respects [allowed] (a track that forbids attenuation isn't
-        // touched) and needs a real stereo centre to subtract.
-        val singMix = if (enabled) mix else 0f
-        val target = if (allowed && channels == 2) maxOf(singMix, duckOverride).coerceIn(0f, 1f) else 0f
+        // vocal-out duck. The Sing mix needs the global toggle AND both per-track gates; the duck
+        // needs only THIS deck's gate — so flipping the global [allowed] to the incoming song
+        // mid-fade can never resurrect the outgoing song's vocals.
+        val singPart = if (allowed && trackAllowed && enabled) mix else 0f
+        val duckPart = if (trackAllowed) duckOverride else 0f
+        val target = if (channels == 2) maxOf(singPart, duckPart).coerceIn(0f, 1f) else 0f
         if (channels != 2) smoothedMix = 0f
         // One log line per on/off transition (toggle, track-change gate flip), never per buffer.
         val active = target > 0f

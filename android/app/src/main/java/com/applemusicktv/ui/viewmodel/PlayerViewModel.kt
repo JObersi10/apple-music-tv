@@ -421,6 +421,10 @@ class PlayerViewModel @Inject constructor(
     /** The OUTGOING song during a crossfade — so prev() mid-mix returns to it instead of leaving
      *  the flipped incoming (song 2) on screen. */
     @Volatile private var crossfadeOutgoingSong: Song? = null
+    /** The OUTGOING deck's vocal processor during a crossfade. After the midpoint promotion
+     *  mainVocal points at the INCOMING deck, so prev() mid-mix needs this handle to un-duck
+     *  the song it returns to. */
+    @Volatile private var crossfadeOutVocal: com.applemusicktv.media.VocalAttenuationProcessor? = null
     /** Mirrors [crossfadePrefs] — read on the polling thread, so keep it a plain field. */
     @Volatile private var crossfadeDurationMs = com.applemusicktv.data.CrossfadePreferences.DEFAULT_MS
     /** Mirrors [autoMixPrefs] — read on the polling thread. */
@@ -571,10 +575,12 @@ class PlayerViewModel @Inject constructor(
     private fun promoteCrossfadeBeat() {
         cfProc?.let { beatAnalyzer.activate(it); mainProc = it }
         cfProc = null
-        // The incoming track is now the main one: carry its (un-ducked) vocal processor over and
-        // make sure it starts clean, so a mid-fade vocal-out never sticks on the new song.
+        // The incoming track is now the main one: commit ITS per-track Sing gate to the global
+        // flag (the STATE_ENDED snap path promotes without a display flip, so this is the one
+        // place that must do it), carry its (un-ducked) vocal processor over clean.
         mainVocal = cfVocal.also { it?.duckOverride = 0f }
         cfVocal = null
+        mainVocal?.let { com.applemusicktv.media.VocalAttenuationProcessor.allowed = it.trackAllowed }
     }
 
     /** Crossfade-only player. Own BeatProcessor so it can drive the visuals after the swap. */
@@ -2100,6 +2106,7 @@ class PlayerViewModel @Inject constructor(
         songEnergyPeak = 0f           // fresh track → reset AutoMix dynamic energy tracking
         forceMixNow = false
         com.applemusicktv.media.VocalAttenuationProcessor.allowed = q.getOrNull(idx)?.isVocalAttenuationAllowed ?: true
+        mainVocal?.trackAllowed = q.getOrNull(idx)?.isVocalAttenuationAllowed ?: true
         applySing()                   // re-apply Sing enable against current Low Power state
         catalogRetriedSongId = null   // fresh selection → allow a new catalog on-device retry
         proxyFailedSongId = null; standaloneFailedSongId = null   // fresh selection → allow a new fallback attempt
@@ -2257,6 +2264,7 @@ class PlayerViewModel @Inject constructor(
         // Per-track Sing gate (parity with playQueueItem): without this the previous
         // track's isVocalAttenuationAllowed leaked into single-song playback.
         com.applemusicktv.media.VocalAttenuationProcessor.allowed = song.isVocalAttenuationAllowed
+        mainVocal?.trackAllowed = song.isVocalAttenuationAllowed
         _state.update { it.copy(currentSong = song, song = song, queue = listOf(song), userQueue = emptyList(), queueIndex = 0, lyrics = emptyList(), isFullStream = useFullStream, motionUrl = null) }
         val uri = if (useFullStream) repo.streamUrl(song.id) else (song.previewUrl ?: repo.streamUrl(song.id))
         beginReport(song)
@@ -2906,6 +2914,11 @@ class PlayerViewModel @Inject constructor(
         // restart it — instead of leaving song 2's details on screen.
         if (wasCrossfading && outgoing != null) {
             crossfadeOutgoingSong = null; amSpeedPlayer = null; amResample = false
+            // Returning to the outgoing song: un-duck its vocals (its processor may no longer be
+            // mainVocal after the midpoint promotion) and restore its Sing gate.
+            crossfadeOutVocal?.let { it.duckOverride = 0f; mainVocal = it
+                com.applemusicktv.media.VocalAttenuationProcessor.allowed = it.trackAllowed }
+            crossfadeOutVocal = null
             runCatching { if (player.playbackParameters.speed != 1f) player.setPlaybackParameters(androidx.media3.common.PlaybackParameters(1f)) }
             val outIdx = s.queue.indexOfFirst { it.id == outgoing.id }.takeIf { it >= 0 } ?: s.queueIndex
             _state.update { it.copy(currentSong = outgoing, song = outgoing, queueIndex = outIdx,
@@ -3690,6 +3703,8 @@ class PlayerViewModel @Inject constructor(
                         val cfStandalone = useStandalone()
                         val cfExo = buildCrossfadeExo().also { e ->
                             e.volume = 0f
+                            // Per-deck Sing gate for the INCOMING song (see VocalAttenuationProcessor.trackAllowed).
+                            cfVocal?.trackAllowed = nextSong.isVocalAttenuationAllowed
                             // AutoMix: let the incoming player's beat proc run (onset-only) during the
                             // vol-0 lead so we have its BPM to tempo-match. buildCrossfadeExo just set cfProc.
                             if (autoMixEnabled) cfProc?.probe = true
@@ -3768,7 +3783,14 @@ class PlayerViewModel @Inject constructor(
                                 crossfadeSkipSongId = nextSong.id
                                 cfExo.removeListener(this); cfExo.release()
                                 player.volume = 1f
+                                // Aborted mix: the outgoing song keeps playing — clear its vocal duck
+                                // (mainVocal is still the outgoing deck unless already promoted, in which
+                                // case its duck is 0 anyway) and restore ITS Sing gate, which flipDisplay
+                                // may have overwritten with the incoming song's.
+                                mainVocal?.duckOverride = 0f
                                 val prevSong = preFadeQueue.getOrNull(preFadeIdx)
+                                com.applemusicktv.media.VocalAttenuationProcessor.allowed =
+                                    prevSong?.isVocalAttenuationAllowed ?: true
                                 // cfExo almost always fails at prepare — BEFORE the midpoint display flip —
                                 // so the old song is still on screen. Only wipe + reload motion/lyrics if
                                 // the display had actually flipped to the incoming track; otherwise leaving
@@ -3817,6 +3839,7 @@ class PlayerViewModel @Inject constructor(
                         val outProc = mainProc
                         val inProc = cfProc
                         val outVocal = mainVocal   // duck THIS player's vocals first (the outgoing song)
+                        crossfadeOutVocal = outVocal
                         val outSongId = _state.value.currentSong?.id
                         fadeJob = viewModelScope.launch {
                             val startVol = oldPlayer.volume
@@ -3962,9 +3985,10 @@ class PlayerViewModel @Inject constructor(
                                 }
                                 delay(stepMs)
                             }
-                            // Fade done: clear the outgoing vocal duck (the player is about to be
-                            // released/swapped; a stale duck must never follow it).
-                            outVocal?.duckOverride = 0f
+                            // NOTE: do NOT clear the outgoing vocal duck here. The settle below (and the
+                            // buffering-hold) still plays the old deck at descending volume — clearing
+                            // the duck now resurrects its vocals for that tail ("vocals gone, then back").
+                            // It is cleared just before oldPlayer is released.
                             // AutoMix: if it never tempo-locked, say why (so the log shows WHY it sounded
                             // like a plain fade — BPM unknown, or the two tracks were > ±8% apart).
                             if (amOn && !tempoLocked) webServer.addLog("AMIX", "no tempo lock (equal-power only): out=${outProc?.bpm} in=${inProc?.bpm} — bpm unknown or beyond pair tolerance (each deck ±${((mixPlan.stretchCap ?: autoMixMaxStretch) * 100).toInt()}%)")
@@ -4006,6 +4030,7 @@ class PlayerViewModel @Inject constructor(
                                     delay(60)
                                 }
                                 oldPlayer.removeListener(playerListener)
+                                outVocal?.duckOverride = 0f
                                 oldPlayer.volume = 0f; oldPlayer.stop(); oldPlayer.release()
                                 cfExo.removeListener(errListener); cfExoErrListener = null
                                 cfExo.addListener(playerListener)
@@ -4024,6 +4049,7 @@ class PlayerViewModel @Inject constructor(
                                 webServer.addLog("CFXO", "cfExo state=${cfExo.playbackState} — giving up, playing next directly")
                                 crossfadeInProgress = false; crossfadeExo = null; cfExoErrListener = null
                                 try { cfExo.removeListener(errListener); cfExo.stop(); cfExo.release() } catch (_: Exception) {}
+                                outVocal?.duckOverride = 0f
                                 oldPlayer.volume = 1f
                                 playQueueItem(_state.value.queueIndex, skipFadeIn = true)
                             }
