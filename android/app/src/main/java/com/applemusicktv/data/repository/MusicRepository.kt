@@ -190,9 +190,14 @@ class MusicRepository @Inject constructor(
     suspend fun reportPlay(
         songId: String, event: String, durationMs: Long, endPositionMs: Long? = null,
         containerGlobalId: String? = null, containerLibraryId: String? = null,
-        containerType: Int? = null, featureName: String? = null,
+        containerType: Int? = null, featureName: String? = null, albumAdamId: String? = null,
     ) {
-        if (!useProxy) return
+        // NOT gated on useProxy: reporting needs the proxy (it injects bearer+MUT), but in
+        // standalone mode useProxy is false even when the proxy is up on the LAN — which made
+        // play reporting silently never fire on standalone devices (user: "does not report
+        // which playlists I play" — in fact it reported nothing at all). Attempt always;
+        // runCatching swallows proxy-down failures (background, no UX impact). The USER
+        // toggle (PlayReportingPreferences, default off) still gates at the call site.
         runCatching {
             api.reportPlay(
                 com.applemusicktv.data.network.ReportPlayBody(
@@ -203,6 +208,7 @@ class MusicRepository @Inject constructor(
                     containerLibraryId = containerLibraryId,
                     containerType = containerType,
                     featureName = featureName,
+                    albumAdamId = albumAdamId,
                 )
             )
         }

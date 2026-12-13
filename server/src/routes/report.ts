@@ -69,6 +69,12 @@ reportRoutes.post("/play", async (c) => {
   if (Object.keys(containerIds).length) data["container-ids"] = containerIds;
   if (body?.containerType != null) data["container-type"] = Number(body.containerType);
   if (body?.featureName) data["feature-name"] = String(body.featureName);
+  // Album context (fresh HAR 2026-12-13, album play from home/grouping): container-ids
+  // {"album-adam-id": "<album adam id>"}, container-type 3. Playlist container wins when both.
+  if (!Object.keys(containerIds).length && body?.albumAdamId) {
+    data["container-ids"] = { "album-adam-id": String(body.albumAdamId) };
+    if (body?.containerType == null) data["container-type"] = 3;
+  }
 
   const post = (token: string) => axios.post(ACTIVITY_URL, { client_id: "JSCLIENT", event_type: "JSPLAY", data: [{ ...data, "developer-token": token }] }, {
     headers: {

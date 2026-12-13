@@ -536,7 +536,7 @@ fun NowPlayingScreen(
                         // Resizing then comes from normal layout — the SurfaceHolder follows the view and the
                         // renderer crop-fills — with NO measured-width division (that division was 0 on cold
                         // start → the video sat native-size top-left = right/bottom black bars + low-res).
-                        MotionCover(url = motion, idle = coverGrow, targetSizePx = 0f, modernSurface = state.motionModernSurface, cornerRadius = if (state.artworkRounded) 18.dp else 0.dp, modifier = Modifier.align(Alignment.Center).size(coverSz))
+                        MotionCover(url = motion, idle = coverGrow, targetSizePx = 0f, cornerRadius = if (state.artworkRounded) 18.dp else 0.dp, modifier = Modifier.align(Alignment.Center).size(coverSz))
                     }
                 }
                 // Apple Music Sing intensity: VERTICAL slider immediately right of the cover
@@ -1288,7 +1288,7 @@ private fun SingAmountSlider(
     // Focus must READ even at high mix: the red fill is opaque and covers most of the pill,
     // so a background wash alone is invisible (user bug 2026-12-11: "when sing is highlighted
     // it wont lighten up"). Scale + a thicker border carry the highlight regardless of fill.
-    val sliderScale by animateFloatAsState(if (focused) 1.08f else 1f, androidx.compose.animation.core.tween(160), label = "singSliderScale")
+    val sliderScale by animateFloatAsState(if (focused) 1.12f else 1f, androidx.compose.animation.core.tween(160), label = "singSliderScale")
     Box(modifier = modifier.size(36.dp, 110.dp)
         .graphicsLayer { scaleX = sliderScale; scaleY = sliderScale }) {
     Column(
@@ -1297,7 +1297,9 @@ private fun SingAmountSlider(
             // Base dim only. The focus/edit highlight is an OVERLAY drawn LAST (below the Column) so it
             // sits ON TOP of the opaque red fill — a background wash here was invisible at high mix
             // because the fill covered it (user bug: "won't lighten up on hover").
-            .background(if (editing) Color(0x66FA233B) else Color(0x26FFFFFF))
+            // Focused base wash brighter too (user: unfocused looked brighter than focused — the
+            // saturated red fill out-shouted the pink scrim. Now the FILL ITSELF lightens on focus.)
+            .background(if (editing) Color(0x66FA233B) else if (focused) Color(0x4DFFFFFF) else Color(0x26FFFFFF))
             .onSizeChanged { boxH = it.height.coerceAtLeast(1) }
             .focusable()
             .onFocusChanged { focused = it.isFocused; if (!it.isFocused) editing = false }
@@ -1332,7 +1334,7 @@ private fun SingAmountSlider(
             Box(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .fillMaxHeight((value * 100).toInt().coerceIn(0, 100) / 100f)
-                    .background(Color(0xFFFA233B)),
+                    .background(if (editing) Color(0xFFFF5C6E) else if (focused) Color(0xFFFF8296) else Color(0xFFFA233B)),
             )
             // Thumb riding the fill's top edge.
             Box(
@@ -1443,7 +1445,7 @@ private fun PlayerProgressBar(
 /** Looping, muted motion album-art video layered over the static cover. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f, modernSurface: Boolean = false, onTop: Boolean = false, cornerRadius: Dp = 0.dp, modifier: Modifier = Modifier) {
+internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f, onTop: Boolean = false, cornerRadius: Dp = 0.dp, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val radiusPx = with(density) { cornerRadius.toPx() }
@@ -1455,11 +1457,6 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
     // re-apply pivot/scale/outline/surface-binding once it settles (and on first frame).
     var measuredSize by remember(url) { mutableStateOf(IntSize.Zero) }
     var surfaceView by remember(url) { mutableStateOf<android.view.SurfaceView?>(null) }
-    // Native video size (set by onVideoSizeChanged below): the codec negotiates child-surface
-    // buffers at THIS size (486²), overriding our creation-time setBufferSize — so the Tier-A
-    // geometry src must use it, not bufW. Declared before `exo` so the listener can write it.
-    var videoW by remember(url) { androidx.compose.runtime.mutableIntStateOf(0) }
-    var videoH by remember(url) { androidx.compose.runtime.mutableIntStateOf(0) }
 
     val exo = remember(url) {
         // Now rendered to a SurfaceView (hardware overlay plane — nearly free on the GPU), so we can
@@ -1498,15 +1495,11 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
                 // drawn surface is exactly when the green YUV frame shows, so gating the fade on
                 // onRenderedFirstFrame (not STATE_READY) means alpha never reveals a green surface.
                 override fun onRenderedFirstFrame() {
-                    // Boot-black diagnosis: timestamp against "child surface created" /
-                    // "surfaceChanged" in logcat tells whether the first frame landed
-                    // before/after the Tier-A surface switch (and how long black lasts).
                     android.util.Log.i("MOTION", "firstFrame url=${url.takeLast(24)}")
                     ready = true
                 }
                 override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                     android.util.Log.i("MOTION", "videoSize=${videoSize.width}x${videoSize.height} prh=${videoSize.pixelWidthHeightRatio}")
-                    videoW = videoSize.width; videoH = videoSize.height
                 }
             })
             prepare()
@@ -1579,68 +1572,10 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
     // cover Box bounds — without the inset, a >1 plane's corners poke past the rounded clip.
     val lagState = remember(url) { object {
         var prev = -1f; var tMs = 0L; var curScale = 1f; var logCount = 0
-        // Tier A (SurfaceControl child) state — Any? on purpose so the SurfaceControl class
-        // never resolves on API<29 devices (tierA is gated before any cast/use).
-        var childControl: Any? = null; var childSurface: Any? = null; var geoTrans: Any? = null
-        var lastGeoScale = -1f; var lastGeoAlpha = -1f; var tierFailed = false; var tierLogged = false
-        var bufW = 0; var bufH = 0   // actual child buffer size, for the geometry src rect
-        var lastGeoSrcW = -1; var lastGeoSrcH = -1
     } }
-    // Tier A (modern surface): API 29+ AND the dev toggle on. Anything else = Tier B (today's
-    // proven plain-SurfaceView path). The child-layer creation below falls back to B on ANY
-    // failure, so a misbehaving box degrades instead of breaking motion art.
-    val tierA = modernSurface && android.os.Build.VERSION.SDK_INT >= 29
-    LaunchedEffect(url, tierA) {
-        if (!lagState.tierLogged) {
-            lagState.tierLogged = true
-            android.util.Log.i("MOTION", "tier=${if (tierA) "A" else "B"} modern=$modernSurface sdk=${android.os.Build.VERSION.SDK_INT}")
-        }
-    }
-    // Tier A: child SurfaceControl under the SurfaceView's own control; ExoPlayer decodes into
-    // a Surface wrapped from it (hidden ctor via reflection — CameraX SurfaceControlCompat
-    // pattern). Buffer size fixed at creation from the current layout size; the breathe/alpha
-    // transforms then run on the child via Transaction.setGeometry/setAlpha (API 29), so the
-    // buffer NEVER reallocates during the grow (the SurfaceView resize-pop problem).
-    // Any failure at any step -> tierFailed -> Tier B for this instance.
-    // NOTE (device log 2026-12-12): Transaction.setCrop is API 31+ — on this API 30 box it threw
-    // NoSuchMethodError on EVERY load, so Tier A never actually ran: the failed attempt leaked a
-    // MotionChild layer (the control was built but never stored/released) and rebound the
-    // SurfaceView mid-reveal, every song. setCrop is now SDK-gated (the buffer size alone defines
-    // the extent on API 29/30), the control is stored BEFORE any throwing call so onDispose always
-    // releases it, and creation no longer restarts when `ready` flips (it binds once, here).
-    LaunchedEffect(tierA, measuredSize) {
-        if (!tierA || lagState.tierFailed || lagState.childControl != null) return@LaunchedEffect
-        val v = surfaceView ?: return@LaunchedEffect
-        if (measuredSize.width <= 0 || measuredSize.height <= 0) return@LaunchedEffect
-        val parent = runCatching { v.surfaceControl }.getOrNull() ?: return@LaunchedEffect
-        runCatching {
-            val builder = android.view.SurfaceControl.Builder().setParent(parent).setName("MotionChild")
-            @Suppress("PrivateApi")
-            val control = builder.javaClass.getMethod("build").invoke(builder) as android.view.SurfaceControl
-            lagState.childControl = control   // store FIRST: any failure below must not leak the layer
-            val trans = android.view.SurfaceControl.Transaction()
-            trans.setBufferSize(control, measuredSize.width, measuredSize.height)
-            if (android.os.Build.VERSION.SDK_INT >= 31)
-                trans.setCrop(control, android.graphics.Rect(0, 0, measuredSize.width, measuredSize.height))
-            trans.apply()
-            val surf = android.view.Surface::class.java
-                .getConstructor(android.view.SurfaceControl::class.java).newInstance(control)
-            lagState.childSurface = surf; lagState.geoTrans = trans
-            lagState.bufW = measuredSize.width; lagState.bufH = measuredSize.height
-            android.util.Log.i("MOTION", "tier=A child surface created buf=${measuredSize.width}x${measuredSize.height}")
-            exo.setVideoSurface(surf as android.view.Surface)
-        }.onFailure { e ->
-            lagState.tierFailed = true
-            android.util.Log.i("MOTION", "tier=A failed -> Tier B fallback: $e")
-            runCatching { exo.setVideoSurfaceView(v) }
-        }
-    }
-    DisposableEffect(lagState) {
-        onDispose {
-            runCatching { (lagState.childSurface as? android.view.Surface)?.release() }
-            runCatching { (lagState.childControl as? android.view.SurfaceControl)?.release() }
-        }
-    }
+    // Plain SurfaceView only: the Tier-A SurfaceControl child-layer path was removed
+    // 2026-12-13 (user call after on-device A/B: Tier A composited opaque black on cold
+    // NP entry — frames decoded, child layer never queued a buffer; Tier B never did that).
     // Re-fit when the measured bounds settle, when the first frame lands (`ready` in the keys —
     // that single re-run is the cold-start self-correct), and on target changes during the grow.
     // The old +300ms/+700ms delayed refit ticks also forced scale changes mid-fade-in (visible
@@ -1758,39 +1693,6 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
             // identically for both layers, so nothing can drift or race.
             // Cover-fit compensation: scale so the plane's VISUAL width equals the target cover
             // width (times the 1.02 overscan the static image uses, clipped by our outline).
-            val ctlA = lagState.childControl as? android.view.SurfaceControl
-            if (tierA && ctlA != null && view.width > 16) {
-                // Tier A: transform the CHILD layer (compositor), view itself stays unscaled.
-                // src = full buffer, dst = centred rect scaled by the same breathe factor the
-                // static cover uses — identical values, no Compose/GPU involvement per frame.
-                val bs = breatheScale
-                // src dims: REAL video size once known (codec buffers are video-sized, SF dump
-                // proven: 486² buffers under a 539² creation size), else creation buffer size.
-                // A src larger than the buffer sampled outside it and composited BLACK — the
-                // cold-boot black cover (first frame renders, alpha=1, layer bounds correct,
-                // picture absent) whenever creation measuredSize exceeded the video size.
-                val sw = if (videoW > 0) videoW else if (lagState.bufW > 0) lagState.bufW else view.width
-                val sh = if (videoH > 0) videoH else if (lagState.bufH > 0) lagState.bufH else view.height
-                if (kotlin.math.abs(bs - lagState.lastGeoScale) > 0.0005f ||
-                    kotlin.math.abs(effAlpha - lagState.lastGeoAlpha) > 0.004f ||
-                    sw != lagState.lastGeoSrcW || sh != lagState.lastGeoSrcH) {
-                    val t = lagState.geoTrans as android.view.SurfaceControl.Transaction
-                    val vw = view.width.toFloat(); val vh = view.height.toFloat()
-                    val dw = vw * bs; val dh = vh * bs; val cx = vw / 2f; val cy = vh / 2f
-                    val dst = android.graphics.Rect(
-                        (cx - dw / 2f).toInt(), (cy - dh / 2f).toInt(),
-                        (cx + dw / 2f).toInt(), (cy + dh / 2f).toInt())
-                    runCatching {
-                        t.setGeometry(ctlA, android.graphics.Rect(0, 0, sw, sh), dst, android.view.Surface.ROTATION_0)
-                        t.setAlpha(ctlA, effAlpha)
-                        t.apply()
-                    }
-                    lagState.lastGeoScale = bs; lagState.lastGeoAlpha = effAlpha
-                    lagState.lastGeoSrcW = sw; lagState.lastGeoSrcH = sh
-                }
-                view.scaleX = 1f; view.scaleY = 1f; view.alpha = 1f
-                lagState.curScale = bs
-            } else {
             val fitScale = if (targetSizePx > 0f && view.width > 16)
                 (targetSizePx / view.width.toFloat()) * breatheScale else breatheScale
             val newScale = fitScale
@@ -1803,7 +1705,6 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
             // No setVideoSurfaceView here: update runs every frame of the grow animation,
             // and rebinding there was the motion-lag churn (see LaunchedEffect note above).
             view.alpha = effAlpha
-            }
         },
         modifier = modifier.onSizeChanged { if (it != measuredSize) measuredSize = it },
     )

@@ -213,14 +213,6 @@ fun DevMenuScreen(
                 sub = if (pstate.quitOnExit) "End the app on exit to free memory (cold start next time)" else "Keep the app resident when you leave",
                 onToggle = { playerVm.toggleQuitOnExit() },
             )
-            Toggle(
-                label = "Modern surface rendering (motion art)", on = pstate.motionModernSurface,
-                sub = if (android.os.Build.VERSION.SDK_INT < 29) "Not supported on this Android version (needs API 29+)"
-                      else if (pstate.motionModernSurface) "Motion-art zoom/alpha via SurfaceControl child layer (experimental; off = plain SurfaceView)"
-                      else "Off — plain SurfaceView path (proven fallback)",
-                enabled = android.os.Build.VERSION.SDK_INT >= 29,
-                onToggle = { playerVm.setMotionModernSurface(!pstate.motionModernSurface) },
-            )
             }
           }
 

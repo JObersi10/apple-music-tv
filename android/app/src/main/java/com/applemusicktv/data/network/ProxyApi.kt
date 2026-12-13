@@ -21,6 +21,7 @@ data class ReportPlayBody(
     val containerLibraryId: String? = null,   // p.* library playlist
     val containerType: Int? = null,           // 2 = playlist (spec capture)
     val featureName: String? = null,          // e.g. "playlist_detail"
+    val albumAdamId: String? = null,          // catalog album adam id (HAR: container-type 3)
 )
 
 /** Spotify audio features via the proxy ({} → all-null on a miss). */

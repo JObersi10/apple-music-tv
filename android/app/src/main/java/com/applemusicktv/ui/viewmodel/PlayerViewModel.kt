@@ -224,7 +224,6 @@ data class PlayerState(
     /** Accessibility: freeze/minimise background motion. */
     val reduceMotion: Boolean = false,
     val singEnabled:  Boolean = false,
-    val motionModernSurface: Boolean = true,
     /** Sing attenuation strength: 0.6 Light · 0.85 Medium · 1.0 Strong (mirrors the processor's static mix). */
     val singMix:      Float   = 0.85f,
     /** Low Power Mode: cheaper background rendering (also forces motion art off). */
@@ -279,7 +278,6 @@ class PlayerViewModel @Inject constructor(
     private val standalonePrefs: com.applemusicktv.data.StandalonePreferences,
     private val playReportingPrefs: com.applemusicktv.data.PlayReportingPreferences,
     private val cachePrefs: com.applemusicktv.data.CachePreferences,
-    private val motionSurfacePrefs: com.applemusicktv.data.MotionSurfacePreferences,
     private val webServer: InAppWebServer,
     private val guestPrefs: com.applemusicktv.data.GuestQueuePreferences,
     val beatAnalyzer: BeatAnalyzer,
@@ -723,9 +721,6 @@ class PlayerViewModel @Inject constructor(
             crossfadePrefs.durationMs.collect { crossfadeDurationMs = it }
         }
         viewModelScope.launch {
-            motionSurfacePrefs.enabled.collect { on -> _state.update { it.copy(motionModernSurface = on) } }
-        }
-        viewModelScope.launch {
             autoMixPrefs.enabled.collect { on ->
                 autoMixEnabled = on
                 _state.update { it.copy(autoMixEnabled = on) }
@@ -771,9 +766,6 @@ class PlayerViewModel @Inject constructor(
     }
 
     /** Apple-Music-Sing: centre vocal-band attenuation. Auto-off in Low Power. */
-    /** Motion-artwork renderer tier toggle (Dev → Playback): SurfaceControl child layer vs plain SurfaceView. */
-    fun setMotionModernSurface(on: Boolean) { motionSurfacePrefs.setEnabled(on) }
-
     fun toggleSing() {
         val n = !_state.value.singEnabled
         prefs.edit().putBoolean("sing_enabled", n).apply()
@@ -1661,6 +1653,7 @@ class PlayerViewModel @Inject constructor(
     private var trackedContainerGlobalId: String? = null
     private var trackedContainerLibraryId: String? = null
     private var trackedFeatureName: String? = null
+    private var trackedAlbumAdamId: String? = null
 
     // ── Spotify audio features (real BPM for AutoMix tempo-lock + Get Info) ──
     private val audioFeaturesCache = mutableMapOf<String, com.applemusicktv.data.network.AudioFeaturesDto>()
@@ -1698,12 +1691,12 @@ class PlayerViewModel @Inject constructor(
         if (elapsed < 3_000L) return
         val endPos = runCatching { player.currentPosition }.getOrDefault(0L).coerceAtLeast(0L)
         val dur = if (song.durationMs > 0) song.durationMs else runCatching { player.duration }.getOrDefault(0L).coerceAtLeast(0L)
-        val cG = trackedContainerGlobalId; val cL = trackedContainerLibraryId; val fN = trackedFeatureName
-        trackedContainerGlobalId = null; trackedContainerLibraryId = null; trackedFeatureName = null
+        val cG = trackedContainerGlobalId; val cL = trackedContainerLibraryId; val fN = trackedFeatureName; val aA = trackedAlbumAdamId
+        trackedContainerGlobalId = null; trackedContainerLibraryId = null; trackedFeatureName = null; trackedAlbumAdamId = null
         viewModelScope.launch {
             repo.reportPlay(song.id, "stop", dur, endPos,
                 containerGlobalId = cG, containerLibraryId = cL,
-                containerType = if (cG != null || cL != null) 2 else null, featureName = fN)
+                containerType = if (cG != null || cL != null) 2 else null, featureName = fN, albumAdamId = aA)
         }
     }
 
@@ -1716,12 +1709,15 @@ class PlayerViewModel @Inject constructor(
         trackedContainerGlobalId = reportContainerGlobalId
         trackedContainerLibraryId = reportContainerLibraryId
         trackedFeatureName = reportFeatureName
+        // Album container (HAR 2026-12-13: container-type 3, album-adam-id) — the song's own
+        // catalog album id; server uses it only when no playlist container is present.
+        trackedAlbumAdamId = song.albumId?.takeIf { it.isNotEmpty() && it.first().isDigit() }
         if (!playReportingPrefs.isEnabled() || song.isMusicVideo) return
         viewModelScope.launch {
             repo.reportPlay(song.id, "start", song.durationMs,
                 containerGlobalId = trackedContainerGlobalId, containerLibraryId = trackedContainerLibraryId,
                 containerType = if (trackedContainerGlobalId != null || trackedContainerLibraryId != null) 2 else null,
-                featureName = trackedFeatureName)
+                featureName = trackedFeatureName, albumAdamId = trackedAlbumAdamId)
         }
     }
 

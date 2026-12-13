@@ -18,6 +18,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,11 +89,13 @@ fun AlbumDetailScreen(
     val artW = if (narrow) 130.dp else 260.dp
     val pad = if (narrow) 20.dp else 48.dp
     val gap = if (narrow) 20.dp else 48.dp
-    // Album-coloured backdrop (subtle, user-spec'd): a DARK accent pulled from the artwork
-    // palette (same extraction as Now Playing's DynamicBackground), pushed to low value +
-    // modest saturation, laid as a top-third gradient fading to transparent over the screen
-    // background. Static and cheap (no blobs/blur); dark enough that tracklist text contrast
-    // is unaffected. Reduce-Motion/Low-Power safe by construction (nothing animates).
+    // Album-coloured backdrop, "projector in a black room" (user-spec'd revision): the old
+    // top-anchored tint band put the strongest colour behind the title/track numbers and its
+    // fade ended mid-screen. Now: a soft wash rising from the BOTTOM edge + an elliptical
+    // light pool centred under the artwork (radial, centred at the bottom edge under the art),
+    // every edge fading to fully transparent over black — no visible seam anywhere. Static
+    // after a one-off 600ms fade-in when the palette resolves; nothing loops/animates, so
+    // Reduce-Motion/Low-Power safe. Dark value keeps tracklist text contrast unaffected.
     val albumTint = rememberArtworkPalette(album.artworkUrl(256), seed = album.id).firstOrNull()?.let { c ->
         val hsv = FloatArray(3)
         android.graphics.Color.colorToHSV(
@@ -101,11 +104,33 @@ fun AlbumDetailScreen(
         hsv[2] = 0.16f
         Color(android.graphics.Color.HSVToColor(hsv))
     }
+    val tintFade by androidx.compose.animation.core.animateFloatAsState(
+        if (albumTint != null) 1f else 0f, androidx.compose.animation.core.tween(600), label = "albumTintFade")
     if (albumTint != null) {
-        Box(
-            Modifier.fillMaxWidth().fillMaxHeight(0.38f).align(Alignment.TopStart)
-                .background(Brush.verticalGradient(listOf(albumTint, Color.Transparent)))
-        )
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val screenW = maxWidth; val screenH = maxHeight
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = tintFade }) {
+            // Bottom wash: transparent at its top edge, full tint where it meets the screen bottom.
+            Box(
+                Modifier.fillMaxWidth().fillMaxHeight(0.55f).align(Alignment.BottomStart)
+                    .background(Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        0.55f to albumTint.copy(alpha = 0.35f),
+                        1.0f to albumTint,
+                    ))
+            )
+            // Projector pool: radial light centred on the bottom edge under the artwork,
+            // spilling up/out and fading to transparent — the glow the art "casts" on the floor.
+            Box(
+                Modifier.fillMaxSize()
+                    .background(Brush.radialGradient(
+                        colors = listOf(albumTint.copy(alpha = 0.55f), Color.Transparent),
+                        center = androidx.compose.ui.geometry.Offset(
+                            with(density) { (pad + artW / 2).toPx() }, with(density) { screenH.toPx() }),
+                        radius = with(density) { (screenW * 0.42f).toPx() },
+                    ))
+            )
+        }
     }
     Row(modifier = Modifier.fillMaxSize().padding(pad), horizontalArrangement = Arrangement.spacedBy(gap)) {
         // Left: artwork + info only
