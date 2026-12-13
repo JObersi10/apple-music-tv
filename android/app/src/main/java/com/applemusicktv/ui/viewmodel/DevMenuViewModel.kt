@@ -1,5 +1,7 @@
 package com.applemusicktv.ui.viewmodel
 
+import android.content.Context
+import androidx.core.content.edit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.applemusicktv.data.CrossfadePreferences
@@ -12,6 +14,7 @@ import com.applemusicktv.media.BeatAnalyzer
 import com.applemusicktv.data.NetworkLog
 import com.applemusicktv.media.InAppWebServer
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -35,12 +38,18 @@ data class DevMenuState(
     val crossfadeMs:    Long           = 7_000L,
     val beatLatencyMs:  Long           = 0L,
     val logs:           List<LogEntry> = emptyList(),
+    /** The phone page asked the TV to open the Apple sign-in (keyboard relay option). */
+    val openSignIn:     Boolean        = false,
+    /** Settings "Advanced" master toggle — visibility only; never disables a feature. */
+    val advanced:       Boolean        = false,
 )
 
 @HiltViewModel
 class DevMenuViewModel @Inject constructor(
+    @ApplicationContext context: Context,
     private val repo: MusicRepository,
     private val webServer: InAppWebServer,
+    private val guestQueuePrefs: com.applemusicktv.data.GuestQueuePreferences,
     private val mutPrefs: MutPreferences,
     private val serverPrefs: ServerPreferences,
     private val lyricsOffsetPrefs: LyricsOffsetPreferences,
@@ -49,8 +58,11 @@ class DevMenuViewModel @Inject constructor(
     private val beatAnalyzer: BeatAnalyzer,
 ) : ViewModel() {
 
+    private val prefs = context.getSharedPreferences("devmenu_prefs", Context.MODE_PRIVATE)
+
     private val _state = MutableStateFlow(DevMenuState(
         webServerUrl   = webServer.serverUrl(),
+        advanced       = prefs.getBoolean("advanced", false),
         pcServerIp     = serverPrefs.getPcServerIp(),
         lyricsOffsetMs = lyricsOffsetPrefs.getOffset(),
         crossfadeMs    = crossfadePrefs.getDuration(),
@@ -59,7 +71,25 @@ class DevMenuViewModel @Inject constructor(
     ))
     val state: StateFlow<DevMenuState> = _state
 
-    init { refresh() }
+    /** Passed to AppleSignInScreen so the :8080/signin phone relay can type into its WebView. */
+    val signInWebServer: InAppWebServer get() = webServer
+
+    /** Guest Queue (S6) dialog prefs — level + rotating token. */
+    val guestPrefs: com.applemusicktv.data.GuestQueuePreferences get() = guestQueuePrefs
+
+    init {
+        refresh()
+        // Phone chose "type my Apple ID here" on :8080 → bring the sign-in up on this TV.
+        viewModelScope.launch {
+            webServer.signInRequests.collect { _state.update { it.copy(openSignIn = true) } }
+        }
+    }
+
+    /** The screen has acted on a phone sign-in request (dialog opened or already open). */
+    fun consumeSignInRequest() { _state.update { it.copy(openSignIn = false) } }
+
+    /** Developer token used to init MusicKit JS in the on-TV "Connect to Apple Music" WebView. */
+    suspend fun developerToken(): String? = runCatching { repo.getDeveloperToken() }.getOrNull()
 
     fun refresh(onDone: () -> Unit = {}) = viewModelScope.launch {
         _state.update { it.copy(webServerUrl = webServer.serverUrl()) }
@@ -108,6 +138,12 @@ class DevMenuViewModel @Inject constructor(
     }
 
     // ── User settings (mirror of the phone web page) ──────────────────────
+    /** Advanced visibility only — hidden features keep running at their saved values. */
+    fun setAdvanced(on: Boolean) {
+        prefs.edit { putBoolean("advanced", on) }
+        _state.update { it.copy(advanced = on) }
+    }
+
     fun setCrossfade(ms: Long) {
         crossfadePrefs.setDuration(ms)
         val v = crossfadePrefs.getDuration()

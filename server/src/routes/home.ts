@@ -103,6 +103,49 @@ home.get("/", async (c) => {
     } catch (e: any) {
       console.warn("[home] recommendations failed:", e?.response?.status, e?.message);
     }
+
+    // Heavy Rotation — the albums/playlists you've played most (off your Apple play history). Same
+    // shelf Apple's Home shows. Skip stations (not playable as cards yet). Guarded so a miss won't
+    // break the feed. (This is also why playback reporting matters — it's what fills this list.)
+    try {
+      const res = await axios.get(`${APPLE}/v1/me/history/heavy-rotation`, {
+        params: { limit: 20 }, headers: h,
+      });
+      const items = (res.data?.data ?? []).map((item: any) => {
+        if (item.type?.includes("album"))    { const a = normaliseAlbum(item); return a.artworkUrl ? a : null; }
+        if (item.type?.includes("playlist")) { const p = normalisePlaylist(item); return p.artworkUrl ? { ...p, title: p.name, artistName: p.curatorName, type: "playlists" } : null; }
+        return null;
+      }).filter(Boolean);
+      if (items.length > 0) sections.push({ title: "Heavy Rotation", albums: items });
+    } catch (e: any) {
+      console.warn("[home] heavy-rotation failed:", e?.response?.status, e?.message);
+    }
+
+    // Recently Played — your listening history (songs/albums/playlists, most recent first).
+    // Dedicated shelf from the history endpoint, not just whatever the recommendations feed
+    // happens to include. Songs ride as type:"songs" cards (Home routes those to playback);
+    // stations skipped. Guarded like Heavy Rotation. Skipped if the rec feed already emitted
+    // a "Recently Played" shelf, so Home never shows it twice.
+    if (!sections.some((s) => s.title.toLowerCase() === "recently played")) {
+      try {
+        const res = await axios.get(`${APPLE}/v1/me/recent/played`, {
+          params: { limit: 20 }, headers: h,
+        });
+        const items = (res.data?.data ?? []).map((item: any) => {
+          const a = item.attributes ?? {};
+          if (item.type === "albums")    { const x = normaliseAlbum(item); return x.artworkUrl ? x : null; }
+          if (item.type === "playlists") { const p = normalisePlaylist(item); return p.artworkUrl ? { ...p, title: p.name, artistName: p.curatorName, type: "playlists" } : null; }
+          if (item.type === "songs") {
+            const url = artUrl(a.artwork?.url, 600);
+            return url ? { id: item.id, title: a.name ?? "Unknown", artistName: a.artistName ?? "", artworkUrl: url, type: "songs", artworkBgColor: a.artwork?.bgColor ?? null, releaseDate: null, trackCount: 0 } : null;
+          }
+          return null;
+        }).filter(Boolean);
+        if (items.length > 0) sections.push({ title: "Recently Played", albums: items });
+      } catch (e: any) {
+        console.warn("[home] recently-played failed:", e?.response?.status, e?.message);
+      }
+    }
   }
 
   // "Find Your Mood" — Apple's Moods & Activities editorial room, same shelf the web Home shows

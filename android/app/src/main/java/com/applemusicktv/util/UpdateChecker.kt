@@ -6,6 +6,7 @@ import androidx.core.content.FileProvider
 import com.applemusicktv.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -124,6 +125,38 @@ object UpdateChecker {
             out
         }.rethrowCancellation()
     }
+
+    // ── Process-lifetime download ────────────────────────────────────────────
+    // The download must NOT die when the user navigates to another Settings section: a
+    // rememberCoroutineScope() in the composable is cancelled the moment UpdatesSection leaves
+    // composition. This scope lives for the whole process, and the UI observes these flows, so
+    // leaving and returning to the Updates section re-attaches to the in-flight download.
+    private val dlScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.IO,
+    )
+    /** -1 = idle, 0f..1f = downloading. */
+    val downloadProgress = kotlinx.coroutines.flow.MutableStateFlow(-1f)
+    /** Set to the finished APK on a successful download (UI consumes it, then installs). */
+    val downloadedApk = kotlinx.coroutines.flow.MutableStateFlow<File?>(null)
+    /** Flipped true on a failed download; UI shows an error then clears it. */
+    val downloadFailed = kotlinx.coroutines.flow.MutableStateFlow(false)
+    private var dlJob: kotlinx.coroutines.Job? = null
+
+    /** Start (or no-op if one is already running) a download on the process-lifetime scope. */
+    fun startDownload(context: Context, info: UpdateInfo) {
+        if (dlJob?.isActive == true) return
+        downloadFailed.value = false
+        downloadedApk.value = null
+        downloadProgress.value = 0f
+        dlJob = dlScope.launch {
+            download(context.applicationContext, info) { downloadProgress.value = it }
+                .onSuccess { downloadProgress.value = -1f; downloadedApk.value = it }
+                .onFailure { downloadProgress.value = -1f; downloadFailed.value = true }
+        }
+    }
+
+    /** Take the finished APK (clears the flow so it installs once). */
+    fun consumeDownloaded(): File? = downloadedApk.value?.also { downloadedApk.value = null }
 
     /** Launch the system installer for a downloaded APK. */
     fun install(context: Context, apk: File) {
