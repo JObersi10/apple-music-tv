@@ -1,76 +1,135 @@
-# Roadmap — deferred work
+# Roadmap
 
-## Artist page (V2) revamp — DO FIRST
-`ArtistDetailScreenV2.kt`. Two things:
-1. **Collapsing hero, not a fixed block.** Today the artist photo is LazyColumn item 0 (480dp) that
-   scrolls away entirely. Wanted: the photo stays as a **backdrop** and fades *behind/into* the Top
-   Songs (Apple style) — content scrolls up over the gradient, the picture is still visible mid-page,
-   not pinned on top. Likely: pin the image in the `Box` background, overlay the scrolling content, and
-   drive its alpha/parallax from the LazyColumn scroll offset; reset cleanly on scroll back to top.
-2. **Focus-up trap.** Once focus goes DOWN into Top Songs / lower shelves you can't come back UP. Cause:
-   the hero controls scroll off-screen and get disposed, so there's no focusable target above. Fix with a
-   focus restorer / keeping the hero controls reachable (e.g. `focusRestorer`, a sticky control row, or
-   scroll-to-top on Up from the first shelf). Verify on-device — TV focus can't be checked blind.
+A living list of planned work, ideas, and known limits for Apple Music TV. Pulled together
+from the project notes. Status key:
 
+- `[ ]` planned / not started
+- `[~]` partially done or needs verification
+- `[research]` needs a probe or capture before it can be built
+- `[closed]` decided against or a hard limit (kept for history)
 
-## Lyrics translation without the proxy
-Today `/api/translate` (proxy) does a keyless Google `translate_a/single` call and the app calls the
-proxy. To drop the server dependence, move the call **into the app** — either:
-- Direct keyless call to `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=<lang>&dt=t&q=<lines>`
-  and parse the nested JSON array (batch all lines with a newline join, like the server does), or
-- ML Kit Translate (`com.google.mlkit:translate`) for true offline (one-time per-language model download).
+---
 
-Kept the working proxy version for now (per "use an API … else remove it for now, add to roadmap").
+## Input & control
 
-## Music-video picture bleed — ACCEPTED HARDWARE LIMIT (closed)
-Exhausted on-device on this MTK Fire TV; none cleared the latched protected buffer:
-1. 1px behind the window — bled through the Videos tab.
-2. Destroy on leave — orphaned the SurfaceFlinger layer (latches the last protected buffer).
-3. Audio-only rebuild, surface far off-screen — still bled.
-4. `setSecure(false)` / lockCanvas black frame / TextureView (MTK GRALLOC rejects protected fmt 0x23) / L3 (firmware forces `.secure` codec anyway).
-5. **(current) Avenue 4 — hard-stop:** fully release the secure codec on leave (`hardStopVideo`, confirmed `ComponentDeInit`), unmount surface, toast "Video paused — audio still playing", rebuild on return. Kills the live decoder (stops the residual bleed's power source + BT underflow) but the compositor's latched frame is a firmware wall.
+- `[ ]` **Intent-based control** (borrowed from AMTV `megarohas/apple-music-android-tv`). Accept simple
+  Android intents so voice remotes, Tasker, and scripts can drive playback without the UI:
+  `am start -n com.applemusicktv/.MainActivity --es play <ra.…|pl.…|album-id>` and
+  `--es cmd next|prev|pause|play|toggle|favorite|unfavorite`. IDs are the ones in Apple Music links.
+  Dead simple, enables Google Assistant / automation integration. Wire into `MainActivity`
+  `onNewIntent` → the existing `playerVm` / `playStation` / rating calls.
+- `[~]` **Touch audit** — tap + long-press sweep is in; D-pad-shaped bits (focus-select, lyric scrub,
+  long-press menus) need a touch device to verify. Dead-tap leaves no logcat.
+- `[ ]` **Controller rumble to bass** — `RumbleController` exists; verify motor detection on real pads,
+  tune amplitude follow.
+- `[ ]` **MV player queue D-pad movement** — the music-video player queue isn't navigable by remote yet.
 
-Only guaranteed cure = audio-only MVs (never build a secure decoder) — declined, keeps the picture. Do NOT re-attempt surface/track/DRM tricks; all proven dead here. See memory `video-surface-bleed` / `mv-restore-secure-surface`.
+## Now Playing & lyrics
 
-## Music-video: ~1s video reload when returning to Now Playing
-Leaving Now Playing disables the video track (frees the secure decoder so BT audio doesn't stutter);
-returning re-enables it, and the decoder + surface re-acquire takes ~1s before the picture is back.
-Keeping the decoder alive off-screen (v6) removes the delay but churns the secure decoder and
-**stutters Bluetooth audio**, so track-disable stays. Options to try on-device: (a) pre-warm the video
-decoder a beat before the nav transition completes; (b) hold the last frame (`setKeepContentOnPlayerReset`)
-so the reload isn't visible; (c) accept it. Alternatively, a **hard "stop video on leave"** — close the
-MV entirely when navigating away instead of continuing its audio — kills the delay, the bleed, and the
-stutter in one go, at the cost of the "audio keeps playing like a song across tabs" behaviour.
+- `[ ]` **Fullscreen ambient motion backdrop** — render the album's motion loop (`/api/motion/:songId`,
+  already fetched for `MotionCover`) fullscreen behind the lyrics/queue, under the colour wash, muted +
+  looping, only when motion art exists. One decoder; gate behind Low Power off. Must be an opt-in
+  Settings toggle (a raw version was disliked as the default — see `docs/apple-apk-findings.md` §2).
+- `[~]` **Sing focus / highlight** — the Sing pill D-pad focus chain is built but unverified (compose
+  whenever `singEnabled`, `focusEligible` gates `canFocus`). Verify via `NowPlayingFocus` logcat.
+- `[ ]` **Held/slow-word one-frame blank** at a fast line flip — a lit held word vanishes ~1 frame then
+  returns. Word-level cousin of the fixed line-level flash. Device loop needed; don't blind-patch.
+- `[ ]` **Seek-bar horizontal margin cutoff** during the chrome fade — needs a user screencap to locate.
+- `[ ]` **Japanese sung-line swell pushes the line below** (romanized + plain) — layout-time vs
+  runtime-swell; needs live iteration.
+- `[ ]` **Timestamp shows 0:01 at song start** (should be 0:00); scrub should glide, not snap.
+- `[ ]` **Early Scroll** (from spicy-lyrics-mobile) — begin scrolling to the next line slightly before it
+  goes active; directly targets the "abrupt line move" feel.
+- `[ ]` **Translation / romanization display modes** — below vs replace the lead line (port from
+  spicy-lyrics-mobile's `translation/` package into the V2 Canvas renderer). Own build + device loop.
+- `[ ]` **TTML / "Lyrics Manager" picker** — when a song has lyrics from more than one source
+  (Spicy / Apple / lrclib / AMLL TTML DB), let the user pick which to use; remember per song.
+- `[research]` **Extra lyric sources** — AMLL TTML DB as a word-synced source; Genius human
+  romanizations/translations.
+- `[~]` **Lyrics translation without the proxy** — move the keyless Google call into the app, or ML Kit
+  Translate for true offline. Proxy version kept for now.
+- `[research]` **Apple's native lyric translations** — Apple returns translations inline (`secondary`
+  spans); upgrade `/api/lyrics/:id` to request/parse them, Google as fallback. Exact param needs a probe.
 
-## Dynamic Now Playing background — Apple's ambient-video approach
-Confirmed from music.apple.com's lyrics fullscreen DOM: Apple layers two things behind the lyrics —
-1. a `<canvas data-testid="now-playing-backdrop">` painting the animated color wash (we already do this
-   in `DynamicBackground` — canvas gradient blobs from the artwork palette), and
-2. an `<amp-ambient-video>` — the album's editorial **motion loop** — as a full backdrop behind the
-   artwork when one exists.
-We ALREADY fetch that motion loop: `GET /api/motion/:songId` returns the square motion-art HLS, and
-`MotionCover` plays it over the static cover on Now Playing. The remaining work is to also render that
-same motion URL FULLSCREEN behind the lyrics/queue (under the color wash + darkening overlays), muted +
-looping, only when `motionUrl != null`; fall back to the pure color wash otherwise. Low risk — reuses
-the URL and the ExoPlayer/MotionCover plumbing already in place. Keep the 4-blob perf budget; the video
-is one decoder, so gate it behind Low Power off.
+## Audio & playback
 
-## Lyrics translation — upgrade to Apple's native translations
-Today translation uses the proxy's keyless Google endpoint (`/api/translate`) — works but unofficial
-and occasionally rate-limited. Apple's own lyrics API returns translations inline (seen in the web DOM:
-`enable-translations="true"` → a `secondary` line per lyric). Upgrade `/api/lyrics/:id` to request and
-parse Apple's own translation track (the `secondary`/localization spans) so translations are official
-and don't depend on Google. Keep the Google path as the fallback for songs Apple hasn't translated.
+- `[research]` **Dolby Atmos / spatial passthrough** — flagged valuable on Fire TV (pass E-AC-3 JOC to a
+  capable AVR/soundbar). Blocked on: Atmos is a non-Widevine flavour (FairPlay) we'd have to
+  decrypt+remux without transcoding, and no Atmos gear to verify against yet. Park, don't delete.
+- `[research]` **Lossless (ALAC)** — same wall: the enhancedHls ALAC/Atmos renditions are FairPlay-only
+  (`skd://`, no Widevine session key). A real path needs the native FairPlay stack
+  (`docs/fairplay-native-lossless-feasibility.md`) or proof Apple issues a Widevine license for them.
+  Honest per-track codec menu today = AAC only.
+- `[ ]` **AutoMix options** (Orpheon-style) — Settings → Playback → AutoMix: intensity (±4/8/12%
+  stretch), tempo-lock on/off, transition length. The 5 transition shapes (thin/dark/overlap/handover/
+  plain) are a bigger band-kill engine for later.
+- `[ ]` **AutoMix on skip** — `next()`/`prev()` hard-cut today; make a skip start a beat-matched
+  transition (a 2nd skip mid-transition = immediate cut). Needs the crossfade/fade engine callable from
+  `next()`, not just the end-of-song window.
+- `[~]` **Sound Check / loudness normalization** — not applied on either path; quiet masters stay quiet.
+  Unverified lead: `webPlayback` may carry a per-asset gain.
 
-## Other queued polish
-- Soft margins (content fades under the top bar).
-- Artist video hero + collapsing hero.
-- Radio/Videos card-size + accent fine-tuning vs Home/New.
-- MV audio-only rebuild speed (tied to the video-model recode).
+## Library & social (from the Apple APK)
 
-## Album page: Music Videos section
-Albums rarely carry MVs in the tracklist, but the artist often has related MVs. Add a "Music Videos"
-shelf at the BOTTOM of `AlbumDetailScreen` — pull the artist feed (`/api/artists/:id/full` already
-returns `musicVideos`) using the album's `artistId`, filter to videos matching this album/era, render
-as 16:9 thumbnails that play via `playerVm.playAlbum(videos, i)`. Also consider MV badges on search
-results.
+- `[ ]` **Love / Dislike a song** — `PUT /v1/me/ratings/songs/{id}` body `{"value": 1 | -1}`. A ··· menu
+  action + small server route + standalone mirror. High value (dislike tunes recs). Pairs with the
+  intent `favorite`/`unfavorite` commands above.
+- `[ ]` **Recently Played (tracks) shelf** — `GET /v1/me/recent/played/tracks` (+ `/recent/radio-stations`).
+- `[ ]` **Heavy Rotation shelf** — `GET /v1/me/history/heavy-rotation`.
+- `[ ]` **Richer recommendations** — `/v1/me/recommendations/modules` + `/suggested`.
+- `[ ]` **Profiles (multi-MUT)** — named profiles with avatars, swap active MUT on device + proxy, reload
+  home/library. `ProfilePreferences` holding `{name, mut, storefront}`.
+
+## Reporting / scrobble
+
+- `[research]` **Play reporting to Apple history** — the web-player JSPLAY path is built
+  (`server/src/routes/report.ts`), device-verify against `/v1/me/recent/played/tracks`. The *native*
+  `MZTiltActivity` signed path needs a mitm capture of the official app before it can be replicated.
+
+## Discovery & browse
+
+- `[ ]` **Album hero via editorialArtwork** — request `extend=editorialArtwork` for albums and theme the
+  AlbumDetail hero like the artist hero already does (`heroUrl` / gradient / bg colour).
+- `[ ]` **Soft margins** — content fades under the top bar.
+- `[ ]` **Radio / Videos card-size + accent fine-tuning** vs Home/New shelves.
+
+## Artist / album pages
+
+- `[ ]` **Collapsing artist hero** — keep the photo as a fading backdrop behind Top Songs (Apple style),
+  driven by scroll offset, instead of a block that scrolls away. Plus fix the **focus-up trap** (can't
+  return UP once focus drops into lower shelves) with a focus restorer / sticky control row. Verify on
+  device — TV focus can't be checked blind.
+- `[x]` ~~Album "Music Videos" shelf~~ — done (`/api/albums/:id/music-videos`).
+
+## Platform / infra
+
+- `[~]` **i18n string migration** — infra is in (`res/values/strings.xml`, `values-nl/`,
+  `docs/CONTRIBUTING-i18n.md`); migrating the rest of the hardcoded strings is mechanical follow-up.
+- `[ ]` **True no-PC mode** — standalone covers playback; browse/library/search/lyrics/artwork still need
+  the proxy. Finishing means porting `server/src/routes/` (9 route files of amp-api calls + mapping) to
+  Kotlin; the hard parts (bearer scrape, webPlayback, Widevine) are already in `AppleDirectClient`.
+- `[ ]` **ANR root-cause** — a Now-Playing-entry-during-motion-load ANR was seen once; investigate
+  main-thread blockers (CPU blur in composition, decoder prepare, safety-net load churn).
+- `[ ]` **Now Playing render perf** — median frame time is poor on this MTK box (lyrics Canvas + Lava
+  Lamp + DynamicBackground together). Profile which layer dominates before changing anything.
+
+## Distribution
+
+- `[ ]` **IzzyOnDroid** — F-Droid-compatible repo that pulls APKs from GitHub releases (auto-updates for
+  F-Droid users). Best external channel for a sideloaded TV app.
+- `[ ]` Share on r/AndroidTV, r/fireTV, XDA (Fire TV / Android TV), Show HN; get onto an
+  awesome-android-tv list.
+
+## Known hardware limits (closed)
+
+- `[closed]` **Music-video picture bleed** on this MTK Fire TV — a latched secure/HDCP compositor buffer
+  survives the decoder. Everything app-controllable was tried and failed (`setSecure(false)`, lockCanvas,
+  TextureView, L3, track-disable, full codec release). The proxy MV path (`/api/stream/mv/:id`, plain
+  non-secure decoder) sidesteps it. Don't re-attempt surface/track/DRM tricks. See memory
+  `video-surface-bleed`.
+- `[closed]` **MV ~1s reload** when returning to Now Playing — track-disable frees the secure decoder so
+  BT audio doesn't stutter; the reacquire costs ~1s. Keeping it warm off-screen stutters Bluetooth, so
+  this stays. The proxy MV path largely removes the need.
+- `[closed]` **Standalone chop on some encodes** — fMP4 segment gaps the proxy repairs with
+  `aresample=async=1`; nothing on-device does that. Standalone stays default-off; a 3-rebuffer fallback
+  moves the song to the proxy.

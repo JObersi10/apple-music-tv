@@ -4,7 +4,7 @@
 
 # Apple Music TV
 
-**A native Apple Music experience for Fire TV, Android TV, and Google TV.**
+**A native, open-source Apple Music client for Android TV, Google TV, and Fire TV** — NVIDIA Shield, Chromecast with Google TV, and the Fire TV Stick included. Standalone, on-device playback; bring your own subscription.
 
 [![Download APK](https://img.shields.io/badge/Download-APK-FA233B?style=for-the-badge&logo=android&logoColor=white)](https://github.com/JObersi10/apple-music-tv/releases/download/dev/app-debug.apk)
 [![Releases](https://img.shields.io/badge/All-Releases-333?style=for-the-badge&logo=github&logoColor=white)](https://github.com/JObersi10/apple-music-tv/releases)
@@ -68,8 +68,11 @@
    adb install -r app-debug.apk
    ```
    (Or use a sideload app like Downloader with the release URL.)
-3. **Add your Music-User-Token** — open `http://<TV_IP>:8080` on your phone and paste it in. [How to find your token →](docs/TECHNICAL.md#getting-your-music-user-token)
-   Easiest way to get the token: the companion phone app **[AM MUT Extractor](https://github.com/JObersi10/am-mut-extractor)** — sign into Apple Music on your phone (where the keyboard works), copy the token, paste it here.
+3. **Sign in to Apple Music** — on first launch the TV shows a QR code. Scan it with your phone, then either:
+   - **Sign in with your Apple ID** through the on-screen flow — your phone relays the typing to the TV, which never sees your password, or
+   - **Paste a Music-User-Token** directly.
+
+   No token extraction needed. If you'd still rather not type on the TV, the companion app **[AM MUT Extractor](https://github.com/JObersi10/am-mut-extractor)** signs you in on your phone and hands back a token to paste. [More on tokens →](docs/TECHNICAL.md#getting-your-music-user-token)
 
 Standalone mode needs no server. The optional PC proxy path is described in the [technical guide](docs/TECHNICAL.md#optional-pc-proxy-server).
 
