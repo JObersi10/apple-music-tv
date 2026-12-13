@@ -617,12 +617,27 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
             ?: ea?.get("superHeroWide") ?: ea?.get("brickPlus")) as? Map<*, *>
         val heroUrl = (heroArt?.get("url") as? String)
             ?.replace("{w}", "1600")?.replace("{h}", "900")?.replace("{f}", "jpg")
+        // Custom artist logo + hero motion video — same flavours the proxy parses (HAR-verified).
+        val logoArt = ea?.get("musicContentColorLogoTrimmed") as? Map<*, *>
+        val logoW = (logoArt?.get("width") as? Number)?.toDouble() ?: 0.0
+        val logoH = (logoArt?.get("height") as? Number)?.toDouble() ?: 0.0
+        val logoUrl = (logoArt?.get("url") as? String)?.takeIf { logoW > 0 && logoH > 0 }
+            ?.replace("{w}", "1200")?.replace("{h}", (1200 * logoH / logoW).toInt().toString())
+            ?.replace(Regex("\\.(jpg|webp)$"), ".png")
+        val heroVid = ((attrs["editorialVideo"] as? Map<*, *>)?.get("motionArtistFullscreen16x9") as? Map<*, *>)
+        val heroVideoUrl = heroVid?.get("video") as? String
+        val heroPosterUrl = ((heroVid?.get("previewFrame") as? Map<*, *>)?.get("url") as? String)
+            ?.replace("{w}", "1600")?.replace("{h}", "900")?.replace("{c}", "bb")?.replace("{f}", "jpg")
 
         ArtistFullDto(
             id = item["id"] as? String ?: catId,
             name = attrs["name"] as? String ?: "",
             artworkUrl = artwork(attrs),
             heroUrl = heroUrl,
+            logoUrl = logoUrl,
+            logoAspect = if (logoW > 0 && logoH > 0) (logoW / logoH).toFloat() else null,
+            heroVideoUrl = heroVideoUrl,
+            heroPosterUrl = heroPosterUrl,
             heroBgColor = (heroArt?.get("bgColor") as? String)?.let { "#$it" },
             heroTextColor = (heroArt?.get("textColor1") as? String)?.let { "#$it" },
             genreNames = (attrs["genreNames"] as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
