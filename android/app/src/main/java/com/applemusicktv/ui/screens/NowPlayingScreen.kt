@@ -626,7 +626,7 @@ fun NowPlayingScreen(
                 // stack ("mixing pill pushes up everything"). Fixed = zero layout shift; cover and
                 // controls stay put, the pill just appears in the gap already there.
                 Box(
-                    Modifier.fillMaxWidth().height(26.dp),
+                    Modifier.fillMaxWidth().height(34.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (mixingFade > 0.01f) {
@@ -3545,17 +3545,18 @@ private fun MixingPill(reduceMotion: Boolean, fade: Float = 1f) {
             .graphicsLayer { this.alpha = alpha; scaleX = scale; scaleY = scale; clip = false }
             .clip(RoundedCornerShape(50))
             .background(Color(0x26FFFFFF))
-            .padding(horizontal = 12.dp, vertical = 5.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         com.applemusicktv.ui.components.Icon(Glyph.WAND_RAYS, size = 14.dp, color = Color.White)
-        // Explicit line height + font padding kept on: the default line-height trim clipped
-        // the "g" descender inside the fixed slot (user-validated). 12sp text in a 26dp slot
-        // with 5dp vertical padding now has headroom on both sides.
+        // Descender headroom (user, live): the 26dp slot was EXACTLY the pill height
+        // (16sp line + 5dp×2 padding), so the "g" clipped at the slot/pill edge despite
+        // font padding. Slot is now 34dp with 6dp padding and an 18sp line — the pill
+        // (~30dp) floats with spare room on every side, still zero layout shift.
         Text(
             "Mixing", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
-            lineHeight = 16.sp,
+            lineHeight = 18.sp,
             style = androidx.compose.ui.text.TextStyle(platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = true)),
         )
     }
