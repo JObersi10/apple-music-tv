@@ -104,13 +104,19 @@ class InAppWebServer @Inject constructor(
     /** Called once at app start: remember the scope and start only if enabled. */
     fun boot(scope: CoroutineScope) {
         appScope = scope
-        if (isEnabled) start(scope)
+        if (isEnabled || guestPrefs.enabled()) start(scope)
+        // Keep the server reachable for GUESTS even when the phone web server is toggled off. If
+        // Guest Queue gets enabled from the TV while the web server is off, bring the socket up.
+        scope.launch {
+            guestPrefs.enabled.collect { on -> if (on && job?.isActive != true) appScope?.let { start(it) } }
+        }
     }
 
     /** Toggle from Settings — starts or stops the phone web server and persists the choice. */
     fun setEnabled(on: Boolean) {
         wsPrefs.edit().putBoolean("web_enabled", on).apply()
-        if (on) appScope?.let { start(it) } else stop()
+        if (on) appScope?.let { start(it) }
+        else if (!guestPrefs.enabled()) stop()  // keep serving /guest* when guests still need it
     }
 
     /**
@@ -256,6 +262,11 @@ class InAppWebServer @Inject constructor(
             val query = path.substringAfter('?', "").split('&').filter { it.contains('=') }
                 .associate { it.substringBefore('=') to java.net.URLDecoder.decode(it.substringAfter('='), "UTF-8") }
             when {
+                // Web server toggled OFF but still up for guests: block every management route,
+                // keep only the /guest* surface reachable.
+                !isEnabled && !route.startsWith("/guest") ->
+                    send(out, if (method == "GET") 200 else 403, "text/html",
+                        "<!DOCTYPE html><meta charset=UTF-8><body style='font-family:-apple-system,sans-serif;background:#0a0a0a;color:#888;padding:40px;text-align:center'><h2>Phone web server is off</h2><p>Turn it on from the TV (Settings &rarr; System) to manage your token here.<br>The Guest Queue is still reachable.</p></body>")
                 method == "GET"  && path == "/"            -> send(out, 200, "text/html", html())
                 method == "GET"  && path == "/status"      -> send(out, 200, "application/json", status())
                 method == "GET"  && path == "/logs"        -> send(out, 200, "application/json", logsJson())
@@ -277,6 +288,7 @@ class InAppWebServer @Inject constructor(
             method == "POST" && path == "/set-server-ip"       -> { applyServerIp(parseField(body, "serverip")); redirect(out, "/") }
                 method == "POST" && path == "/set-volume-leveling" -> { applyVolumeLeveling(parseField(body, "vol")); redirect(out, "/") }
                 method == "POST" && path == "/set-background-play" -> { applyBackgroundPlay(parseField(body, "bg")); redirect(out, "/") }
+                method == "POST" && path == "/set-guest-level"     -> { applyGuestLevel(parseField(body, "level")); redirect(out, "/") }
                 // Guest Queue (S6) — all routes 403 unless level != Off AND the ?t= token is current.
                 method == "GET"  && route == "/guest"          -> if (guestAuthorized(query)) send(out, 200, "text/html", guestHtml(query["t"] ?: ""), "Cache-Control: no-store\r\n") else send(out, 403, "text/plain", "Guest queue is off, or this link expired. Ask the TV to show a fresh QR code.")
                 method == "GET"  && route == "/guest-api"      -> if (guestAuthorized(query)) send(out, 200, "application/json", guestApiJson(), "Cache-Control: no-store\r\n") else send(out, 403, "application/json", "{\"error\":\"forbidden\"}")
@@ -815,13 +827,38 @@ async function send(target, enter){
         }
     }
 
-    private fun status() = """{"hasMUT":${prefs.hasMUT()},"mutLen":${prefs.getMUT().length},"url":"${serverUrl()}","signInOpen":${signInRelay != null},"hasCrash":${com.applemusicktv.util.CrashReporter.lastCrash(context) != null}}"""
+    private fun status(): String {
+        val snap = runCatching { guestStateProvider?.invoke() }.getOrNull()
+        val npTitle = org.json.JSONObject.quote(snap?.nowTitle ?: "")
+        val npArtist = org.json.JSONObject.quote(snap?.nowArtist ?: "")
+        return """{"hasMUT":${prefs.hasMUT()},"mutLen":${prefs.getMUT().length},"url":"${serverUrl()}","signInOpen":${signInRelay != null},"hasCrash":${com.applemusicktv.util.CrashReporter.lastCrash(context) != null},"npTitle":$npTitle,"npArtist":$npArtist,"npPlaying":${snap?.isPlaying == true}}"""
+    }
     // Proper JSON escaping. The old naive concat only swapped " → ', so any log line with a
     // backslash, newline, tab or control char (a path, the "\u0000advancing" guard sentinel, etc.)
     // produced MALFORMED JSON → the :8080 page's JSON.parse threw and the whole app-log view went
     // blank/stale. org.json.JSONArray escapes everything correctly.
     private fun logsJson() = org.json.JSONArray(getLogs()).toString()
     private fun netLogsJson() = org.json.JSONArray(NetworkLog.getAll()).toString()
+
+    private fun applyGuestLevel(v: String?) {
+        val lvl = com.applemusicktv.data.GuestLevel.entries.firstOrNull { it.name.equals(v?.trim(), true) }
+            ?: com.applemusicktv.data.GuestLevel.OFF
+        guestPrefs.setLevel(lvl)
+        if (lvl != com.applemusicktv.data.GuestLevel.OFF) { guestPrefs.setEnabled(true); guestPrefs.ensureToken() }
+        addLog("OK", "Guest level → ${lvl.label}")
+    }
+
+    /** Render a QR matrix as an inline SVG (server-side) with a 4-module quiet zone. */
+    private fun qrSvg(text: String, px: Int = 220): String {
+        val m = com.applemusicktv.util.QrCode.encode(text) ?: return ""
+        val n = m.size; val margin = 4; val dim = n + margin * 2
+        val sb = StringBuilder()
+        sb.append("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 $dim $dim' width='$px' height='$px' shape-rendering='crispEdges' style='border-radius:8px'>")
+        sb.append("<rect width='$dim' height='$dim' fill='#fff'/>")
+        for (y in 0 until n) for (x in 0 until n) if (m[y][x]) sb.append("<rect x='${x + margin}' y='${y + margin}' width='1' height='1' fill='#000'/>")
+        sb.append("</svg>")
+        return sb.toString()
+    }
 
     private fun html(): String {
         val has = prefs.hasMUT()
@@ -835,6 +872,14 @@ async function send(target, enter){
         val bgPlayOn = pp.getBoolean("background_play", true)
         val currentCrossfade = crossfadePrefs.getDuration()
         val crossfadeSec = "%.1f".format(currentCrossfade / 1000f)
+        val gLevel = guestPrefs.level()
+        val gToken = if (gLevel != com.applemusicktv.data.GuestLevel.OFF) guestPrefs.ensureToken() else guestPrefs.token()
+        val guestUrl = "${serverUrl()}/guest?t=$gToken"
+        val guestQr = if (gLevel != com.applemusicktv.data.GuestLevel.OFF && gToken.isNotBlank()) qrSvg(guestUrl) else ""
+        val guestLevelButtons = com.applemusicktv.data.GuestLevel.entries.joinToString("") { lvl ->
+            val sel = lvl == gLevel
+            "<button name=level value=${lvl.name} class='btn ${if (sel) "btn-p" else "btn-s"}' type=submit style='text-align:left;margin-top:0'>${lvl.label}<div style='font-size:10px;font-weight:400;color:${if (sel) "#ffd7dc" else "#555"}'>${lvl.hint}</div></button>"
+        }
         val logRows = getLogs().reversed().take(80).joinToString("") { log ->
             val cls = when { log.contains("[OK]") -> "g"; log.contains("[ERROR]") -> "r"; log.contains("[WARN]") -> "y"; else -> "d" }
             "<div class=$cls>${log.replace("<","&lt;")}</div>"
@@ -872,6 +917,8 @@ function refresh(){
   fetch('/status').then(r=>r.json()).then(s=>{
     const el=document.getElementById('status');
     if(el)el.innerHTML=s.hasMUT?'<div class="row"><div class="dot dot-g"></div><div><div class=label>Music-User-Token active</div></div></div>':'<div class="row"><div class="dot dot-r"></div><div><div class=label>No token</div></div></div>';
+    const np=document.getElementById('np');
+    if(np){if(s.npTitle){np.style.display='flex';document.getElementById('npt').textContent=(s.npPlaying?'▶ ':'⏸ ')+s.npTitle;document.getElementById('npa').textContent=s.npArtist||'';}else{np.style.display='none';}}
   });
   fetch('/logs').then(r=>r.json()).then(logs=>{
     const el=document.getElementById('applogs');
@@ -882,7 +929,7 @@ function refresh(){
     if(el)el.innerHTML=logs.reverse().slice(0,100).map(l=>{const c=l.includes('✓')?'g':l.includes('✗')?'r':'d';return'<div class='+c+'>'+l.replace(/</g,'&lt;')+'</div>';}).join('')||'<div class=d>No requests.</div>';
   });
 }
-setInterval(refresh,3000);
+setInterval(refresh,3000);refresh();
 function copyLogs(id){
   fetch(id==='applogs'?'/logs':'/netlogs').then(r=>r.json()).then(logs=>{
     const text=logs.reverse().join('\n');
@@ -910,6 +957,11 @@ function legacyCopy(text,done,b){
 </head><body>
 <h1>Apple Music TV</h1>
 <p class=sub>${serverUrl()}</p>
+
+<div id=np class=card style="display:none;align-items:center;gap:12px">
+<div class=dot style="background:#34c759"></div>
+<div style="flex:1;min-width:0"><div id=npt class=label style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div><div id=npa class=sub2 style="color:#888;font-family:-apple-system,sans-serif"></div></div>
+</div>
 
 <div class=card>
 <h2>Status</h2>
@@ -968,6 +1020,13 @@ Press the button and Apple’s real sign-in opens <b>on the TV</b>. Then type yo
 
 <!-- Standalone toggle moved to the on-TV Dev menu (Settings → Standalone playback); removed here so
      there's one source of truth. The footer still shows its current status. -->
+
+<div class=card>
+<h2>Guest Queue</h2>
+<div style="font-size:12px;color:#aaa;margin-bottom:10px">Let guests add songs from their phone. Tap a level to set what they can do:</div>
+<form method=POST action=/set-guest-level><div style="display:flex;flex-direction:column;gap:6px">$guestLevelButtons</div></form>
+${if (guestQr.isNotEmpty()) "<div style='text-align:center;margin-top:14px'><div style='display:inline-block'>$guestQr</div><div class=sub2 style='color:#aaa;margin-top:8px;word-break:break-all'>Scan to join — $guestUrl</div></div>" else "<div style='font-size:11px;color:#555;margin-top:10px'>Pick a level above to show the join QR code.</div>"}
+</div>
 
 <div class=card>
 <h2>Volume Leveling</h2>

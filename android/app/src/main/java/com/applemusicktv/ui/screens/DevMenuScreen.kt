@@ -139,9 +139,16 @@ fun DevMenuScreen(
                 )
             }
             Toggle(
-                label = "Standalone playback", on = state.standaloneOn,
-                sub = if (state.standaloneOn) "Decode on this device — no PC required" else "Stream through the PC server",
-                onToggle = { vm.toggleStandalone() },
+                label = "Apple Music Sing (Experimental)", on = pstate.singEnabled,
+                sub = if (pstate.singEnabled) "Lowers centre-channel vocals (karaoke-style)" else "Dim lead vocals — centre-band attenuation, not true stem separation",
+                onToggle = { playerVm.toggleSing() },
+            )
+            var playReporting by remember { mutableStateOf(playerVm.playReportingEnabled()) }
+            Toggle(
+                label = "Report plays to Apple",
+                on = playReporting,
+                sub = if (playReporting) "Plays are recorded in your Apple Music listening history" else "Off — nothing is reported to Apple",
+                onToggle = { playReporting = !playReporting; playerVm.setPlayReporting(playReporting) },
             )
             Toggle(
                 label = "Volume leveling", on = pstate.volumeLeveling,
@@ -369,12 +376,10 @@ fun DevMenuScreen(
                 onDec = { stepRemote(-1) },
                 onInc = { stepRemote(1) },
             )
-            var playReporting by remember { mutableStateOf(playerVm.playReportingEnabled()) }
             Toggle(
-                label = "Report plays to Apple",
-                on = playReporting,
-                sub = if (playReporting) "Plays are recorded in your Apple Music listening history (proxy server needed)" else "Off — nothing is reported to Apple",
-                onToggle = { playReporting = !playReporting; playerVm.setPlayReporting(playReporting) },
+                label = "Standalone playback", on = state.standaloneOn,
+                sub = if (state.standaloneOn) "Decode on this device — no PC required" else "Stream through the PC server",
+                onToggle = { vm.toggleStandalone() },
             )
           }
 
@@ -397,11 +402,6 @@ fun DevMenuScreen(
                 sub = if (pstate.avSyncAuto) "Adds a Bluetooth estimate on top automatically"
                       else "Manual — only your extra below is added to the baseline",
                 onToggle = { playerVm.setAvSyncAuto(!pstate.avSyncAuto) },
-            )
-            Toggle(
-                label = "Apple Music Sing (Experimental)", on = pstate.singEnabled,
-                sub = if (pstate.singEnabled) "Lowers centre-channel vocals (karaoke-style)" else "Dim lead vocals — centre-band attenuation, not true stem separation",
-                onToggle = { playerVm.toggleSing() },
             )
             Toggle(
                 label = "Haptics to the music", on = pstate.rumbleEnabled,
@@ -652,7 +652,11 @@ private fun UpdatesSection(initialUpdate: UpdateInfo? = null) {
     var checking by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var update by remember { mutableStateOf(initialUpdate) }
-    var progress by remember { mutableStateOf(-1f) } // -1 = not downloading
+    // Download state lives in UpdateChecker (process scope) so navigating to another Settings
+    // section no longer cancels the download — the UI just re-observes these flows on return.
+    val progress by UpdateChecker.downloadProgress.collectAsState()
+    val finishedApk by UpdateChecker.downloadedApk.collectAsState()
+    val dlFailed by UpdateChecker.downloadFailed.collectAsState()
     var beta by remember { mutableStateOf(com.applemusicktv.util.UpdatePreferences.betaEnabled(ctx)) }
 
     // Fire OS often RECREATES MainActivity when the unknown-sources settings screen returns, which
@@ -748,14 +752,19 @@ private fun UpdatesSection(initialUpdate: UpdateInfo? = null) {
                 Text("Update available: v${info.version}", fontSize = 13.sp, color = Color(0xFF6BCB77), fontWeight = FontWeight.SemiBold)
                 if (info.notes.isNotEmpty())
                     Text(info.notes.take(400), fontSize = 10.sp, color = Color(0xFF999999), lineHeight = 14.sp)
+                // Install when the process-scope download finishes; show an error if it failed. These
+                // fire no matter which Settings section was on screen when the download completed.
+                LaunchedEffect(finishedApk) {
+                    UpdateChecker.consumeDownloaded()?.let { installOrRequestGrant(it) }
+                }
+                LaunchedEffect(dlFailed) {
+                    if (dlFailed) { status = "Download failed"; update = null; UpdateChecker.downloadFailed.value = false }
+                }
                 if (progress < 0f) {
                     val mb = if (info.sizeBytes > 0) " · %.1f MB".format(info.sizeBytes / 1024f / 1024f) else ""
-                    ActionBtn("Download & Install$mb", Color(0xFF14351F)) {
-                        progress = 0f
-                        scope.launch {
-                            UpdateChecker.download(ctx, info) { progress = it }
-                                .onSuccess { apk -> progress = -1f; installOrRequestGrant(apk) }
-                                .onFailure { progress = -1f; status = "Download failed"; update = null }
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        ActionBtn("Download & Install$mb", Color(0xFF14351F)) {
+                            UpdateChecker.startDownload(ctx, info)
                         }
                     }
                 } else {

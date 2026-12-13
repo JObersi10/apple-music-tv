@@ -599,8 +599,14 @@ fun NowPlayingScreen(
                 LaunchedEffect(song.id) {
                     // Same programmatic-park suppression: a song advancing while idle must
                     // not pop the chrome back just because focus re-parked on play.
-                    parkSuppressWakeUntilMs = System.currentTimeMillis() + 1500
-                    try { playFocus.requestFocus() } catch (_: Exception) {}
+                    // Do NOT steal focus during an AutoMix/crossfade flip: the display flips to the
+                    // incoming track at the mix midpoint while the user may be mid-interaction (e.g.
+                    // inside the Sing slider or on the seek bar), and yanking focus to play interrupts
+                    // them. Only re-park on a genuine, non-crossfade advance.
+                    if (!state.crossfadeActive) {
+                        parkSuppressWakeUntilMs = System.currentTimeMillis() + 1500
+                        try { playFocus.requestFocus() } catch (_: Exception) {}
+                    }
                 }
                 // "Mixing" glow pill — only while an AutoMix transition runs. Fixed-height slot so
                 // the block never jumps when it appears/disappears mid-transition.
@@ -1378,6 +1384,16 @@ private fun PlayerProgressBar(
     // Touch: tap anywhere on the bar to seek to that fraction of the track (D-pad scrub below is
     // untouched). Captured width maps the tap x → position.
     var barWidthPx by remember { mutableIntStateOf(0) }
+    // Pop the bar on focus like the transport buttons: a springy height overshoot (not an instant
+    // 4->6dp jump) gives the same tactile "lift" the play button has.
+    val barHeight by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (seekBarFocused) 7.dp else 4.dp,
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = 0.5f,
+            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+        ),
+        label = "seekBarPop",
+    )
     Surface(
         onClick = { if (seekBarFocused) { player.seekTo(scrubMs); runCatching { playFocus.requestFocus() } } },
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(4.dp)),
@@ -1408,7 +1424,7 @@ private fun PlayerProgressBar(
             },
     ) {
         Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-            Box(modifier = Modifier.fillMaxWidth().height(if (seekBarFocused) 6.dp else 4.dp).clip(RoundedCornerShape(3.dp)).background(Color(0x44FFFFFF))) {
+            Box(modifier = Modifier.fillMaxWidth().height(barHeight).clip(RoundedCornerShape(3.dp)).background(Color(0x44FFFFFF))) {
                 Box(modifier = Modifier.fillMaxWidth(progress).fillMaxHeight().background(Color(0xFFFA233B)))
                 if (seekBarFocused) {
                     Box(modifier = Modifier.fillMaxWidth(scrubProgress).fillMaxHeight().background(Color.White.copy(alpha = 0.35f)))
