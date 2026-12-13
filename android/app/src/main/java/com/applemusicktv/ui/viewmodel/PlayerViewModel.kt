@@ -447,6 +447,7 @@ class PlayerViewModel @Inject constructor(
     private var crossfadeSkipSongId: String? = null
     /** Song whose crossfade-window decision has already been logged (see pollProgress). */
     private var cfWindowLoggedForSongId: String? = null
+    private var amSkipLoggedForSongId: String? = null
     /** When the user last pressed skip/next/prev. The Now Playing screen uses this to NOT re-park
      *  focus on the play button for a user-driven track change (only a natural auto-advance parks). */
     @Volatile var lastManualNavMs: Long = 0L
@@ -3461,7 +3462,12 @@ class PlayerViewModel @Inject constructor(
             // reporting STATE_ENDED for a few ticks while the new (standalone) source builds.
             // awaitingSongStart stays set until the next item is genuinely playing, so we
             // don't skip a second time within a couple of seconds.
-            if (playState == Player.STATE_ENDED && !crossfadeInProgress && awaitingSongStart == null) advanceQueue()
+            if (playState == Player.STATE_ENDED && !crossfadeInProgress && awaitingSongStart == null) {
+                if (autoMixEnabled || _state.value.crossfadeEnabled) {
+                    webServer.addLog("AMIX", "song ended without crossfade fire — hard advance (skip reasons above)")
+                }
+                advanceQueue()
+            }
             // Auto-save position every 10s while playing so restore lands at the right spot
             if (playing && now - lastAutoSaveMs > 10_000L) { lastAutoSaveMs = now; saveState() }
             val timerEnd = _state.value.sleepTimerEndsAt
@@ -3482,7 +3488,7 @@ class PlayerViewModel @Inject constructor(
             }
 
             // HTTP prefetch N+2 at 2/3 through current song
-            if (playing && playState == Player.STATE_READY && !crossfadeInProgress) {
+            if (playing && (playState == Player.STATE_READY || playState == Player.STATE_BUFFERING) && !crossfadeInProgress) {
                 val dur = player.duration
                 val pos = player.currentPosition
                 val s = _state.value
@@ -3498,7 +3504,7 @@ class PlayerViewModel @Inject constructor(
             }
 
             // Crossfade: old player fades out over 5s; new player fades IN only for the last 3s
-            if (playing && playState == Player.STATE_READY && !crossfadeInProgress) {
+            if (playing && (playState == Player.STATE_READY || playState == Player.STATE_BUFFERING) && !crossfadeInProgress) {
                 val dur = player.duration
                 val pos = player.currentPosition
                 val remaining = dur - pos
@@ -3562,7 +3568,7 @@ class PlayerViewModel @Inject constructor(
                 // outgoing line ends (bounded: line must end within 6s and we never defer past
                 // the last 3.5s, so a final chorus sung to the end still fades). mixNow (skip /
                 // wand) is user-initiated and never deferred. Fail-open: no lyrics → no defer.
-                val inFireWindow = remaining in 1..fireWindow || amBeatStart
+                val inFireWindow = remaining in 0..fireWindow || amBeatStart
                 var vocalDefer = false
                 if (autoMixEnabled && !mixNow && inFireWindow && remaining > 3_500L && hasNext) {
                     val nextForVocal = s.userQueue.firstOrNull()
@@ -3590,8 +3596,33 @@ class PlayerViewModel @Inject constructor(
                     logAction("mix-now suppressed (early/unknown bpm) → hard skip")
                     hardNext()
                 }
+                // Skip reasons (once per song): inside the fire window but the arm block below
+                // won't run — say why, so intermittent "AutoMix didn't kick in" reports are
+                // diagnosable from the log instead of silent. (gapless + vocal-defer already log.)
+                if (dur <= 0L && amSkipLoggedForSongId != curId) {
+                    amSkipLoggedForSongId = curId
+                    webServer.addLog("AMIX", "skip reason: duration unknown (dur=$dur) — fire window never computes")
+                }
+                if ((autoMixEnabled || s.crossfadeEnabled) && dur > 0 && remaining in 0..fireWindow &&
+                    !crossfadeInProgress && amSkipLoggedForSongId != curId) {
+                    val nextForReason = s.userQueue.firstOrNull()
+                        ?: s.queue.getOrNull(nextIdx)
+                        ?: s.queue.firstOrNull().takeIf { wrapsToStart }
+                    val reason = when {
+                        vocalDefer -> null // already logged with detail above
+                        !hasNext -> "no next song (repeat-one or end of queue)"
+                        !s.isFullStream -> "not full stream (preview/no MUT) — crossfade needs full stream"
+                        nextForReason != null && nextForReason.id == crossfadeSkipSongId ->
+                            "next song marked skip after an earlier cfExo failure"
+                        else -> null
+                    }
+                    if (reason != null) {
+                        amSkipLoggedForSongId = curId
+                        webServer.addLog("AMIX", "skip reason: $reason (remaining=${remaining}ms)")
+                    }
+                }
                 if (!earlyMixNow && !vocalDefer && dur > 0 && hasNext && (s.crossfadeEnabled || autoMixEnabled) &&
-                    (remaining in 1..fireWindow || amBeatStart || dynamicFire || mixNow)) {
+                    (remaining in 0..fireWindow || amBeatStart || dynamicFire || mixNow)) {
                     if (mixNow) { forceMixNow = false; webServer.addLog("AMIX", "mix-now firing at pos=${pos}ms remaining=${remaining}ms") }
                     if (dynamicFire) { dynamicFiredSongId = curId; webServer.addLog("AMIX", "dynamic: mix-in at pos=${pos}ms remaining=${remaining}ms e=%.2f peak=%.2f".format(e, songEnergyPeak)) }
                     val nextSong = s.userQueue.firstOrNull()
