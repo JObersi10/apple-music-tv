@@ -226,6 +226,8 @@ data class PlayerState(
     val singEnabled:  Boolean = false,
     /** Sing attenuation strength: 0.6 Light · 0.85 Medium · 1.0 Strong (mirrors the processor's static mix). */
     val singMix:      Float   = 0.85f,
+    /** Lyric-gated Sing: only dim vocals while a timed lyric line is being sung (instrumentals left intact). */
+    val singLyricGated: Boolean = false,
     /** Low Power Mode: cheaper background rendering (also forces motion art off). */
     val lowPowerMode: Boolean = false,
     val quitOnExit: Boolean = false,
@@ -775,6 +777,14 @@ class PlayerViewModel @Inject constructor(
     private fun applySing() {
         com.applemusicktv.media.VocalAttenuationProcessor.enabled = _state.value.singEnabled && !_state.value.lowPowerMode
     }
+    /** Separate toggle: gate Sing by the synced-lyric timings so vocals are only dimmed while a line
+     *  is actually being sung (instrumentals stay full). No-op when the track has no usable timings. */
+    fun toggleSingLyricGated() {
+        val n = !_state.value.singLyricGated
+        prefs.edit().putBoolean("sing_lyric_gated", n).apply()
+        com.applemusicktv.media.VocalAttenuationProcessor.lyricGated = n
+        _state.update { it.copy(singLyricGated = n) }
+    }
 
     /** Sing amount 0..1 (NP slider, ~0.1 steps): clamps, sets the processor's static mix,
      *  persists `sing_mix`, updates state so the slider label moves. 0 = untouched, 1 = full
@@ -1000,7 +1010,8 @@ class PlayerViewModel @Inject constructor(
         )
     }
 
-    /** Glide [amSpeedPlayer] back to its own tempo (1×) over ~4 s after it becomes the main player. */
+    /** Glide [amSpeedPlayer] back to its own tempo (1×) over ~1.4 s after it becomes the main player
+     *  (snappier — the old ~4 s crawl made the tempo-matched section drag). */
     private fun restoreAutoMixSpeed() {
         val p = amSpeedPlayer ?: return
         val wasResample = amResample
@@ -1009,13 +1020,13 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             val from = runCatching { p.playbackParameters.speed }.getOrDefault(1f)
             if (kotlin.math.abs(from - 1f) < 0.001f) return@launch
-            val n = 40
+            val n = 20
             repeat(n) { i ->
                 if (player !== p) return@launch
                 val f = (i + 1f) / n
                 val stepSpeed = from + (1f - from) * f
                 runCatching { p.setPlaybackParameters(androidx.media3.common.PlaybackParameters(stepSpeed, if (wasResample) stepSpeed else 1f)) }
-                delay(100)
+                delay(70)
             }
             runCatching { if (player === p) p.setPlaybackParameters(androidx.media3.common.PlaybackParameters(1f)) }
         }
@@ -1416,6 +1427,7 @@ class PlayerViewModel @Inject constructor(
         com.applemusicktv.media.VocalAttenuationProcessor.enabled =
             prefs.getBoolean("sing_enabled", false) && !prefs.getBoolean("low_power", false)
         com.applemusicktv.media.VocalAttenuationProcessor.mix = prefs.getFloat("sing_mix", 0.85f)
+        com.applemusicktv.media.VocalAttenuationProcessor.lyricGated = prefs.getBoolean("sing_lyric_gated", false)
         com.applemusicktv.media.VocalAttenuationProcessor.logger = { tag, msg -> webServer.addLog(tag, msg) }
         // Volume-leveling per-track gain memory. The cache is a tiny prefs store (one float per track id),
         // capped so it can't grow without bound. (The VOL live logger is wired in AppleMusicApp so it goes
@@ -1776,7 +1788,7 @@ class PlayerViewModel @Inject constructor(
             val npInfo = prefs.getBoolean("np_info", true)
             val motionArt = prefs.getBoolean("motion_art", false)
             com.applemusicktv.media.GainProcessor.enabled = prefs.getBoolean("volume_leveling", false)
-            _state.update { it.copy(currentSong = song, song = song, queue = queue, userQueue = userQueue, queueIndex = idx, isFullStream = full, beatIntensity = beat, crossfadeEnabled = crossfade, screensaverTimeoutMin = screensaverMin, backgroundPlayEnabled = bgPlay, nowPlayingBackground = npBg, screensaverKeepBackground = keepBg, showNowPlayingInfo = npInfo, motionArtworkEnabled = motionArt, singEnabled = prefs.getBoolean("sing_enabled", false), singMix = prefs.getFloat("sing_mix", 0.85f),
+            _state.update { it.copy(currentSong = song, song = song, queue = queue, userQueue = userQueue, queueIndex = idx, isFullStream = full, beatIntensity = beat, crossfadeEnabled = crossfade, screensaverTimeoutMin = screensaverMin, backgroundPlayEnabled = bgPlay, nowPlayingBackground = npBg, screensaverKeepBackground = keepBg, showNowPlayingInfo = npInfo, motionArtworkEnabled = motionArt, singEnabled = prefs.getBoolean("sing_enabled", false), singMix = prefs.getFloat("sing_mix", 0.85f), singLyricGated = prefs.getBoolean("sing_lyric_gated", false),
                 orbSpeed = prefs.getFloat("orb_speed", 1.0f), lyricsScale = prefs.getFloat("lyrics_scale", 1.0f), artworkRounded = prefs.getBoolean("artwork_rounded", true), reduceMotion = prefs.getBoolean("reduce_motion", false), lowPowerMode = prefs.getBoolean("low_power", false), quitOnExit = prefs.getBoolean("quit_on_exit", false), volumeLeveling = prefs.getBoolean("volume_leveling", false), isShuffled = prefs.getBoolean("shuffle_on", false), repeatMode = repeatFromPrefs(), translateLyrics = prefs.getBoolean("translate_lyrics", false), translateLang = translateLang, translateNonLatinOnly = prefs.getBoolean("translate_non_latin", false), showLyricsCredits = prefs.getBoolean("lyrics_credits_shown", true), lyricsRomanize = prefs.getBoolean("lyrics_romanize", false), autoScrollUnsynced = prefs.getBoolean("auto_scroll_unsynced", true), autoplayEnabled = prefs.getBoolean("autoplay_enabled", true), smoothLyricScroll = prefs.getBoolean("smooth_lyric_scroll", true), earlyScrollMs = prefs.getInt("early_scroll_ms", 0), seekFadeComp = prefs.getBoolean("seek_fade_comp", false), progressMs = posMs) }
             _state.update { it.copy(prefetchEnabled = prefs.getBoolean("prefetch_enabled", true)) }
             // A restored music video must go to the video player, NOT the audio stream — otherwise
@@ -3687,7 +3699,13 @@ class PlayerViewModel @Inject constructor(
                 val curId = s.queue.getOrNull(s.queueIndex)?.id
                 val e = beatAnalyzer.energy.value
                 if (e > songEnergyPeak) songEnergyPeak = e
-                val overSungLine = s.lyrics.any { it.endMs > it.startMs && pos >= it.startMs && pos < it.endMs }
+                // Pad the sung window: open ~0.3s before a line and hold ~1.1s after it ends. This
+                // gives wiggle room for trailing vocals AND bridges the short gaps BETWEEN lines so
+                // the lyric-gated Sing doesn't un-duck for a beat every time a new line comes in
+                // (user: "when a new line comes it fades out for a sec"). Real instrumental breaks
+                // (longer than the tail) still drop through, leaving the music untouched.
+                val gLead = 300L; val gTail = 1_100L
+                val overSungLine = s.lyrics.any { it.endMs > it.startMs && pos >= it.startMs - gLead && pos < it.endMs + gTail }
                 // Sing vocal-range detector hint: learn the singing range only while a timed
                 // lyric line is actually being sung (null = no usable timings → detector falls
                 // back to its voice-likelihood ratio).

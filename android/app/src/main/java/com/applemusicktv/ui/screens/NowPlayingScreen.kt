@@ -291,6 +291,7 @@ fun NowPlayingScreen(
         val nextBtnFocus = remember { FocusRequester() }
         val moreFocus = remember { FocusRequester() }
         val switchLyricsFocus = remember { FocusRequester() }
+        val singFocus = remember { FocusRequester() }
         val switchQueueFocus = remember { FocusRequester() }
         // When the chrome hides for idle, park focus back on the play/pause button (after the fade), so
         // the moment you wake it the centre control is the highlighted one — not wherever you'd left it.
@@ -546,6 +547,7 @@ fun NowPlayingScreen(
                         singMix = state.singMix,
                         onChange = { playerVm.setSingMix(it) },
                         exitFocus = playFocus,
+                        focusRequester = singFocus,
                         modifier = Modifier.align(Alignment.CenterEnd).offset(x = 48.dp)
                             .graphicsLayer { alpha = chromeAlpha },
                     )
@@ -659,7 +661,11 @@ fun NowPlayingScreen(
                         loading = state.isLoading,
                         onClick = playerVm::togglePlayPause,
                         large = true,
-                        modifier = Modifier.focusRequester(playFocus),
+                        // Explicit route INTO the Sing slider (it's a tiny target beside the cover that
+                        // spatial focus search never selects). Only when Sing is on + the slider is
+                        // actually composed (chrome shown), else Up keeps its default behaviour.
+                        modifier = Modifier.focusRequester(playFocus)
+                            .focusProperties { if (state.singEnabled && idle < 0.5f) up = singFocus },
                     )
                     TransportButton(TransportIcon.Next, onClick = playerVm::next,
                         modifier = Modifier.focusRequester(nextBtnFocus)
@@ -1269,6 +1275,7 @@ private fun SingAmountSlider(
     onChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     exitFocus: FocusRequester? = null,
+    focusRequester: FocusRequester? = null,
 ) {
     // Vertical pill (36x110dp) sitting right of the cover: red fill from the bottom,
     // white thumb at the current value, mic glyph on top, percent at the bottom.
@@ -1291,18 +1298,21 @@ private fun SingAmountSlider(
     val sliderScale by animateFloatAsState(if (focused) 1.12f else 1f, androidx.compose.animation.core.tween(160), label = "singSliderScale")
     Box(modifier = modifier.size(36.dp, 110.dp)
         .graphicsLayer { scaleX = sliderScale; scaleY = sliderScale }) {
-    Column(
+    Box(
         modifier = Modifier.fillMaxSize()
             .clip(RoundedCornerShape(18.dp))
-            // Base dim only. The focus/edit highlight is an OVERLAY drawn LAST (below the Column) so it
-            // sits ON TOP of the opaque red fill — a background wash here was invisible at high mix
-            // because the fill covered it (user bug: "won't lighten up on hover").
-            // Focused base wash brighter too (user: unfocused looked brighter than focused — the
-            // saturated red fill out-shouted the pink scrim. Now the FILL ITSELF lightens on focus.)
-            .background(if (editing) Color(0x66FA233B) else if (focused) Color(0x4DFFFFFF) else Color(0x26FFFFFF))
+            // Resting base is DARK (like the other transport controls); the focus highlight is an
+            // OVERLAY drawn LAST so it reads over the fill at any level.
+            .background(if (editing) Color(0x66FA233B) else if (focused) Color(0x73FFFFFF) else Color(0x40000000))
             .onSizeChanged { boxH = it.height.coerceAtLeast(1) }
+            // Explicit D-pad entry: Play/Pause routes Up here; OK/Down returns to it.
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .then(if (exitFocus != null) Modifier.focusProperties { down = exitFocus } else Modifier)
             .focusable()
-            .onFocusChanged { focused = it.isFocused; if (!it.isFocused) editing = false }
+            .onFocusChanged {
+                android.util.Log.d("NowPlayingFocus", "SING focused=${it.isFocused} hasFocus=${it.hasFocus}")
+                focused = it.isFocused; if (!it.isFocused) editing = false
+            }
             // Touch: tap or drag anywhere on the pill sets the amount by vertical position
             // (top = 100%, bottom = 0%). Lets phones/touch devices use it at all.
             .pointerInput(Unit) {
@@ -1325,26 +1335,23 @@ private fun SingAmountSlider(
                     else -> false
                 }
             },
-        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        com.applemusicktv.ui.components.Icon(Glyph.MIC_SING, size = 14.dp, color = Color(0xFFFA233B),
-            modifier = Modifier.padding(top = 9.dp))
-        Box(Modifier.fillMaxWidth().weight(1f)) {
-            // Fill from the bottom up to the current value (round to whole percent: no float dust).
-            Box(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                    .fillMaxHeight((value * 100).toInt().coerceIn(0, 100) / 100f)
-                    .background(if (editing) Color(0xFFFF5C6E) else if (focused) Color(0xFFFF8296) else Color(0xFFFA233B)),
-            )
-            // Thumb riding the fill's top edge.
-            Box(
-                Modifier.align(Alignment.BottomCenter).padding(bottom = (value * 58f).dp)
-                    .size(14.dp).clip(RoundedCornerShape(7.dp)).background(Color.White),
-            )
+        // Level fill spans the WHOLE pill (Apple-style) — bottom-anchored, full width, height = value,
+        // with a rounded top so it reads as a soft fill (no hard flat line). No thumb.
+        Box(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .fillMaxHeight((value * 100).toInt().coerceIn(0, 100) / 100f)
+                .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 18.dp, bottomEnd = 18.dp))
+                .background(if (editing) Color(0xFFFF5C6E) else if (focused) Color(0xFFFF8296) else Color(0xFFFA233B)),
+        )
+        // Mic glyph (top) + percent (bottom) drawn ON TOP of the fill.
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            com.applemusicktv.ui.components.Icon(Glyph.MIC_SING, size = 14.dp, color = Color.White,
+                modifier = Modifier.padding(top = 9.dp))
+            Spacer(Modifier.weight(1f))
+            Text("${(value * 100).toInt()}%", fontSize = 10.sp,
+                color = Color.White, modifier = Modifier.padding(bottom = 7.dp))
         }
-        Text("${(value * 100).toInt()}%", fontSize = 10.sp,
-            color = if (focused && !editing) Color.White else if (focused) Color.White else Color(0xFFAAAAAA),
-            modifier = Modifier.padding(bottom = 7.dp))
     }
         // Focus / editing highlight — drawn on TOP of the red fill so the pill visibly lightens on
         // hover at ANY mix level (0% and 100%). White scrim + white border on focus; red on editing.

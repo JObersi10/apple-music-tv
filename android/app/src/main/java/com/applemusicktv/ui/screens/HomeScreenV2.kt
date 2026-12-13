@@ -125,8 +125,8 @@ private val MinimalBringIntoViewSpec = object : androidx.compose.foundation.gest
         // arrowing right then back" bug — the symmetric deadzone tolerated a negative offset). Keep
         // the rightward slack so arrowing stays smooth.
         return when {
-            d < 0f -> d                   // clipped / left of inset → snap back into view
-            d < size * 0.30f -> 0f        // slightly right of inset → leave it (smooth arrowing)
+            d < -size * 0.12f -> d        // clipped well past the inset → snap back into view
+            d < size * 0.30f -> 0f        // small drift either side → leave it (smooth arrowing, no eager re-scroll)
             else -> d                     // far right → scroll to inset
         }
     }

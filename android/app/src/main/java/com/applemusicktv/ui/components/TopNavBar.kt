@@ -105,8 +105,9 @@ fun TopNavBar(
     ) {
         Surface(
             shape  = RoundedCornerShape(50),
-            // Translucent material rather than a flat bar — reads as a floating pill.
-            colors = SurfaceDefaults.colors(containerColor = Color(0xE61C1C1E)),
+            // Liquid-glass pill: translucent enough that the page's colour shows through (no real
+            // blur on SDK-30, so the low opacity + the white top sheen below carry the glass look).
+            colors = SurfaceDefaults.colors(containerColor = Color(0xA61C1C1E)),
         ) {
             Row(
                 modifier = Modifier

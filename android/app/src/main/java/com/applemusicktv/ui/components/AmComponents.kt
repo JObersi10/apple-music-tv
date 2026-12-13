@@ -324,8 +324,8 @@ val AmMinimalBringIntoViewSpec = object : androidx.compose.foundation.gestures.B
         // snapping it flush to the inset), but keep the rightward slack so arrowing stays smooth and
         // doesn't re-scroll on every focus step.
         return when {
-            d < 0f -> d                   // clipped / left of inset → snap back into view
-            d < size * 0.30f -> 0f        // slightly right of inset → leave it (smooth arrowing)
+            d < -size * 0.12f -> d        // clipped well past the inset → snap back into view
+            d < size * 0.30f -> 0f        // small drift either side → leave it (smooth arrowing, no eager re-scroll)
             else -> d                     // far right → scroll to inset
         }
     }

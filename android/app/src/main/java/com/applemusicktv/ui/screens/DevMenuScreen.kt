@@ -124,6 +124,7 @@ fun DevMenuScreen(
           }
 
           if (cat == "Playback") {
+            SectionLabel("Transitions")
             Toggle(
                 label = "AutoMix", on = pstate.autoMixEnabled,
                 sub = if (pstate.autoMixEnabled) "Beat-matched, equal-power transitions (auto-DJ) — tempo-locks the next track when close"
@@ -138,11 +139,19 @@ fun DevMenuScreen(
                     onInc = { if (state.advanced) playerVm.cycleAutoMixPointAll() else playerVm.cycleAutoMixPoint() },
                 )
             }
+            SectionLabel("Vocals & Audio")
             Toggle(
                 label = "Apple Music Sing (Experimental)", on = pstate.singEnabled,
                 sub = if (pstate.singEnabled) "Lowers centre-channel vocals (karaoke-style)" else "Dim lead vocals — centre-band attenuation, not true stem separation",
                 onToggle = { playerVm.toggleSing() },
             )
+            if (pstate.singEnabled) Toggle(
+                label = "Sing only on vocals", on = pstate.singLyricGated,
+                sub = if (pstate.singLyricGated) "Follows the synced lyrics — vocals dim only while a line is being sung, instrumentals stay full"
+                      else "Dim vocals for the whole track (needs synced lyrics to gate by line)",
+                onToggle = { playerVm.toggleSingLyricGated() },
+            )
+            SectionLabel("Playback")
             var playReporting by remember { mutableStateOf(playerVm.playReportingEnabled()) }
             Toggle(
                 label = "Report plays to Apple",
@@ -161,6 +170,7 @@ fun DevMenuScreen(
                       else "No background warm-up — each track loads when it starts",
                 onToggle = { playerVm.togglePrefetch() },
             )
+            SectionLabel("Guest")
             val guestEnabled by vm.guestPrefs.enabled.collectAsState()
             val guestCornerQr by vm.guestPrefs.cornerQr.collectAsState()
             Toggle(
@@ -176,6 +186,7 @@ fun DevMenuScreen(
                 onToggle = { vm.guestPrefs.setCornerQr(!guestCornerQr) },
             )
             if (state.advanced) {
+            SectionLabel("Advanced Mixing")
             Stepper(
                 label = "Crossfade", value = "%.1fs".format(state.crossfadeMs / 1000f),
                 sub = "Overlap the end of one song into the next",
@@ -201,6 +212,7 @@ fun DevMenuScreen(
                     onInc = { playerVm.cycleAutoMixTransition(up = true) },
                 )
             }
+            SectionLabel("Power")
             Toggle(
                 label = "Background play", on = pstate.backgroundPlayEnabled,
                 sub = if (pstate.quitOnExit) "Off — Quit on exit ends the app instead"

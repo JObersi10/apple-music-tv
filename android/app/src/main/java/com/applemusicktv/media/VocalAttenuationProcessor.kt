@@ -158,7 +158,10 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
         // vocal-out duck. The Sing mix needs the global toggle AND both per-track gates; the duck
         // needs only THIS deck's gate — so flipping the global [allowed] to the incoming song
         // mid-fade can never resurrect the outgoing song's vocals.
-        val singPart = if (allowed && trackAllowed && enabled) mix else 0f
+        // Lyric-gated: suppress attenuation during instrumental gaps (sungNow == false). With no
+        // usable timings (sungNow == null) this is a no-op, so it falls back to always-on.
+        val singGateOpen = !(lyricGated && sungNow == false)
+        val singPart = if (allowed && trackAllowed && enabled && singGateOpen) mix else 0f
         val duckPart = if (trackAllowed) duckOverride else 0f
         val target = if (channels == 2) maxOf(singPart, duckPart).coerceIn(0f, 1f) else 0f
         if (channels != 2) smoothedMix = 0f
@@ -367,6 +370,11 @@ class VocalAttenuationProcessor : BaseAudioProcessor() {
          *  false between lines, null when the lyrics carry no usable timings. The range detector
          *  only learns while this is true (or, when null, while the voice-likelihood ratio fires). */
         @Volatile var sungNow: Boolean? = null
+        /** Lyric-gated Sing (separate toggle): only attenuate while a timed lyric line is actually
+         *  being sung, leaving instrumental sections fully intact. Needs usable timings ([sungNow]
+         *  non-null); with no timings it falls back to always-on. The mix ramp (~16ms) smooths the
+         *  per-line on/off so boundaries don't click. */
+        @Volatile var lyricGated: Boolean = false
 
         private const val MIX_EPSILON = 0.001f   // below this the ramp is settled → true pass-through
         private const val KNEE = 0.85f           // soft-limiter threshold, mirrors GainProcessor
