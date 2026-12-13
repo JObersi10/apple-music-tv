@@ -73,6 +73,19 @@ android {
         getByName("debug") {
             signingConfig = signingConfigs.getByName("debug")
         }
+        // Release variant signed with the same committed debug keystore, so a release APK
+        // installs OVER a debug build in place (same signature) — used for on-device
+        // release testing and the CI release artifact. Not Play-publishable (by design).
+        getByName("release") {
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+
+    // lintVitalRelease crashes with IncompatibleClassChangeError (AGP lint vs Kotlin
+    // analysis API mismatch) on AppleMusicApp.kt — release packaging only. Unit tests
+    // still run in CI via :app:test.
+    lint {
+        checkReleaseBuilds = false
     }
 
     packaging {
