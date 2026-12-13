@@ -93,17 +93,19 @@ fun ArtistDetailScreenV2(
     // landed: requestFocus() on Play otherwise scrolls the LazyColumn on open (the page visibly
     // jumps/scrolls even though Play is already on screen at the hero's bottom).
     val defaultBringIntoView = LocalBringIntoViewSpec.current
-    val noBringIntoView = remember {
+    var heroFocusSettled by remember { mutableStateOf(false) }
+    // Suppress bring-into-view until the user ACTUALLY presses a key, then behave normally. The flag is
+    // read INSIDE calculateScrollDistance (below), NOT by swapping which spec is provided — so there is
+    // no one-frame lag: the first D-pad press sets it in onPreviewKeyEvent and the scroll that same
+    // press triggers already sees it true. (The provided-spec swap lagged a frame, so the first Down
+    // moved the cursor but not the list — "had to press down twice".)
+    var userInteracted by remember { mutableStateOf(false) }
+    val lockSpec = remember(defaultBringIntoView) {
         object : BringIntoViewSpec {
-            override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = 0f
+            override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float =
+                if (!userInteracted) 0f else defaultBringIntoView.calculateScrollDistance(offset, size, containerSize)
         }
     }
-    var heroFocusSettled by remember { mutableStateOf(false) }
-    // Suppress the hero's bring-into-view until the user ACTUALLY presses a key — not just for 2
-    // frames. The initial Play focus fires a bring-into-view, but so does the LATE relayout when the
-    // backdrop image + Top Songs load a beat later; the old 2-frame flip let that late scroll through,
-    // yanking the artist name to the top right after the page looked correct. Pinned until first input.
-    var userInteracted by remember { mutableStateOf(false) }
     // Only auto-grab Play on FIRST entry to this back-stack entry. On return from a child
     // artist page, re-grabbing Play yanked the cursor to the top even though the scroll
     // position restored — user wants the cursor back at their last spot. Saveable so the
@@ -191,7 +193,7 @@ fun ArtistDetailScreenV2(
     // until the user actually presses a key, so neither the entry focus nor the late relayout
     // (backdrop + Top Songs loading) can auto-scroll the hero away.
     CompositionLocalProvider(
-        LocalBringIntoViewSpec provides if (userInteracted) defaultBringIntoView else noBringIntoView,
+        LocalBringIntoViewSpec provides lockSpec,
     ) {
     LazyColumn(
         state = listState,
@@ -203,7 +205,7 @@ fun ArtistDetailScreenV2(
         // name + genres + Play/Shuffle/Station controls at the bottom.
         item {
             CompositionLocalProvider(
-                LocalBringIntoViewSpec provides if (userInteracted) defaultBringIntoView else noBringIntoView,
+                LocalBringIntoViewSpec provides lockSpec,
             ) {
             Box(Modifier.fillMaxWidth().height(heroItemH)) {
                 Column(
