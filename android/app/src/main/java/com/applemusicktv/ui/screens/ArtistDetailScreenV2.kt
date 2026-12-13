@@ -5,7 +5,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
-import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
@@ -185,12 +185,18 @@ fun ArtistDetailScreenV2(
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(overlayH)
                 .background(Color.Black.copy(alpha = 0.7f * darkAnim)))
         }
+    // BringIntoViewSpec is consumed at the LazyColumn's OWN call site (not inside items), so the
+    // suppression must WRAP the LazyColumn — providing it inside the hero item did nothing, which is
+    // why the name still jumped to the top (and why Back jolted the list). Returns 0 scroll distance
+    // until the user actually presses a key, so neither the entry focus nor the late relayout
+    // (backdrop + Top Songs loading) can auto-scroll the hero away.
+    CompositionLocalProvider(
+        LocalBringIntoViewSpec provides if (userInteracted) defaultBringIntoView else noBringIntoView,
+    ) {
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize()
-            // First real key press (bubbles up from the focused Play/song) = the user is now driving;
-            // re-enable bring-into-view so UP back to the hero / DOWN into songs scrolls normally.
-            .onKeyEvent { ev -> if (ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) userInteracted = true; false },
+            .onPreviewKeyEvent { ev -> if (ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) userInteracted = true; false },
         contentPadding = PaddingValues(bottom = 80.dp),
     ) {
         // Hero item is now transparent — the backdrop above shows through it; this just holds the
@@ -361,6 +367,7 @@ fun ArtistDetailScreenV2(
                 }
             }
         }
+    }
     }
 
         // Full-bio dialog. A real Dialog window traps D-pad focus (a same-tree Box overlay couldn't —
