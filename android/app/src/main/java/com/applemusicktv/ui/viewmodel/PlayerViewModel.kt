@@ -60,6 +60,9 @@ private const val AM_MAX_STRETCH = 0.08f
  *  ~10s of the song; the start can snap up to [AUTOMIX_BEAT_ARM_MS] earlier onto a strong beat. */
 private const val AUTOMIX_FADE_MS = 10_000L
 private const val AUTOMIX_BEAT_ARM_MS = 2_500L
+/** Transient mix aborts (cfExo error / pre-wait timeout) tolerated per outgoing→incoming pair
+ *  before the pair is marked skip for the rest of that transition. */
+private const val CROSSFADE_ABORT_CAP = 2
 /** How hard AutoMix ducks the OUTGOING song's vocals at the top of a transition (0..1). */
 private const val AUTOMIX_VOCAL_DUCK = 0.9f
 /** Sleep timer eases the volume down over this window before pausing. */
@@ -450,6 +453,13 @@ class PlayerViewModel @Inject constructor(
     private var cfExoErrListener: Player.Listener? = null  // stored so STATE_ENDED snap can remove it
     private var preloadedForSongId: String? = null
     private var crossfadeSkipSongId: String? = null
+    /** Transient-abort accounting for the current outgoing→incoming pair (see noteCrossfadeAbort):
+     *  a cfExo error / pre-wait timeout used to poison the pair for the rest of the outgoing song,
+     *  so ONE transient failure (cold decrypt > pre-wait budget, proxy/license blip) silently
+     *  turned every such mix into a hard cut. Now poisoned only after [CROSSFADE_ABORT_CAP] aborts. */
+    private var crossfadeAbortPair: String? = null
+    private var crossfadeAbortCount = 0
+    private var crossfadeLastAbortMs = 0L
     /** Song whose crossfade-window decision has already been logged (see pollProgress). */
     private var cfWindowLoggedForSongId: String? = null
     private var amSkipLoggedForSongId: String? = null
@@ -2103,6 +2113,7 @@ class PlayerViewModel @Inject constructor(
         }
         beatAnalyzer.resetBeat(); mainProc?.resetBeat()
         crossfadeSkipSongId = null
+        crossfadeAbortPair = null; crossfadeAbortCount = 0; crossfadeLastAbortMs = 0L
         songEnergyPeak = 0f           // fresh track → reset AutoMix dynamic energy tracking
         forceMixNow = false
         com.applemusicktv.media.VocalAttenuationProcessor.allowed = q.getOrNull(idx)?.isVocalAttenuationAllowed ?: true
@@ -3480,6 +3491,25 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Record a TRANSIENT mix abort (cfExo prepare/decode error, pre-wait timeout) for an
+     * outgoing→incoming pair. The first abort does NOT mark the pair skip: pollProgress may
+     * rebuild the deck once (the aborted attempt often warmed the decrypt/segment cache, so the
+     * retry is fast where the first build timed out) — paced ≥1s via [crossfadeLastAbortMs] so
+     * polls don't hammer rebuilds. Poisoned ([crossfadeSkipSongId]) only at the cap, preserving
+     * the old give-up behaviour for genuinely undecryptable tracks. Deterministic no-source
+     * failures (standalone build + catalog copy + proxy all unavailable) still mark skip directly.
+     */
+    private fun noteCrossfadeAbort(nextSongId: String, outgoingSongId: String?) {
+        val pair = "$outgoingSongId>$nextSongId"
+        if (crossfadeAbortPair != pair) { crossfadeAbortPair = pair; crossfadeAbortCount = 0 }
+        crossfadeAbortCount++
+        crossfadeLastAbortMs = System.currentTimeMillis()
+        val poisoned = crossfadeAbortCount >= CROSSFADE_ABORT_CAP
+        if (poisoned) crossfadeSkipSongId = nextSongId
+        webServer.addLog("AMIX", "mix abort attempt=$crossfadeAbortCount pair=$pair — ${if (poisoned) "cap reached, marking skip for this transition" else "one paced retry allowed"}")
+    }
+
     private fun pollProgress() = viewModelScope.launch {
         while (true) {
             val now = System.currentTimeMillis()
@@ -3715,7 +3745,8 @@ class PlayerViewModel @Inject constructor(
                             webServer.addLog("CFXO", "gapless: same album consecutive tracks — no fade into ${nextSong?.title}")
                         }
                     }
-                    if (nextSong != null && s.isFullStream && !gapless && nextSong.id != crossfadeSkipSongId) {
+                    if (nextSong != null && s.isFullStream && !gapless && nextSong.id != crossfadeSkipSongId &&
+                        (crossfadeLastAbortMs == 0L || System.currentTimeMillis() - crossfadeLastAbortMs >= 1_000L)) {
                         crossfadeInProgress = true
                         crossfadeOutgoingSong = cur   // so prev() mid-mix can return to the outgoing song
                         // Planner-lite (natural fires only; skip/wand mix-now keeps today's
@@ -3822,7 +3853,7 @@ class PlayerViewModel @Inject constructor(
                                 }
                                 fadeJob?.cancel()
                                 crossfadeInProgress = false; crossfadeExo = null; cfExoErrListener = null
-                                crossfadeSkipSongId = nextSong.id
+                                noteCrossfadeAbort(nextSong.id, preFadeQueue.getOrNull(preFadeIdx)?.id)
                                 cfExo.removeListener(this); cfExo.release()
                                 player.volume = 1f
                                 // Aborted mix: the outgoing song keeps playing — clear its vocal duck
@@ -3924,7 +3955,12 @@ class PlayerViewModel @Inject constructor(
                             // natural/beat-arm fires or a >10s standalone decrypt build.
                             // Timeout ⇒ ABORT before the fade ever starts: release cfExo, old track
                             // keeps playing untouched (natural fires just end → normal advance).
-                            val preWaitTimeoutMs = if (midSong) 15_000L else remaining.coerceIn(1_000L, 8_000L)
+                            // Budget: nearly all remaining song time (600ms min-fade reserve, capped
+                            // 15s) — the old 8s cap aborted cold standalone decrypts (10-20s on this
+                            // device) that would have landed inside a 10-16s transition window; and a
+                            // timeout no longer poisons the pair (see noteCrossfadeAbort), so a retry
+                            // on the now-warm cache can still fire inside the window.
+                            val preWaitTimeoutMs = if (midSong) 15_000L else (remaining - 600L).coerceIn(1_000L, 15_000L)
                             val waitStart = System.currentTimeMillis()
                             while (cfExo.playbackState != Player.STATE_READY &&
                                 System.currentTimeMillis() - waitStart < preWaitTimeoutMs &&
@@ -3936,7 +3972,7 @@ class PlayerViewModel @Inject constructor(
                             if (cfExo.playbackState != Player.STATE_READY) {
                                 webServer.addLog("AMIX", "AMIX pre-wait: timed out after ${waitedMs}ms (state=${cfExo.playbackState}) — aborting before fade, old track continues")
                                 crossfadeInProgress = false; crossfadeExo = null; cfExoErrListener = null
-                                crossfadeSkipSongId = nextSong.id
+                                noteCrossfadeAbort(nextSong.id, outSongId)
                                 cfExo.removeListener(errListener)
                                 try { cfExo.stop(); cfExo.release() } catch (_: Exception) {}
                                 oldPlayer.volume = startVol
