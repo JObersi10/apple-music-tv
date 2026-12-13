@@ -2538,6 +2538,19 @@ class PlayerViewModel @Inject constructor(
         if (DECRYPT_IN_APP) {
             val clear = buildDecryptedStandaloneSource(song)
             if (clear != null) return clear
+            // Library/uploaded IDs sometimes have no web-playback entitlement (the license
+            // JSON comes back without a "license" → both the key derive AND the MediaDrm
+            // fallback fail with ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED). The CATALOG copy
+            // of the same recording decrypts fine — the main player's error handler already
+            // recovered that way, but the AutoMix deck and prefetch only tried the raw ID, so
+            // mixes into such tracks aborted (with a misleading DRM toast) even though the
+            // song itself played. Resolve the catalog copy HERE, before MediaDrm, so every
+            // caller (main, cfExo, prefetch warm) gets the working source first try.
+            val catId = resolveCatalogCopyId(song)
+            if (catId != null && catId != song.id) {
+                webServer.addLog("AMCENC", "decrypt failed for ${song.title} — using catalog copy $catId")
+                buildDecryptedStandaloneSource(song.copy(id = catId))?.let { return it }
+            }
             Log.w("AMCENC", "in-app decrypt failed, falling back to MediaDrm path")
         }
         return try {
@@ -2626,6 +2639,33 @@ class PlayerViewModel @Inject constructor(
      * CLEAR fMP4 on disk → play it with NO DRM, so the AAC decoder gets intact frames.
      * Returns null on any failure so the caller can fall back to the MediaDrm path.
      */
+    /** song.id → catalog adamId for tracks whose library ID can't be decrypted/played
+     *  directly (see buildStandaloneSource). Cached: resolving is a network call and the
+     *  answer doesn't change. */
+    private val catalogCopyBySongId = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private suspend fun resolveCatalogCopyId(song: Song): String? {
+        catalogCopyBySongId[song.id]?.let { return it }
+        val mut = mutPrefs.getMUT()
+        val catId = runCatching {
+            appleClient.resolveCatalogFor(song.id, mut)
+                ?: appleClient.searchCatalogSongId(song.title, song.artistName, mut)
+        }.getOrNull() ?: return null
+        catalogCopyBySongId[song.id] = catId
+        return catId
+    }
+
+    /** decryptToFile with the catalog-copy fallback — the resolve-aware warm used by
+     *  prefetch (and guest buffered play), so a prefetch actually warms a playable file
+     *  for tracks whose library ID won't decrypt. */
+    private suspend fun decryptSongResolved(song: Song, foreground: Boolean): java.io.File? {
+        decryptToFile(song, foreground)?.let { return it }
+        val catId = resolveCatalogCopyId(song) ?: return null
+        if (catId == song.id) return null
+        webServer.addLog("AMCENC", "decrypt failed for ${song.title} — warming catalog copy $catId")
+        return decryptToFile(song.copy(id = catId), foreground)
+    }
+
     private suspend fun buildDecryptedStandaloneSource(song: Song): androidx.media3.exoplayer.source.MediaSource? {
         val out = decryptToFile(song) ?: return null
         return DefaultMediaSourceFactory(context)
@@ -3002,7 +3042,7 @@ class PlayerViewModel @Inject constructor(
         // absent) proxy. decryptToFile writes clear_<id>.mp4, which the next play or
         // crossfade then reuses instantly.
         if (useStandalone() && song.id !in proxyOnlySongIds) {
-            viewModelScope.launch { runCatching { decryptToFile(song, foreground = false) } }
+            viewModelScope.launch { runCatching { decryptSongResolved(song, foreground = false) } }
             return
         }
         val url = repo.prefetchUrl(song.id)
@@ -3074,7 +3114,7 @@ class PlayerViewModel @Inject constructor(
         val genAtArm = playGen
         viewModelScope.launch {
             webServer.addLog("GUEST", "buffering ${song.title} before switch (current song keeps playing)")
-            val ready = kotlinx.coroutines.withTimeoutOrNull(25_000L) { decryptToFile(song, foreground = true) }
+            val ready = kotlinx.coroutines.withTimeoutOrNull(25_000L) { decryptSongResolved(song, foreground = true) }
             webServer.addLog("GUEST", "buffer ${if (ready != null) "ready" else "timeout"}: ${song.title}")
             if (playGen != genAtArm || _state.value.currentSong?.id == song.id) {
                 // User action moved playGen on, OR AutoMix/crossfade already flipped to this
@@ -3751,7 +3791,7 @@ class PlayerViewModel @Inject constructor(
                                         // the next natural advance plays it through the main path, which
                                         // has the full retry/skip failsafe.
                                         webServer.addLog("ERROR", "DRM: couldn't decrypt \"${nextSong.title}\" on-device, server down — mix aborted, current song continues")
-                                        toast("${nextSong.title} — DRM couldn't be decrypted")
+                                        // (no toast — see cfExo errListener: mix abort ≠ playback failure)
                                         crossfadeSkipSongId = nextSong.id
                                         crossfadeInProgress = false; crossfadeExo = null
                                         cfExoErrListener?.let { runCatching { cfExo.removeListener(it) } }; cfExoErrListener = null
@@ -3775,8 +3815,10 @@ class PlayerViewModel @Inject constructor(
                             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                                 webServer.addLog("CFXO", "cfExo error: ${error.errorCodeName} — restoring old player")
                                 if (error.errorCodeName.contains("DRM")) {
+                                    // Log only, NO toast: a mix-deck abort is not a playback failure —
+                                    // the current song keeps playing and loads the target on advance
+                                    // (the toast version read as "DRM failed" while the song loaded fine).
                                     webServer.addLog("ERROR", "DRM: couldn't decrypt \"${nextSong.title}\" (${error.errorCodeName})")
-                                    toast("${nextSong.title} — DRM couldn't be decrypted")
                                 }
                                 fadeJob?.cancel()
                                 crossfadeInProgress = false; crossfadeExo = null; cfExoErrListener = null
