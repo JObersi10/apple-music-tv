@@ -162,8 +162,13 @@ fun ArtistDetailScreenV2(
         // black overlay dims it as you move down.
         // Poster first (the video's own previewFrame when there is a hero video, else the
         // editorial hero) — Apple loads image-then-video; the MotionCover below fades in over it.
-        val heroBackdrop = state.heroPosterUrl ?: state.heroUrl
+        // Old editorial banner FIRST (instant), then the hero video fades in over it when loaded
+        // (user: "first show the artist background picture from before, then it FADES into the
+        // video"). The previewFrame poster is only the fallback when there is no banner.
+        val heroBackdrop = state.heroUrl ?: state.heroPosterUrl
             ?: state.artworkUrl?.replace("{w}", "1600")?.replace("{h}", "1600")?.replace("{f}", "jpg")
+        var heroVideoReady by remember(state.id) { mutableStateOf(false) }
+        val posterAlpha by animateFloatAsState(if (heroVideoReady) 0f else 1f, tween(550), label = "heroPosterFade")
         if (heroBackdrop != null) {
             // Prefer Apple's editorial wide hero (editorialArtwork) when the artist has one; it's the
             // banner Apple uses on its own artist pages. Falls back to the square artist photo.
@@ -176,6 +181,7 @@ fun ArtistDetailScreenV2(
                 modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(backdropH)
                     .graphicsLayer {
                         val s = 1f + 0.06f * darkAnim; scaleX = s; scaleY = s
+                        alpha = posterAlpha   // synced crossfade: banner fades out over the same 550ms the video fades in
                         transformOrigin = TransformOrigin(0.5f, 0f)
                     },
             )
@@ -184,10 +190,17 @@ fun ArtistDetailScreenV2(
             // Apple's own image-first-then-video recipe. The Compose gradients below sit above the
             // media-overlay plane, so the scroll dim still applies over the video.
             state.heroVideoUrl?.let { videoUrl ->
-                MotionCover(
-                    url = videoUrl,
-                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(backdropH),
-                )
+                // Same Ken-Burns scale as the poster above — without it the poster zooms with
+                // scroll while the video stays put ("one easing in, the other easing out").
+                Box(
+                    Modifier.align(Alignment.TopCenter).fillMaxWidth().height(backdropH)
+                        .graphicsLayer {
+                            val s = 1f + 0.06f * darkAnim; scaleX = s; scaleY = s
+                            transformOrigin = TransformOrigin(0.5f, 0f)
+                        },
+                ) {
+                    MotionCover(url = videoUrl, onReady = { heroVideoReady = true }, modifier = Modifier.fillMaxSize())
+                }
             }
             // Keep the top/middle of the photo bright; only the bottom fades to the page so the name +
             // controls stay readable over it. (Full-viewport hero, so the ramp lives in the lower third.)
@@ -270,7 +283,7 @@ fun ArtistDetailScreenV2(
                             contentDescription = state.name,
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.padding(horizontal = 24.dp)
-                                .widthIn(max = 560.dp)
+                                .widthIn(max = 380.dp)
                                 .aspectRatio(3f),
                         )
                     } else {

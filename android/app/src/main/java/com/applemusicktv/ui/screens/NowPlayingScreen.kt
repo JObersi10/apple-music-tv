@@ -1445,7 +1445,7 @@ private fun PlayerProgressBar(
 /** Looping, muted motion album-art video layered over the static cover. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f, onTop: Boolean = false, cornerRadius: Dp = 0.dp, modifier: Modifier = Modifier) {
+internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f, onTop: Boolean = false, cornerRadius: Dp = 0.dp, onReady: () -> Unit = {}, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val radiusPx = with(density) { cornerRadius.toPx() }
@@ -1562,6 +1562,8 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
         tween(550, easing = androidx.compose.animation.core.FastOutSlowInEasing),
         label = "motionFade",
     )
+    // Optional hook so callers can sync a poster crossfade to this same 550ms fade-in.
+    LaunchedEffect(ready) { if (ready) onReady() }
     // Re-apply sizing when the measured bounds settle (and when the first frame lands, which
     // is when the surface actually gets its real size): centre pivot, breathe scale, outline
     // invalidation (rounded corners are computed from v.width/v.height), layout + rebind.
