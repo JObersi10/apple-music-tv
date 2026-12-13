@@ -46,6 +46,12 @@ from the project notes. Status key:
   (Spicy / Apple / lrclib / AMLL TTML DB), let the user pick which to use; remember per song.
 - `[research]` **Extra lyric sources** — AMLL TTML DB as a word-synced source; Genius human
   romanizations/translations.
+- `[ ]` **Improve queue ↔ lyrics switching** — today it's a Menu-button toggle, which feels clunky.
+  Explore a segmented control, a peek/drawer, D-pad tabs, or swipe. UX decision — propose 2–3 options
+  before building.
+- `[ ]` **Lyrics extras** (from spicy-lyrics-mobile) — release year beside the artist on Now Playing;
+  show the big cover when a song has no lyrics (instead of a bare "No Lyrics Found"); a resync button;
+  a Like / Add-to-Library action in the transport; Minimal Lyrics mode (hide sung lines).
 - `[~]` **Lyrics translation without the proxy** — move the keyless Google call into the app, or ML Kit
   Translate for true offline. Proxy version kept for now.
 - `[research]` **Apple's native lyric translations** — Apple returns translations inline (`secondary`
@@ -68,6 +74,9 @@ from the project notes. Status key:
   `next()`, not just the end-of-song window.
 - `[~]` **Sound Check / loudness normalization** — not applied on either path; quiet masters stay quiet.
   Unverified lead: `webPlayback` may carry a per-asset gain.
+- `[research]` **Mine `chris-elric/Airplay-Speaker`** — an Android/Android-TV Apple Music fork with
+  synced lyrics, **Musixmatch** translations, and animated artwork. Check whether its translation
+  (Musixmatch) or decrypt approach does anything ours doesn't. (Lossless is still FairPlay-only.)
 
 ## Library & social (from the Apple APK)
 

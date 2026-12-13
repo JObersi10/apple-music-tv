@@ -1,0 +1,19 @@
+A native Apple Music client built for the living room — Android TV, Google TV, and Fire TV, including NVIDIA Shield, Chromecast with Google TV, and the Fire TV Stick. Bring your own Apple Music subscription; streams are decrypted locally for personal playback only. Not affiliated with Apple.
+
+Features:
+
+* Listen Now, Browse, Library, and Search — Apple's real editorial shelves, laid out for a remote.
+* Now Playing with a live, beat-reactive album-colour background, motion album art, and word-by-word synced lyrics — plus translation and pronunciation (romaji / pinyin, with a downloadable kanji pack).
+* Apple Music Sing — attenuate the lead vocal so you can sing along, with an adjustable amount.
+* AutoMix — beat-matched, tempo-locked crossfades between tracks, like a DJ set.
+* Radio — Apple Music radio shelves plus a keyless internet-radio directory, with Shazam song ID for whatever's playing.
+* Artist pages, playlists, and albums with an immersive artist hero.
+* Music videos and radio stations, all playable.
+* Uploaded and iTunes-Match songs from your own library play too.
+* Guest queue — friends scan a QR with their phone to add or reorder songs, with TV-side permission levels.
+* Game controller support, with optional rumble to the bass; also installs and works on phones and tablets.
+* Background playback, Picture-in-Picture, and an ambient screensaver.
+* In-app updates — checks GitHub Releases and updates itself (stable or beta channel).
+* Runs standalone on the TV — a Widevine pipeline decrypts each song on-device, no computer required. An optional PC proxy server is also supported, with automatic rediscovery when its address changes.
+
+Open source under GPL-3.0. Source, build instructions, and the roadmap are on GitHub.

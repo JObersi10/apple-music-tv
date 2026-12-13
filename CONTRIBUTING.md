@@ -18,7 +18,7 @@ Thanks for your interest. This is a personal / educational project, but PRs and 
 | On-device decrypt (standalone) | `.../media/` (Widevine CDM, CENC decryptor, `AppleDirectClient`) |
 | Proxy server routes | `server/src/routes/` |
 
-See [CLAUDE.md](CLAUDE.md) for a dense, up-to-date map of how the pieces fit together and the non-obvious gotchas (it's the most detailed doc in the repo).
+See [AGENTS.md](AGENTS.md) for an orientation map and [docs/TECHNICAL.md](docs/TECHNICAL.md) for how the pieces fit together and the non-obvious gotchas.
 
 ## Guidelines
 

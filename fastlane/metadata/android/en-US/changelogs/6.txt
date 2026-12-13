@@ -1,0 +1,5 @@
+v2.0 — the big release since 1.2.
+
+Added: Radio tab with Shazam song ID; Apple Music Sing (vocal attenuation); AutoMix beat-matched crossfades; a new word-synced Lyrics Renderer v2 with translation and romaji/pinyin pronunciation; uploaded & iTunes-Match playback; music videos via the PC server; guest queue (QR); Artist page V2; game controller support with rumble; a redesigned tvOS-style Settings; automatic server rediscovery; touch support (installs on phones/tablets); fullscreen Now Playing; Picture-in-Picture; and in-app updates.
+
+Fixed: matched songs no longer skip; ~8x faster song start through the server; motion art smoothness; radio restore and live metadata; many lyrics fixes (translation fade, held-word clipping, one-frame flash, unsynced auto-scroll).
