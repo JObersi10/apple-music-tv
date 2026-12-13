@@ -167,7 +167,7 @@ fun ArtistDetailScreenV2(
         // video"). The previewFrame poster is only the fallback when there is no banner.
         val heroBackdrop = state.heroUrl ?: state.heroPosterUrl
             ?: state.artworkUrl?.replace("{w}", "1600")?.replace("{h}", "1600")?.replace("{f}", "jpg")
-        var heroVideoReady by remember(state.id) { mutableStateOf(false) }
+        var heroVideoReady by remember(state.name, state.heroVideoUrl) { mutableStateOf(false) }
         val posterAlpha by animateFloatAsState(if (heroVideoReady) 0f else 1f, tween(550), label = "heroPosterFade")
         if (heroBackdrop != null) {
             // Prefer Apple's editorial wide hero (editorialArtwork) when the artist has one; it's the

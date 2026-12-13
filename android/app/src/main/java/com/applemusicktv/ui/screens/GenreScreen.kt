@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.applemusicktv.ui.screens
 
 import androidx.compose.foundation.background
@@ -96,13 +98,17 @@ fun GenreScreen(
             state.sections.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) {
                 Text("No content available", color = Color(0xFF555555), fontSize = 14.sp)
             }
-            else -> LazyColumn(
-                contentPadding = PaddingValues(top = 8.dp, bottom = 102.dp),
-                verticalArrangement = Arrangement.spacedBy(28.dp),
+            else -> androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.applemusicktv.ui.components.AmCenteredBringIntoViewSpec,
             ) {
-                items(state.sections, key = { it.title }) { section ->
-                    if (section.videos.isNotEmpty()) VideoRow(section, playerVm)
-                    else AlbumRow(section, onAlbumClick, onPlaylistClick)
+                LazyColumn(
+                    contentPadding = PaddingValues(top = 8.dp, bottom = 102.dp),
+                    verticalArrangement = Arrangement.spacedBy(28.dp),
+                ) {
+                    items(state.sections, key = { it.title }) { section ->
+                        if (section.videos.isNotEmpty()) VideoRow(section, playerVm)
+                        else AlbumRow(section, onAlbumClick, onPlaylistClick)
+                    }
                 }
             }
         }
@@ -118,7 +124,10 @@ private fun AlbumRow(
     Column(Modifier.fillMaxWidth()) {
         Text(section.title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
             modifier = Modifier.padding(start = 24.dp, bottom = 14.dp))
-        LazyRow(contentPadding = PaddingValues(start = 24.dp, end = 0.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.applemusicktv.ui.components.AmMinimalBringIntoViewSpec,
+        ) {
+        LazyRow(contentPadding = PaddingValues(start = 24.dp, end = 24.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             items(section.albums, key = { it.id }) { album ->
                 val isPlaylist = album.id.startsWith("pl.") || album.id.startsWith("p.")
                 AlbumCard(album = album, size = 130, onClick = {
@@ -126,6 +135,7 @@ private fun AlbumRow(
                     else onAlbumClick(album.id)
                 })
             }
+        }
         }
     }
 }
@@ -138,7 +148,10 @@ private fun VideoRow(section: GenreSection, playerVm: PlayerViewModel) {
     Column(Modifier.fillMaxWidth()) {
         Text(section.title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
             modifier = Modifier.padding(start = 24.dp, bottom = 14.dp))
-        LazyRow(contentPadding = PaddingValues(start = 24.dp, end = 0.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.applemusicktv.ui.components.AmMinimalBringIntoViewSpec,
+        ) {
+        LazyRow(contentPadding = PaddingValues(start = 24.dp, end = 24.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             items(section.videos.size) { idx ->
                 val v = section.videos[idx]
                 com.applemusicktv.ui.components.AmClickBox(
@@ -160,6 +173,7 @@ private fun VideoRow(section: GenreSection, playerVm: PlayerViewModel) {
                     }
                 }
             }
+        }
         }
     }
 }

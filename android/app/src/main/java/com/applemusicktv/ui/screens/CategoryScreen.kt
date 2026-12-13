@@ -19,6 +19,15 @@ import coil.compose.AsyncImage
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.tv.material3.Text
@@ -58,46 +67,100 @@ fun CategoryScreen(
             // card sits at the title margin and the row bleeds off the right edge (matches Home/New).
             // Centered column anchor + deadzone (same as Home) so horizontal card moves don't
             // wobble the column; shelves below reset to the minimal spec.
-            else -> androidx.compose.runtime.CompositionLocalProvider(
-                androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.applemusicktv.ui.components.AmCenteredBringIntoViewSpec,
+            else -> BoxWithConstraints(Modifier.fillMaxSize()) {
+            val listState = rememberLazyListState()
+            // Immersive hero (artist-page recipe): a fixed full-width backdrop filling the top of the
+            // viewport; it dims + Ken-Burns zooms as the shelves scroll up over it. 0 -> bright, 1 -> dark.
+            val darkFrac by remember {
+                derivedStateOf {
+                    if (listState.firstVisibleItemIndex > 0) 1f
+                    else (listState.firstVisibleItemScrollOffset / 600f).coerceIn(0f, 1f)
+                }
+            }
+            val darkAnim by animateFloatAsState(darkFrac, tween(500), label = "catHeroDim")
+            // Keep the hero fully in view on entry: focus lands on the first card (no hero controls here),
+            // and the default spec would scroll it up and dim the hero before the user moved. Return 0
+            // scroll until the first key press, then delegate to the centered spec (same trick as artist).
+            val baseSpec = com.applemusicktv.ui.components.AmCenteredBringIntoViewSpec
+            var userInteracted by remember { mutableStateOf(false) }
+            val lockSpec = remember(baseSpec) {
+                object : BringIntoViewSpec {
+                    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float =
+                        if (!userInteracted) 0f else baseSpec.calculateScrollDistance(offset, size, containerSize)
+                }
+            }
+            val heroArt = state.artworkUrl?.takeIf { it.isNotBlank() }
+            // ~56% of the viewport: immersive but leaves the first shelf peeking so it's reachable.
+            val heroH = maxHeight * 0.56f
+            // Accent-glow backdrop (album-page recipe), NOT the cropped photo: a fixed photo backdrop
+            // looked broken once shelves scrolled over it (a bright band stuck mid-screen). A soft dark
+            // glow from the art's accent colour reads right behind scrolling content, and fades out as
+            // you scroll down. The crisp art is shown WHOLE on top (in the list item below).
+            val tint = rememberArtworkPalette(heroArt, seed = state.title).firstOrNull()?.let { c ->
+                val hsv = FloatArray(3)
+                android.graphics.Color.colorToHSV(
+                    android.graphics.Color.rgb((c.red * 255).toInt(), (c.green * 255).toInt(), (c.blue * 255).toInt()), hsv)
+                hsv[1] = hsv[1].coerceAtMost(0.6f); hsv[2] = 0.22f
+                Color(android.graphics.Color.HSVToColor(hsv))
+            }
+            val tintFade by animateFloatAsState(if (tint != null) 1f else 0f, tween(600), label = "catTintFade")
+            if (tint != null) {
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val screenW = maxWidth
+                Box(Modifier.fillMaxSize().graphicsLayer { alpha = tintFade * (1f - 0.55f * darkAnim) }) {
+                    // Soft top wash so the top edge isn't a hard black.
+                    Box(Modifier.fillMaxWidth().fillMaxHeight(0.5f).align(Alignment.TopStart)
+                        .background(Brush.verticalGradient(
+                            0.0f to tint.copy(alpha = 0.32f), 1.0f to Color.Transparent)))
+                    // Radial pool centred behind the poster near the top, spilling out, fading to black.
+                    Box(Modifier.fillMaxSize().background(Brush.radialGradient(
+                        colors = listOf(tint.copy(alpha = 0.72f), tint.copy(alpha = 0.28f), Color.Transparent),
+                        center = androidx.compose.ui.geometry.Offset(
+                            with(density) { (screenW / 2).toPx() }, with(density) { (heroH * 0.42f).toPx() }),
+                        radius = with(density) { (screenW * 0.5f).toPx() },
+                    )))
+                }
+            }
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides lockSpec,
             ) {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 40.dp, bottom = 40.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
+                state = listState,
+                modifier = Modifier.fillMaxSize()
+                    .onPreviewKeyEvent { ev -> if (ev.type == KeyEventType.KeyDown) userInteracted = true; false },
+                contentPadding = PaddingValues(bottom = 40.dp),
+                verticalArrangement = Arrangement.spacedBy(com.applemusicktv.ui.theme.AmTokens.Space.shelfGap),
             ) {
                 if (!state.hideHeader) item {
-                    Column(Modifier.padding(start = 32.dp, end = 24.dp)) {
-                        // Editorial hero — a wide banner with a scrim, title overlaid bottom-left.
-                        state.artworkUrl?.takeIf { it.isNotBlank() }?.let { art ->
-                            Box(
-                                Modifier.fillMaxWidth().height(220.dp)
-                                    .clip(RoundedCornerShape(16.dp)),
+                    if (heroArt != null) {
+                        // Crisp art shown WHOLE (contained, any aspect) over the ambient wash, with the
+                        // title under it. Scrolls up with the list (Apple category-page treatment).
+                        Box(Modifier.fillMaxWidth().height(heroH)) {
+                            Column(
+                                Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 AsyncImage(
-                                    model = art, contentDescription = state.title,
-                                    contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+                                    model = heroArt, contentDescription = state.title,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.heightIn(max = 190.dp).widthIn(max = 380.dp)
+                                        .clip(RoundedCornerShape(14.dp)),
                                 )
-                                Box(
-                                    Modifier.fillMaxSize().background(
-                                        Brush.verticalGradient(
-                                            0f to Color.Transparent, 0.55f to Color(0x66000000), 1f to Color(0xEE000000),
-                                        ),
-                                    ),
-                                )
-                                Text(
-                                    state.title, fontSize = 34.sp, fontWeight = FontWeight.Bold, color = Color.White,
-                                    modifier = Modifier.align(Alignment.BottomStart).padding(24.dp),
-                                )
+                                Spacer(Modifier.height(16.dp))
+                                Text(state.title, fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                                    maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                state.description?.takeIf { it.isNotBlank() }?.let {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(it, fontSize = 13.sp, color = Color(0xFFCFCFCF), lineHeight = 19.sp,
+                                        maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth(0.7f))
+                                }
                             }
-                            state.description?.takeIf { it.isNotBlank() }?.let {
-                                Spacer(Modifier.height(12.dp))
-                                Text(it, fontSize = 13.sp, color = Color(0xFFAAAAAA), lineHeight = 19.sp,
-                                    modifier = Modifier.fillMaxWidth(0.8f))
-                            }
-                        } ?: run {
-                            // No hero image — plain title (e.g. multirooms have none server-side).
-                            Text(state.title, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    } else {
+                        // No hero image — plain title (e.g. multirooms have none server-side).
+                        Column(Modifier.padding(start = 32.dp, end = 24.dp, top = 24.dp)) {
+                            Text(state.title, fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Color.White)
                             state.description?.takeIf { it.isNotBlank() }?.let {
                                 Spacer(Modifier.height(10.dp))
                                 Text(it, fontSize = 13.sp, color = Color(0xFFAAAAAA), lineHeight = 19.sp,
@@ -123,7 +186,7 @@ fun CategoryScreen(
                         if (section.videos.isNotEmpty() && playerVm != null) {
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                contentPadding = PaddingValues(start = 24.dp, top = 6.dp, end = 0.dp, bottom = 6.dp),
+                                contentPadding = PaddingValues(start = 24.dp, top = 6.dp, end = 24.dp, bottom = 6.dp),
                             ) {
                                 items(section.videos.size) { idx ->
                                     val v = section.videos[idx]
@@ -155,7 +218,7 @@ fun CategoryScreen(
                         }
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(com.applemusicktv.ui.theme.AmTokens.Space.md),
-                            contentPadding = PaddingValues(start = 24.dp, top = 6.dp, end = 0.dp, bottom = 6.dp),
+                            contentPadding = PaddingValues(start = 24.dp, top = 6.dp, end = 24.dp, bottom = 6.dp),
                         ) {
                             items(section.albums, key = { it.id }) { dto ->
                                 val isPlaylist = dto.id.startsWith("pl.") || dto.id.startsWith("p.")
@@ -189,6 +252,7 @@ fun CategoryScreen(
                     }
                 }
                 item { Spacer(Modifier.height(20.dp)) }
+            }
             }
             }
         }

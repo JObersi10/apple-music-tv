@@ -92,8 +92,15 @@ fun TopNavBar(
             }
             .graphicsLayer { this.alpha = alpha }
             .fillMaxWidth()
-            .background(Color(0xFF0A0A0A))
-            .padding(vertical = 10.dp),
+            // Apple-style: no hard black strip. A top-weighted scrim keeps the pill legible at the
+            // very top, then fades to transparent so the page's artwork colour bleeds up behind and
+            // below the floating pill (more colour pop, still dark). Real blur is unavailable here
+            // (RenderEffect blur is API 31+, no-op on this SDK-30 box), so the gradient carries it.
+            .background(androidx.compose.ui.graphics.Brush.verticalGradient(
+                0f to Color(0x99000000),
+                0.5f to Color(0x2E000000),
+                1f to Color.Transparent))
+            .padding(top = 10.dp, bottom = 24.dp),
         contentAlignment = Alignment.Center,
     ) {
         Surface(

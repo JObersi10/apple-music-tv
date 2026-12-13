@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.applemusicktv.ui.screens
 
 import androidx.compose.foundation.background
@@ -96,43 +98,62 @@ fun AlbumDetailScreen(
     // every edge fading to fully transparent over black — no visible seam anywhere. Static
     // after a one-off 600ms fade-in when the palette resolves; nothing loops/animates, so
     // Reduce-Motion/Low-Power safe. Dark value keeps tracklist text contrast unaffected.
-    val albumTint = rememberArtworkPalette(album.artworkUrl(256), seed = album.id).firstOrNull()?.let { c ->
+    // Album-coloured backdrop, now TOP-anchored: the colour is strongest at the very top (bleeding
+    // up behind the translucent nav bar for the Apple-style "colour pop", no hard black strip) and
+    // fades down to black before the tracklist so text contrast is untouched. `glowTint` is brighter
+    // than the base so the colour actually reads; a faint bottom wash keeps the floor from a hard
+    // seam. Static after a one-off 600ms fade-in (Reduce-Motion/Low-Power safe).
+    val pal = rememberArtworkPalette(album.artworkUrl(256), seed = album.id).firstOrNull()
+    fun tintAt(value: Float, satCap: Float = 0.62f) = pal?.let { c ->
         val hsv = FloatArray(3)
         android.graphics.Color.colorToHSV(
             android.graphics.Color.rgb((c.red * 255).toInt(), (c.green * 255).toInt(), (c.blue * 255).toInt()), hsv)
-        hsv[1] = hsv[1].coerceAtMost(0.5f)
-        hsv[2] = 0.16f
+        hsv[1] = hsv[1].coerceAtMost(satCap)
+        hsv[2] = value
         Color(android.graphics.Color.HSVToColor(hsv))
     }
+    val glowTint = tintAt(0.34f)   // brighter — the colour that reads up top
+    val deepTint = tintAt(0.16f)   // dark base for the lower fade
     val tintFade by androidx.compose.animation.core.animateFloatAsState(
-        if (albumTint != null) 1f else 0f, androidx.compose.animation.core.tween(600), label = "albumTintFade")
-    if (albumTint != null) {
+        if (glowTint != null) 1f else 0f, androidx.compose.animation.core.tween(600), label = "albumTintFade")
+    if (glowTint != null && deepTint != null) {
         val density = androidx.compose.ui.platform.LocalDensity.current
         val screenW = maxWidth; val screenH = maxHeight
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = tintFade }) {
-            // Bottom wash: transparent at its top edge, full tint where it meets the screen bottom.
+            // Top wash: strongest colour at the very top (behind the bar), fading to black by ~55%
+            // down, well above the tracklist.
             Box(
-                Modifier.fillMaxWidth().fillMaxHeight(0.55f).align(Alignment.BottomStart)
+                Modifier.fillMaxWidth().fillMaxHeight(0.62f).align(Alignment.TopStart)
                     .background(Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        0.55f to albumTint.copy(alpha = 0.35f),
-                        1.0f to albumTint,
+                        0.0f to glowTint.copy(alpha = 0.78f),
+                        0.28f to glowTint.copy(alpha = 0.42f),
+                        1.0f to Color.Transparent,
                     ))
             )
-            // Projector pool: radial light centred on the bottom edge under the artwork,
-            // spilling up/out and fading to transparent — the glow the art "casts" on the floor.
+            // Top projector pool: a radial bloom centred near the top, over the artwork column, so the
+            // colour feels cast from the art upward into the bar rather than a flat band.
             Box(
                 Modifier.fillMaxSize()
                     .background(Brush.radialGradient(
-                        colors = listOf(albumTint.copy(alpha = 0.55f), Color.Transparent),
+                        colors = listOf(glowTint.copy(alpha = 0.55f), Color.Transparent),
                         center = androidx.compose.ui.geometry.Offset(
-                            with(density) { (pad + artW / 2).toPx() }, with(density) { screenH.toPx() }),
-                        radius = with(density) { (screenW * 0.42f).toPx() },
+                            with(density) { (pad + artW / 2).toPx() }, with(density) { (screenH * 0.04f).toPx() }),
+                        radius = with(density) { (screenW * 0.5f).toPx() },
+                    ))
+            )
+            // Faint bottom wash so the floor isn't a hard seam (much subtler than the top).
+            Box(
+                Modifier.fillMaxWidth().fillMaxHeight(0.32f).align(Alignment.BottomStart)
+                    .background(Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        1.0f to deepTint.copy(alpha = 0.6f),
                     ))
             )
         }
     }
-    Row(modifier = Modifier.fillMaxSize().padding(pad), horizontalArrangement = Arrangement.spacedBy(gap)) {
+    // Content (artwork + tracklist) re-insets below the nav bar (the route now bleeds to the top so
+    // only the colour glow reaches behind the bar); 64dp mirrors AppShell's navBarHeight.
+    Row(modifier = Modifier.fillMaxSize().padding(start = pad, end = pad, bottom = pad, top = pad + 64.dp), horizontalArrangement = Arrangement.spacedBy(gap)) {
         // Left: artwork + info only
         Column(modifier = Modifier.width(artW), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(modifier = Modifier.size(artW).clip(RoundedCornerShape(12.dp)).background(Color(0xFF1A1A2E))) {
@@ -208,9 +229,12 @@ fun AlbumDetailScreen(
                         modifier = Modifier.padding(start = 4.dp, top = 20.dp, bottom = 8.dp))
                 }
                 item {
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.applemusicktv.ui.components.AmMinimalBringIntoViewSpec,
+                    ) {
                     androidx.compose.foundation.lazy.LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        contentPadding = PaddingValues(end = 24.dp, top = 4.dp, bottom = 10.dp),
+                        contentPadding = PaddingValues(start = 4.dp, end = 24.dp, top = 4.dp, bottom = 10.dp),
                     ) {
                         itemsIndexed(state.musicVideos) { i, v ->
                             AmClickBox(
@@ -233,6 +257,7 @@ fun AlbumDetailScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

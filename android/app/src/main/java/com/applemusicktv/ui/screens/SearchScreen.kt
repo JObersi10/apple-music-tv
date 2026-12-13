@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.applemusicktv.ui.screens
 
 import androidx.compose.foundation.background
@@ -197,6 +199,9 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
             }
             state.results != null && (state.results!!.songs.isNotEmpty() || state.results!!.albums.isNotEmpty() || state.results!!.artists.isNotEmpty() || state.results!!.playlists.isNotEmpty() || state.results!!.curators.isNotEmpty()) -> {
                 val results = state.results!!
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.applemusicktv.ui.components.AmCenteredBringIntoViewSpec,
+                ) {
                 LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(24.dp), contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 102.dp)) {
                     // Top Results — the strongest hit of each kind up front, the way Apple Music leads
                     // its search page. Editorial playlists first (what the user missed), then artist,
@@ -369,10 +374,14 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
                         }
                     }
                 }
+                }
             }
             state.query.length < 2 -> {
                 // Category tiles + recents when not searching
                 if (state.categories.isNotEmpty() || recents.isNotEmpty()) {
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.applemusicktv.ui.components.AmCenteredBringIntoViewSpec,
+                    ) {
                     LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(24.dp), contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 102.dp)) {
                         // Recent searches first — retyping on a remote is the slow part.
                         if (recents.isNotEmpty()) {
@@ -443,6 +452,7 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
                                 }
                             }
                         }
+                    }
                     }
                 } else {
                     Box(Modifier.fillMaxSize(), Alignment.Center) {

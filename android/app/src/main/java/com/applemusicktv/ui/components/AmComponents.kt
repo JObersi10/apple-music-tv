@@ -63,6 +63,7 @@ fun AmCard(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     label: String? = null,
+    overlayTitle: Boolean = false,
     width: Int = 168,
     aspectRatio: Float = 1f,
     onClick: () -> Unit = {},
@@ -110,7 +111,39 @@ fun AmCard(
             } else {
                 Box(Modifier.fillMaxSize().background(AmTokens.Color.Surface))
             }
+            if (overlayTitle) {
+                // Modern category tile: title lives ON the artwork (Apple's current treatment),
+                // over a bottom scrim so it stays legible on any tile colour.
+                Box(
+                    Modifier.fillMaxSize().background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            0.45f to Color.Transparent,
+                            1f to Color.Black.copy(alpha = 0.62f),
+                        ),
+                    ),
+                )
+                Column(Modifier.align(Alignment.BottomStart).padding(12.dp)) {
+                    Text(
+                        text = title,
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (subtitle != null) {
+                        Text(
+                            text = subtitle,
+                            color = Color.White.copy(alpha = 0.75f),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
+        if (!overlayTitle) {
         Text(
             text = title,
             color = AmTokens.Color.TextPrimary,
@@ -130,6 +163,7 @@ fun AmCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 1.dp, start = 2.dp),
             )
+        }
         }
     }
 }
@@ -284,7 +318,16 @@ val AmMinimalBringIntoViewSpec = object : androidx.compose.foundation.gestures.B
         // path-independent in both directions.
         val target = containerSize * 0.025f
         val d = offset - target
-        return if (kotlin.math.abs(d) < size * 0.30f) 0f else d // deadzone ~1/3 card: no scroll-adjust every focus step (smoothness)
+        // Asymmetric deadzone. The old symmetric `abs(d) < 0.30*size` tolerated the card drifting
+        // up to ~1/3-card LEFT of the inset, so after arrowing right then back the first card rested
+        // clipped off the leading edge. Now: never leave a card left of rest (d < 0 always corrects,
+        // snapping it flush to the inset), but keep the rightward slack so arrowing stays smooth and
+        // doesn't re-scroll on every focus step.
+        return when {
+            d < 0f -> d                   // clipped / left of inset → snap back into view
+            d < size * 0.30f -> 0f        // slightly right of inset → leave it (smooth arrowing)
+            else -> d                     // far right → scroll to inset
+        }
     }
 }
 

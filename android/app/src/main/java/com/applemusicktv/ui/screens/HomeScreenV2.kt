@@ -121,7 +121,14 @@ private val MinimalBringIntoViewSpec = object : androidx.compose.foundation.gest
         // right then back landed cards (incl. the first) at different x positions.
         val target = containerSize * 0.025f
         val d = offset - target
-        return if (kotlin.math.abs(d) < size * 0.30f) 0f else d // deadzone ~1/3 card: no scroll-adjust every focus step (smoothness)
+        // Asymmetric deadzone: never let a card rest LEFT of the inset (the "first card clipped after
+        // arrowing right then back" bug — the symmetric deadzone tolerated a negative offset). Keep
+        // the rightward slack so arrowing stays smooth.
+        return when {
+            d < 0f -> d                   // clipped / left of inset → snap back into view
+            d < size * 0.30f -> 0f        // slightly right of inset → leave it (smooth arrowing)
+            else -> d                     // far right → scroll to inset
+        }
     }
 }
 
@@ -227,6 +234,7 @@ private fun ShelfV2(
                     title = album.title,
                     subtitle = album.artistName.ifBlank { null },
                     artworkUrl = album.artworkUrl(width * 2),
+                    overlayTitle = album.id.startsWith("ac-") || album.id.startsWith("c-") || album.id.startsWith("mr-"),
                     width = width,
                     aspectRatio = aspect,
                     onClick = { open(album) },

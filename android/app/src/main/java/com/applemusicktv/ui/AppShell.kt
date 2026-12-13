@@ -352,7 +352,10 @@ fun AppShell(modifier: Modifier = Modifier) {
             startDestination = Screen.Home.route,
             modifier         = Modifier
                 .fillMaxSize()
-                .padding(top = if (isOnNowPlaying) 0.dp else navBarHeight),
+                // Album detail bleeds its colour backdrop up behind the translucent bar (like
+                // Now Playing); the screen re-insets its own interactive content by navBarHeight so
+                // only the glow reaches the top, nothing is hidden.
+                .padding(top = if (isOnNowPlaying || currentRoute == Screen.AlbumDetail.route) 0.dp else navBarHeight),
         ) {
             composable(Screen.Home.route) {
                 val onAlbum: (String) -> Unit = { navController.navigate(Screen.AlbumDetail.route(it)) }
