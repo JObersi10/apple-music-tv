@@ -164,7 +164,9 @@ class GainProcessor : BaseAudioProcessor() {
         private const val MAX_GAIN   = 2.0f     // biggest boost. Constant (not chased), so a correct 2×
                                                 // on a quiet master is the right steady level, not a blast;
                                                 // the soft limiter catches any boosted peak.
-        private const val KNEE       = 0.85f    // soft-limiter threshold
+        // Soft-limiter threshold. 0.85 (old) saturated constantly on boosted quiet tracks —
+        // tanh harmonics everywhere = "fried" (user, 2026-12-13). 0.95 only catches true peaks.
+        private const val KNEE       = 0.95f
         private const val SILENCE_RMS = 0.02f   // below this a buffer/track is treated as silence (skip)
         // Need at least this much non-silent audio before a measurement is trustworthy enough to store
         // (~30 s stereo @ 48k). Shorter snippets (fast skips, intros) don't poison per-track memory:
