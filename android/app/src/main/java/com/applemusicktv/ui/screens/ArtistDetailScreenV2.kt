@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -207,7 +208,12 @@ fun ArtistDetailScreenV2(
             CompositionLocalProvider(
                 LocalBringIntoViewSpec provides lockSpec,
             ) {
-            Box(Modifier.fillMaxWidth().height(heroItemH)) {
+            Box(Modifier.fillMaxWidth().height(heroItemH)
+                // When focus comes back UP to the hero controls, snap the list fully to the top so the
+                // whole hero is restored. Default bring-into-view only scrolls enough to reveal Play,
+                // leaving the hero half-cut ("doesn't go back to how it was"). Only after first input,
+                // so the entry focus (list already at 0) is a no-op.
+                .onFocusChanged { if (it.hasFocus && userInteracted) scope.launch { listState.animateScrollToItem(0) } }) {
                 Column(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 48.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
