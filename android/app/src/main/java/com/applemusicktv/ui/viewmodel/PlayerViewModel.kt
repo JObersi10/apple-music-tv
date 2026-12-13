@@ -432,6 +432,7 @@ class PlayerViewModel @Inject constructor(
     @Volatile private var autoMixTransitionMs = AUTOMIX_FADE_MS
     /** Set by requestAutoMixNow() → pollProgress opens the fire window on its next tick. */
     @Volatile private var forceMixNow = false
+    @Volatile private var lastSkipPressMs = 0L
     /** Remembers the song id whose dynamic mix point already fired, so it fires once per track. */
     private var dynamicFiredSongId: String? = null
     /** Outgoing lyric-line end (ms) we last logged a vocal-defer for, so the poll loop logs once per line. */
@@ -2802,6 +2803,11 @@ class PlayerViewModel @Inject constructor(
     fun next() {
         lastManualNavMs = System.currentTimeMillis()
         if (!radioActive && autoMixEnabled) {
+            // Double-FF (<=1.5s apart) = urgent override: arms mix-now even when the
+            // early-skip guard below would veto it to a hard cut (pos<4s / BPM unknown).
+            val nowMs = System.currentTimeMillis()
+            val doubleTap = lastSkipPressMs > 0 && nowMs - lastSkipPressMs <= 1_500L
+            lastSkipPressMs = nowMs
             if (crossfadeInProgress) {        // second skip while mixing → snap to the incoming track NOW
                 val cf = crossfadeExo
                 if (cf != null && (cf.playbackState == Player.STATE_READY || cf.playbackState == Player.STATE_BUFFERING)) {
@@ -2831,12 +2837,16 @@ class PlayerViewModel @Inject constructor(
             // against yet (logs showed "mix-now firing at pos=0ms ... out=0.0"), so a long
             // beat-matched fade is pointless — plain quick skip instead.
             val bpm = mainProc?.bpm ?: 0f
-            if (player.currentPosition < 4_000L || bpm <= 0f) {
+            val earlySkip = player.currentPosition < 4_000L || bpm <= 0f
+            if (earlySkip && !doubleTap) {
                 logAction("skip: mix-now suppressed (pos=${player.currentPosition}ms bpm=$bpm) → hard skip")
                 webServer.addLog("AMIX", "mix-now suppressed: pos=${player.currentPosition}ms bpm=$bpm — hard skip")
                 hardNext(); return
             }
             if (hasNext) {
+                if (doubleTap) {
+                    logAction("skip override: double-FF urgent mix-now"); webServer.addLog("AMIX", "skip override: double-FF urgent mix-now (early=$earlySkip bpm=$bpm)")
+                }
                 logAction("skip → AutoMix mix-now"); webServer.addLog("AMIX", "skip: mix-now armed")
                 // Same warm-up as requestAutoMixNow: without it the skip target's Spotify BPM
                 // is missing at fade start and the lock waits ~3s for the onset estimator.
@@ -3561,6 +3571,9 @@ class PlayerViewModel @Inject constructor(
                     songEnergyPeak > 0.05f && e in 0.015f..(songEnergyPeak * 0.5f) &&
                     !overSungLine
                 val mixNow = forceMixNow && autoMixEnabled
+                // Urgent = double-FF override armed within the last 3s (next() sets it).
+                val mixNowUrgent = mixNow && lastSkipPressMs > 0 &&
+                    (System.currentTimeMillis() - lastSkipPressMs) in 0..3_000L
                 // VOCAL-AWARE FIRE (Orpheon co-vocal idea, docs/orpheon-automix-research.md):
                 // a natural END/beat-arm fire that lands while the OUTGOING song still has a
                 // sung line up AND the incoming song's first sung line starts inside the fade
@@ -3589,7 +3602,7 @@ class PlayerViewModel @Inject constructor(
                 // Early mix-now guard (manual wand / skip-armed): nothing to beat-match in the
                 // first 4s, or while the outgoing BPM is still unknown (≈0) — plain quick skip.
                 val outBpm = mainProc?.bpm ?: 0f
-                val earlyMixNow = mixNow && (pos < 4_000L || outBpm <= 0f)
+                val earlyMixNow = mixNow && !mixNowUrgent && (pos < 4_000L || outBpm <= 0f)
                 if (earlyMixNow) {
                     forceMixNow = false
                     webServer.addLog("AMIX", "mix-now suppressed: pos=${pos}ms bpm=$outBpm — hard skip")
