@@ -161,7 +161,7 @@ dependencies {
     implementation("com.atilika.kuromoji:kuromoji-ipadic:0.9.0")
 
     // Gson — used by the ported Spicy renderer's AudioAnalysis (kawarp background beat data).
-    implementation("com.google.code.gson:gson:2.11.0")
+    implementation("com.google.code.gson:gson:2.15.0")
 
     // Palette (artwork → accent color)
     implementation("androidx.palette:palette-ktx:1.0.0")
