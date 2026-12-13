@@ -1596,98 +1596,27 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
     // gives a targetSizePx (cover's current visual px), the update block divides by the
     // view's ACTUAL measured width. 0 = legacy fixed 1.02 overscan (screensaver).
 
-    // SurfaceView renders on its own hardware overlay plane — nearly free on the GPU (TextureView had to
-    // composite every frame → ~7fps here). setZOrderMediaOverlay keeps it above the window background but
-    // below other views, and setAlpha fades the plane itself. The static cover Image sits UNDER it and
-    // breathes; as effAlpha → 0 on idle the video reveals that breathing cover.
+    // TextureView (NOT SurfaceView) so the cover can grow on idle with NO buffer-reallocation drift.
+    // A TextureView lives inside the view hierarchy and resizes/scales with normal layout, locked to
+    // the static cover (both grow by the SAME layout driver, coverSz). A SurfaceView is a separate
+    // SurfaceFlinger layer that can't be resized/transformed consistently — that was the inconsistent
+    // sizing + cold-start bars. Web-confirmed: TextureView is the tool for scaling/animating video
+    // (developer.android.com/media/media3/ui/surface). Costs ~1-3 frames vs the overlay plane — fine
+    // for a small cover, and it ends the sizing inconsistency. isOpaque=false + effAlpha keep it
+    // transparent until the first decoded frame, revealing the static cover underneath meanwhile.
     androidx.compose.ui.viewinterop.AndroidView(
         factory = { ctx ->
-            android.view.SurfaceView(ctx).apply {
-                surfaceView = this
-                // onTop (screensaver): draw ABOVE window content. The screensaver paints a full-screen
-                // dim + an opaque static cover, both of which sit over the media-overlay plane and hid
-                // the motion → it looked like it fell back to static. On-top keeps the motion visible.
-                if (onTop) setZOrderOnTop(true) else setZOrderMediaOverlay(true)
-                // The overlay plane is NOT clipped by the Compose cover Box (it's a separate SurfaceFlinger
-                // layer), so any scale past 1.0 pokes past the box — that was the old 1.04 "overscan"
-                // making the video 4% bigger than the static cover at rest. Fix: NO overscan — the plane
-                // sits exactly on the cover (scaleX/Y = breatheScale, 1.0 at idle). The decoder's green
-                // bottom chroma row is cropped by INSETTING the clip outline a couple px instead, and the
-                // same outline rounds the corners to match the cover (album 12dp / Now Playing 18dp).
-                outlineProvider = object : android.view.ViewOutlineProvider() {
-                    override fun getOutline(v: android.view.View, o: android.graphics.Outline) {
-                        // Inset by the scale compensation: the outline is in LOCAL coords and scales
-                        // with the view, so inset = dim*(s-1)/(2s) makes the scaled visible rect land
-                        // exactly on the Box bounds (no corner poke, no rim). Radius likewise /s.
-                        // The extra 1px bottom inset crops the decoder's green chroma row.
-                        // Clip the SCALED plane to the target cover rect (NP path): local inset =
-                        // halfDim - (targetPx/2)/s lands the visible rect exactly on the cover
-                        // bounds after scaling about the centre. Legacy (target 0): old inset.
-                        val s = lagState.curScale.coerceAtLeast(0.5f)
-                        val ix = if (targetSizePx > 0f)
-                            (v.width / 2f - (targetSizePx / 2f) / s).toInt().coerceIn(0, v.width / 2)
-                        else (v.width * (s - 1f).coerceAtLeast(0f) / (2f * s)).toInt()
-                        val iy = if (targetSizePx > 0f)
-                            (v.height / 2f - (targetSizePx / 2f) / s).toInt().coerceIn(0, v.height / 2)
-                        else (v.height * (s - 1f).coerceAtLeast(0f) / (2f * s)).toInt()
-                        o.setRoundRect(ix, iy, v.width - ix, v.height - 1 - iy, radiusPx / s)
-                    }
-                }
-                clipToOutline = true
-                scaleX = 1f; scaleY = 1f
-                // KEY FIX for the right/bottom black border: by default ExoPlayer's renderer
-                // fixes the holder to the VIDEO size (486x486) while the view is 475x475, so
-                // the buffer sits top-left-anchored in the view, ~11px short on right/bottom.
-                // setSizeFromLayout(true) makes the holder frame follow the VIEW layout size;
-                // the renderer then scales/crops (SCALE_TO_FIT_WITH_CROPPING) into that frame.
-                // NP path (targetSizePx>0): do NOT call it — buffer stays at native video size
-                // (no renderer crop into the smaller view frame, the "cut off a bit" edges);
-                // update{} scales by targetPx/measuredPx instead. Screensaver keeps legacy.
-                if (targetSizePx == 0f) runCatching { holder.setSizeFromLayout() }
-                exo.setVideoSurfaceView(this)
-                alpha = effAlpha
-                // DIAGNOSTIC: surfaceChanged tells us the real buffer (holder frame) size vs
-                // the view size — mismatch here is the top-left-anchored border suspect.
-                holder.addCallback(object : android.view.SurfaceHolder.Callback {
-                    override fun surfaceCreated(holder: android.view.SurfaceHolder) {}
-                    override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
-                        if (lagState.logCount < 4) {
-                            lagState.logCount++
-                            android.util.Log.i("MOTION", "surfaceChanged frame=${width}x${height} view=${this@apply.width}x${this@apply.height}")
-                        }
-                    }
-                    override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {}
-                })
+            android.view.TextureView(ctx).apply {
+                isOpaque = false
+                surfaceView = null
+                runCatching { exo.setVideoTextureView(this) }
             }
         },
-        update = { view ->
-            if (onTop) view.setZOrderOnTop(true) else view.setZOrderMediaOverlay(true)
-            // Match the cover's GROW: scale about the view's OWN centre (same centre as the Box's scale),
-            // so the video stays locked on the static cover. Pivot must be the centre or the scale would
-            // splay from the top-left and drift off. NO translate — a group translate exposed the black
-            // Box top under the video (see the Column comment); the cover only grows in place.
-            if (view.width > 0 && view.height > 0) { view.pivotX = view.width / 2f; view.pivotY = view.height / 2f }
-            // NO velocity lead (user-validated 2026-12-11): the old vel×50ms lead (±4%) made
-            // the plane zoom AHEAD of the static cover mid-transition — the static rim showed
-            // behind it and it read as offset. The plane now mirrors the static scale exactly;
-            // the zoom itself is carried by real layout size (fillMaxSize tracks coverSz),
-            // identically for both layers, so nothing can drift or race.
-            // Cover-fit compensation: scale so the plane's VISUAL width equals the target cover
-            // width (times the 1.02 overscan the static image uses, clipped by our outline).
-            val fitScale = if (targetSizePx > 0f && view.width > 16)
-                (targetSizePx / view.width.toFloat()) * breatheScale else breatheScale
-            val newScale = fitScale
-            view.scaleX = newScale; view.scaleY = newScale
-            // Track for the outline provider only — NO invalidateOutline here: invalidating
-            // per-frame during the transition churned SurfaceFlinger relayout (visible pops).
-            // The outline recomputes on the next natural layout pass (size is changing anyway).
-            lagState.curScale = newScale
-            view.translationY = 0f
-            // No setVideoSurfaceView here: update runs every frame of the grow animation,
-            // and rebinding there was the motion-lag churn (see LaunchedEffect note above).
-            view.alpha = effAlpha
-        },
-        modifier = modifier.onSizeChanged { if (it != measuredSize) measuredSize = it },
+        update = { view -> runCatching { exo.setVideoTextureView(view) } },
+        modifier = modifier
+            .onSizeChanged { if (it != measuredSize) measuredSize = it }
+            .clip(RoundedCornerShape(cornerRadius))
+            .graphicsLayer { alpha = effAlpha },
     )
 }
 
