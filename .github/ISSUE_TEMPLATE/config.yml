@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Releases & APK downloads
+    url: https://github.com/JObersi10/apple-music-tv/releases
+    about: Grab the latest build or an older version here.
+  - name: Security issue
+    url: https://github.com/JObersi10/apple-music-tv/security/policy
+    about: Please report security problems privately, not as a public issue.
