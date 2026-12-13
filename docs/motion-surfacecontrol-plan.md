@@ -46,8 +46,32 @@ composition on MTK, which would negate the win. Benchmark first:
 0.5s/1s) — buffering ≠ decode speed. Let Media3 pick the decoder (HEVC already decodes fine here; don't
 force H.264). `setFrameRate(30f, FIXED_SOURCE)` is a hint only, NOT a perf fix.
 
-**Fallback if MTK HWC won't keep the overlay:** keep today's SurfaceView + fade-video-out-on-grow
-(static cover breathes). It's the proven path and already shipped.
+## Device tiering + the "modern surface" developer toggle (REQUIRED, not optional)
+
+minSdk is 23. `SurfaceControl` child layers + `setGeometry`/`setAlpha` are **API 29+**, so API 23–28
+devices (older Fire sticks, cheap boxes) CANNOT use the new path at all. The motion renderer must pick
+a tier at runtime and degrade gracefully:
+
+- **Tier A — modern (API ≥ 29, toggle ON, HWC keeps the overlay):** SurfaceControl child-layer path
+  above. Video transform (breathe + alpha/crossfade) done at the compositor.
+- **Tier B — simple (API < 29, OR the dev toggle is OFF, OR the A-vs-B benchmark showed GPU fallback
+  on this device):** today's proven path — plain SurfaceView, video NOT transformed; animate ONLY the
+  static Compose cover (the "grow"/breathe), and fade the video out as idle rises so the growing static
+  cover is what's seen. Cheap everywhere, already shipped. This is the universal fallback.
+
+Guard every SurfaceControl call behind `Build.VERSION.SDK_INT >= 29 && modernSurfaceEnabled` and fall
+straight to Tier B otherwise. Never crash an old stick by calling a 29+ API — resolve the tier once,
+up front.
+
+**Developer toggle — "Use modern surface rendering" (default ON).** New pref (e.g.
+`motion_modern_surface` in a prefs class, volatile-mirrored like the others so it applies live),
+surfaced in Settings → Developer (and/or Playback). OFF forces Tier B on ANY device — doubles as the
+kill-switch if SurfaceControl misbehaves on some box, and as the A/B test lever during benchmarking.
+On API < 29 the toggle is shown disabled/"not supported" (it's forced OFF anyway). Log the chosen tier
+(`AppLog.log("MOTION", "tier=A/B reason=…")`) so a bug report says which path ran.
+
+**Fallback if MTK HWC won't keep the overlay:** = Tier B above. Keep today's SurfaceView +
+fade-video-out-on-grow (static cover breathes). It's the proven path and already shipped.
 
 Refs: SurfaceControl / SurfaceControl.Transaction API docs; AndroidX Camera SurfaceControlCompat;
 Media3 PlayerSurface.kt (SURFACE_VIEW vs TEXTURE_VIEW); Jellyfin VideoManager (plain SV ExoPlayer).
