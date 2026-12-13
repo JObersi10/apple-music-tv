@@ -9,15 +9,22 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Motion-artwork renderer tier (docs/motion-surfacecontrol-plan.md): ON (default) uses the
- * SurfaceControl child-layer path on API 29+; OFF forces the proven plain-SurfaceView path
- * on any device. Doubles as the kill-switch if the modern path misbehaves on some box.
+ * Motion-artwork renderer tier (docs/motion-surfacecontrol-plan.md): ON uses the
+ * SurfaceControl child-layer path on API 29+; OFF (default) forces the proven
+ * plain-SurfaceView path on any device.
+ *
+ * Default flipped OFF 2026-12-13 after device repro: on cold NP entry the Tier-A
+ * child layer never gets a queued buffer (SF dump: slot=-1, geomBufferSize unset,
+ * opaque black layer over the cover) — frames decode, firstFrame fires, picture
+ * absent, every cold entry. Tier B cold entry verified clean the same night.
+ * Tier A stays behind this toggle for a future producer-connect fix; do not
+ * re-default ON without a cold-entry screencap pass on device.
  */
 @Singleton
 class MotionSurfacePreferences @Inject constructor(@ApplicationContext private val context: Context) {
     private val prefs = context.getSharedPreferences("motion_prefs", Context.MODE_PRIVATE)
 
-    private val _enabled = MutableStateFlow(prefs.getBoolean("motion_modern_surface", true))
+    private val _enabled = MutableStateFlow(prefs.getBoolean("motion_modern_surface", false))
     /** Emits on every change so the toggle applies live, no restart. */
     val enabled: StateFlow<Boolean> = _enabled
 
