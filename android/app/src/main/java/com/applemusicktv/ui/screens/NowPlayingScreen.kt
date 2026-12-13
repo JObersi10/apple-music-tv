@@ -1914,7 +1914,7 @@ private const val VALUE_CEILING = 0.84f
 
 /** Extracts a dark base color + a vibrant accent color from the artwork. */
 @Composable
-private fun rememberArtworkPalette(artworkUrl: String?, seed: String = "", appleBgColor: String? = null): List<Color> {
+internal fun rememberArtworkPalette(artworkUrl: String?, seed: String = "", appleBgColor: String? = null): List<Color> {
     val context = LocalContext.current
     val fallback = listOf(Color(0xFF0A0A0A), Color(0xFF0D0D0D), Color(0xFF0A0A0A), Color(0xFF111111), Color(0xFF080808), Color(0xFF0D0D0D))
     // A song with NO usable artwork (obscure "internet" library tracks) shouldn't sit on a

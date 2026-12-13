@@ -17,6 +17,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,6 +88,25 @@ fun AlbumDetailScreen(
     val artW = if (narrow) 130.dp else 260.dp
     val pad = if (narrow) 20.dp else 48.dp
     val gap = if (narrow) 20.dp else 48.dp
+    // Album-coloured backdrop (subtle, user-spec'd): a DARK accent pulled from the artwork
+    // palette (same extraction as Now Playing's DynamicBackground), pushed to low value +
+    // modest saturation, laid as a top-third gradient fading to transparent over the screen
+    // background. Static and cheap (no blobs/blur); dark enough that tracklist text contrast
+    // is unaffected. Reduce-Motion/Low-Power safe by construction (nothing animates).
+    val albumTint = rememberArtworkPalette(album.artworkUrl(256), seed = album.id).firstOrNull()?.let { c ->
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(
+            android.graphics.Color.rgb((c.red * 255).toInt(), (c.green * 255).toInt(), (c.blue * 255).toInt()), hsv)
+        hsv[1] = hsv[1].coerceAtMost(0.5f)
+        hsv[2] = 0.16f
+        Color(android.graphics.Color.HSVToColor(hsv))
+    }
+    if (albumTint != null) {
+        Box(
+            Modifier.fillMaxWidth().fillMaxHeight(0.38f).align(Alignment.TopStart)
+                .background(Brush.verticalGradient(listOf(albumTint, Color.Transparent)))
+        )
+    }
     Row(modifier = Modifier.fillMaxSize().padding(pad), horizontalArrangement = Arrangement.spacedBy(gap)) {
         // Left: artwork + info only
         Column(modifier = Modifier.width(artW), horizontalAlignment = Alignment.CenterHorizontally) {
