@@ -1,94 +1,39 @@
-# Fork audit — 2026-12-12
+# Fork audit — JObersi10/apple-music-tv (2026-12-12, retry)
 
-**Status: BLOCKED / PARTIAL — live GitHub data could not be fetched from this
-session.** Do not treat this as a complete audit of every fork. No code was
-changed and nothing was pushed; this report is the only file added.
+Method: unauthenticated public GitHub API via curl. Fork list:
+`GET /repos/JObersi10/apple-music-tv/forks?per_page=100` → **11 forks**.
+Per-fork diff: `GET /repos/JObersi10/apple-music-tv/compare/main...<owner>:<default_branch>`.
+No rate-limit hit. Baseline is upstream `main`; our working branch
+`feat/radio-artist-shazam-v2` is far ahead of `main`, so anything already in the
+feat branch (Spicy lyrics + v2 renderer, translation/romanization, AutoMix,
+Radio+Shazam, uploaded/MV playback, motion artwork, QR guest queue, standalone
+playback, play reporting, settings split-view) is marked skip/duplicate below.
 
-## What was attempted
+## Table
 
-1. `gh api repos/JObersi10/apple-music-tv/forks --paginate` (list forks)
-2. `gh api repos/JObersi10/apple-music-tv/compare/main...<owner>:<branch>`
-   (per active fork)
-3. Fallbacks: unauthenticated `curl` to `api.github.com`, local git remotes/refs,
-   and a search of this workspace (including `CLAUDE.md`) for prior fork notes.
-
-All network paths failed in this session:
-
-- Escalated (outside-sandbox) execution was refused — no terminal is available
-  in this environment to approve it.
-- Sandboxed `gh api …` → `error connecting to api.github.com`.
-- Sandboxed `curl https://api.github.com/…` → `Could not resolve host: api.github.com`.
-- `gh auth status` also reports the stored token for `JObersi10` as **invalid**,
-  so even a networked rerun needs `gh auth login -h github.com` first
-  (or use unauthenticated/public reads for the forks list + compare API).
-
-Because of that, **no fork's `pushed_at`, ahead/behind counts, or diffs were
-verified live on 2026-12-12.** The two rows below are the only forks for which
-this workspace already contains notes; everything else is explicitly unknown.
-
-## Baseline: already on `feat/radio-artist-shazam-v2` (skip if a fork only re-does these)
-
-Per the audit brief, already present and therefore **not** adoption candidates:
-
-- Spicy lyrics + v2 Canvas renderer, translation + romanization (Kuromoji)
-- AutoMix beat-match crossfade, Radio tab + internet radio + Shazam song-ID
-- Uploaded / iTunes-Match + music-video-via-proxy playback
-- Motion artwork, QR guest queue, standalone (no-PC) playback
-- Play reporting, settings split-view
-
-Local branch state at audit time: `feat/radio-artist-shazam-v2` is 192 commits
-ahead of local `main`, 0 behind (`git rev-list --left-right --count`).
-
-## Findings (only forks with local evidence)
-
-| Fork | What they changed | Worth adopting? | Why / which files |
+| Fork | What changed | Adopt? | Why / files |
 |---|---|---|---|
-| `passs0/Apple-Music-TV` | Bundles **SF Pro fonts** (per brief; not live-verified this session — no diff obtained). | **skip** (fonts) / **maybe** (any other diff — unknown) | SF Pro is Apple's proprietary font; it cannot legally be redistributed in this GPL repo, bundling it is a licensing risk regardless of visual benefit. If the fork ships an SF-like look, adopt the *idea* only with a redistributable substitute (e.g. Inter) — check their font-loading code paths, not the font binaries. Any non-font changes in this fork are **unverified** — needs the compare call below before judging. |
-| AK9810 fork, v1.5 (exact `full_name` not recorded locally — find via the forks list) | Streaming/performance work: 256k tier, parallel cold-start, range slicing, codec-based lossless selection — **already have all of these**. One idea recorded as not-yet-built: **quit-on-exit** (end the process on leaving the app to free the Widevine CDM / decoders / artwork caches on 1.5–2 GB boxes), suggested as a Low Power toggle rather than forced. (Source: `CLAUDE.md`, "IDEA (from AK9810 fork v1.5, not yet built)".) | **maybe** (quit-on-exit only) / **skip** (rest) | Quit-on-exit is the only recorded AK9810 item not already in our branch, and it targets exactly the low-RAM Fire TV class we ship to. If adopted, gate it behind a default-off Low Power setting (cold start pays the DRM/decrypt cost again, so it should never be forced). Their streaming wins duplicate existing work (byte-range ctrp download, codec-probe remux, tier preference) — re-adopting would be churn. Exact files unverified — confirm from their diff before implementing. |
-
-All other forks of `JObersi10/apple-music-tv`: **unknown — not enumerated**
-(the forks-list call never returned). No verdict (yes/maybe/skip) can be given
-for them from this session, and no rows have been invented for them.
-
-## Explicitly ignored categories (per brief), whenever the rerun happens
-
-Branding/rebrand, README/docs-only changes, version bumps, and token/secret
-changes are recorded as *skip* without further analysis. Note the upstream
-repo itself also carries licensing hygiene in this area (`LICENSE` GPL-3.0 +
-`THIRD_PARTY_NOTICES.md` on `main`), so any fork diff touching those files
-should be checked for license-notice removal before anything else.
-
-## To finish this audit (exact rerun, ~5 minutes once network + auth work)
-
-```bash
-# 0. Fix auth if needed:  gh auth login -h github.com   (current token invalid)
-# 1. Enumerate every fork:
-gh api repos/JObersi10/apple-music-tv/forks --paginate \
-  --jq '.[] | [.full_name, .owner.login, .pushed_at, .default_branch, .html_url] | @tsv'
-
-# 2. For each fork pushed recently or ahead of main, diff against main
-#    (use that fork's default_branch from step 1):
-gh api "repos/JObersi10/apple-music-tv/compare/main...<owner>:<branch>" \
-  --jq '{status, ahead_by, behind_by, total_commits, files: [.files[] | .filename]}'
-
-# 3. For promising forks only, read the actual commits/patches:
-gh api "repos/JObersi10/apple-music-tv/compare/main...<owner>:<branch>" \
-  --jq '.commits[] | [.sha[0:7], .commit.message | split("\n")[0]] | @tsv'
-```
-
-Suggested activity filter before step 2: `pushed_at` within ~6 months **or**
-`ahead_by > 0` vs `main`. Then re-judge each fork against the baseline list
-above (anything duplicating Spicy/v2 lyrics, Radio/Shazam, AutoMix, guest
-queue, standalone, play reporting, motion art, MV-via-proxy, or settings
-split-view is a skip), and replace the two provisional rows above with
-live-verified `pushed_at` / ahead-behind / changed-file lists.
+| passs0/Apple-Music-TV (3 commits, pushed 2026-12-10) | SF Pro font family bundled (`res/font/sf_pro_*.ttf` ×4) wired into Material3 `Typography` (`ui/theme/Theme.kt` +40/-2); release buildType with minify+shrink (debug signing, `proguard-rules.pro`); README rework | **skip fonts / maybe typography wiring** | ⚠️ **SF Pro is Apple-proprietary — not legally redistributable** in a public repo/APK. The Typography-override pattern itself is fine if we ever swap to a licensed font, but there is nothing to adopt today. The release-minify block is generic Gradle (consider independently for startup size — see startup research in muse handoff). |
+| AK9810/apple-music-tv (89 commits, 117 files, pushed 2026-11-14, v1.8 vs fork-base 1.2) | Mature downstream on an older base: full EN + Simplified-Chinese i18n (`values/strings.xml` + `values-zh` ~420 lines each, `util/AppLanguage.kt` AppCompat per-app locales, `media/PageStrings.kt` localizing the :8080 web pages, `PageLang`/`UiString`); **frame-time dev overlay** (`ui/components/FrameTimeOverlay.kt`, `util/FrameTimeStats.kt`, `FrameStatsPreferences`, tests); **companion phone-app module** (`android/companion/`, WebView shell served at `:8080/companion.apk`, native `media-user-token` capture); **iOS Shortcut** token sender (`shortcut/`, signed `.shortcut` served from assets); unit tests (`CencDecryptorTest`, `FrameTimeStatsTest`, `FormBodyTest`, … + `testOptions.isReturnDefaultValues`); `resourceConfigurations += ["en","zh"]` APK shrink; `ui/theme/Motion.kt` MotionBudget constants + ADR/perf-baseline docs; `server/stream_decrypt.py` proxy-env fix (`trust_env=False`, `AM_HTTP_PROXY`/`AM_CA_BUNDLE`) + TLS-hint in `stream.ts`; MainActivity `exitApp` (back quits, no PiP/background); many screen/VM edits against pre-V2 upstream screens | **yes (selective)** | Adopt the small, conflict-free pieces: (1) `stream_decrypt.py` proxy fix + `stream.ts` cert hint — real bug class (VPN MITM breaks decrypt while browse works), tiny patch; (2) FrameTimeOverlay/FrameTimeStats — directly useful for our MTK perf guessing (gfxinfo over-reports jank here); (3) `resourceConfigurations` + `testOptions` one-liners; (4) port `CencDecryptorTest` if the decryptor API matches. **Maybe:** i18n (large; their strings map to pre-V2 screens, ours diverged — re-extraction needed), companion module (we have the separate AM MUT Extractor repo; in-tree `:8080`-served is slicker but a big add), iOS Shortcut (iOS-only niche), MotionBudget constants (skim numbers only). **Skip:** screen/VM diffs (based on old Home/Artist/NowPlaying pre-V2 — conflicts, and we already have equivalents), `exitApp` divergence (we deliberately want background playback/PiP). |
+| kaosZL/zl-music-tv (18 commits, 68 files, pushed 2026-10-16) | **LX Music engine**: QuickJS hosting LX userApi scripts + Kuwo (`kw`) SDK in `assets/lx-engine/` (kwsdk.js 1728 lines), on-device engine (`data/lx/LxEngine.kt`, `LxScriptStore`, `LxMapper`, `LocalPlaylistStore`), a `MusicSource` abstraction (`data/source/MusicSource.kt`), plus a Node `zl-bridge/` server (9.2k-line bundled `server.bundle.cjs`); also adds a `QrCode.kt` util | **maybe (concept) / skip (code)** | The pluggable-source abstraction is the interesting idea; the implementation is huge, Chinese-platform scraping (Kuwo/LX user scripts) with its own legal grey zone, and an opaque pre-bundled server blob — not adoptable as-is for an Apple Music client. Their `QrCode.kt` duplicates our QR guest queue (already shipped, different implementation). Note the `MusicSource` interface shape if we ever want alternate sources. |
+| elmanr1206-ship-it/apple-music-tv | 0 commits ahead of main, 0 files (identical) | skip | No changes. |
+| gitzj5566/apple-music-tv | 0 ahead (identical) | skip | No changes. |
+| lover520f/apple-music-tv-2026 | 0 ahead (identical) | skip | No changes. |
+| cooblog/apple-music-tv | 0 ahead (identical) | skip | No changes. |
+| l39881035-star/apple-music-tv | 0 ahead (identical) | skip | No changes. |
+| maoshuochen/apple-music-tv | 0 ahead (identical) | skip | No changes. |
+| dddddassas/apple-music-tv | 0 ahead (identical) | skip | No changes. |
+| wabisabi926/apple-music-tv | 0 ahead (identical) | skip | No changes. |
 
 ## Bottom line
 
-- **Adopt candidate (1, conditional):** AK9810's quit-on-exit as an optional
-  Low Power toggle — pending confirmation from their actual diff.
-- **Do not adopt:** SF Pro font binaries from `passs0/Apple-Music-TV`
-  (redistribution not permitted).
-- **Everything else:** genuinely unknown until the two `gh api` calls above
-  can run with network access and a valid token. This report should be
-  superseded by a completed version, not treated as the audit itself.
+- Only **3 of 11 forks diverge at all**; 8 are untouched mirrors.
+- The one fork worth mining is **AK9810**, and only cherry-picked pieces:
+  the `stream_decrypt.py` proxy/TLS fix, the frame-time overlay, the two
+  one-line Gradle win (`resourceConfigurations`, testOptions), and possibly
+  its CENC unit tests. Everything screen-shaped conflicts with our V2 work.
+- **passs0** is fonts-only — flagging again: SF Pro bundled in a public repo
+  is not legally redistributable; their README/APK carry that risk, we should not copy it.
+- **kaosZL** is a different product direction (LX/Chinese sources); note the
+  `MusicSource` abstraction, adopt nothing.
+- No code was modified for this audit; compare JSON left in `temp/compare-*.json`.
