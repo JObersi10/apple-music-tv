@@ -187,7 +187,11 @@ class MusicRepository @Inject constructor(
     /** Report a play START/STOP to Apple listening history via the proxy (which
      *  injects its bearer+MUT). Proxy-mode only; standalone is a silent no-op.
      *  Fire-and-forget — callers launch it and never await playback on it. */
-    suspend fun reportPlay(songId: String, event: String, durationMs: Long, endPositionMs: Long? = null) {
+    suspend fun reportPlay(
+        songId: String, event: String, durationMs: Long, endPositionMs: Long? = null,
+        containerGlobalId: String? = null, containerLibraryId: String? = null,
+        containerType: Int? = null, featureName: String? = null,
+    ) {
         if (!useProxy) return
         runCatching {
             api.reportPlay(
@@ -195,6 +199,10 @@ class MusicRepository @Inject constructor(
                     songId = songId, event = event, durationMs = durationMs,
                     endPositionMs = endPositionMs,
                     utcOffsetSeconds = (java.util.TimeZone.getDefault().rawOffset / 1000).toInt(),
+                    containerGlobalId = containerGlobalId,
+                    containerLibraryId = containerLibraryId,
+                    containerType = containerType,
+                    featureName = featureName,
                 )
             )
         }

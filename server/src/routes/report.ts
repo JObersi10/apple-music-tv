@@ -61,6 +61,14 @@ reportRoutes.post("/play", async (c) => {
   } else {
     data["event-reason-hint-type"] = 1;
   }
+  // Playlist context (web-player spec: container-ids + container-type + feature-name) —
+  // without these Apple history doesn't know WHICH playlist the play came from.
+  const containerIds: Record<string, string> = {};
+  if (body?.containerGlobalId) containerIds["global-playlist-id"] = String(body.containerGlobalId);
+  if (body?.containerLibraryId) containerIds["universal-library-id"] = String(body.containerLibraryId);
+  if (Object.keys(containerIds).length) data["container-ids"] = containerIds;
+  if (body?.containerType != null) data["container-type"] = Number(body.containerType);
+  if (body?.featureName) data["feature-name"] = String(body.featureName);
 
   const post = (token: string) => axios.post(ACTIVITY_URL, { client_id: "JSCLIENT", event_type: "JSPLAY", data: [{ ...data, "developer-token": token }] }, {
     headers: {
@@ -83,7 +91,7 @@ reportRoutes.post("/play", async (c) => {
       res = await post(getBearerToken());
     }
     if (res.status >= 200 && res.status < 300) {
-      console.log(`[report] ${event} ${songId} -> HTTP ${res.status}`);
+      console.log(`[report] ${event} ${songId} container=${containerIds["global-playlist-id"] ?? containerIds["universal-library-id"] ?? "-"} -> HTTP ${res.status}`);
       return c.json({ status: res.status, event, songId });
     }
     const detail = typeof res.data === "string" ? res.data.slice(0, 200) : JSON.stringify(res.data ?? "").slice(0, 200);

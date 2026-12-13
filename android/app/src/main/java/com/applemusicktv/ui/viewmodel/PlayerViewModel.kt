@@ -558,7 +558,7 @@ class PlayerViewModel @Inject constructor(
                 BeatAwareRenderersFactory(context, beatAnalyzer.newProcessor().also { p ->
                     mainProc = p; beatAnalyzer.activate(p)
                 }, com.applemusicktv.media.GapConcealProcessor())
-                    .also { mainVocal = it.vocal }
+                    .also { mainVocal = it.vocal; mainGain = it.gainProcessor }
                     .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
                     .setEnableDecoderFallback(true)
                     .setMediaCodecSelector(aacPreferOmxSelector)
@@ -581,6 +581,10 @@ class PlayerViewModel @Inject constructor(
     private var mainVocal: com.applemusicktv.media.VocalAttenuationProcessor? = null
     private var cfVocal: com.applemusicktv.media.VocalAttenuationProcessor? = null
 
+    /** Volume-leveling processors per deck — each measures/applies under its OWN track key. */
+    private var mainGain: com.applemusicktv.media.GainProcessor? = null
+    private var cfGain: com.applemusicktv.media.GainProcessor? = null
+
     /** Hand the beat bus over to the crossfade player once it becomes the one we hear. */
     private fun promoteCrossfadeBeat() {
         cfProc?.let { beatAnalyzer.activate(it); mainProc = it }
@@ -591,6 +595,7 @@ class PlayerViewModel @Inject constructor(
         mainVocal = cfVocal.also { it?.duckOverride = 0f }
         cfVocal = null
         mainVocal?.let { com.applemusicktv.media.VocalAttenuationProcessor.allowed = it.trackAllowed }
+        mainGain = cfGain; cfGain = null
     }
 
     /** Crossfade-only player. Own BeatProcessor so it can drive the visuals after the swap. */
@@ -610,7 +615,7 @@ class PlayerViewModel @Inject constructor(
             .setLoadControl(loadControl)
             .setRenderersFactory(
                 BeatAwareRenderersFactory(context, beatAnalyzer.newProcessor().also { cfProc = it }, com.applemusicktv.media.GapConcealProcessor())
-                    .also { cfVocal = it.vocal }
+                    .also { cfVocal = it.vocal; cfGain = it.gainProcessor }
                     .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
                     .setEnableDecoderFallback(true)
                     .setMediaCodecSelector(aacPreferOmxSelector)
@@ -643,7 +648,7 @@ class PlayerViewModel @Inject constructor(
                 BeatAwareRenderersFactory(context, beatAnalyzer.newProcessor().also { p ->
                     mainProc = p; beatAnalyzer.activate(p)
                 }, com.applemusicktv.media.GapConcealProcessor())
-                    .also { mainVocal = it.vocal }
+                    .also { mainVocal = it.vocal; mainGain = it.gainProcessor }
                     .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
                     .setEnableDecoderFallback(true)
             )
@@ -1647,6 +1652,15 @@ class PlayerViewModel @Inject constructor(
     // ── Play reporting to Apple listening history (default OFF, see PlayReportingPreferences) ──
     private var reportTrackedSong: com.applemusicktv.data.model.Song? = null
     private var reportTrackedAtMs: Long = 0L
+    // Playlist context for play reporting (container-ids): set by playAlbum when the queue
+    // came from a playlist; cleared by single-song/station plays. Snapshot per song in
+    // beginReport so STOP carries the container its START had.
+    private var reportContainerGlobalId: String? = null
+    private var reportContainerLibraryId: String? = null
+    private var reportFeatureName: String? = null
+    private var trackedContainerGlobalId: String? = null
+    private var trackedContainerLibraryId: String? = null
+    private var trackedFeatureName: String? = null
 
     // ── Spotify audio features (real BPM for AutoMix tempo-lock + Get Info) ──
     private val audioFeaturesCache = mutableMapOf<String, com.applemusicktv.data.network.AudioFeaturesDto>()
@@ -1684,7 +1698,13 @@ class PlayerViewModel @Inject constructor(
         if (elapsed < 3_000L) return
         val endPos = runCatching { player.currentPosition }.getOrDefault(0L).coerceAtLeast(0L)
         val dur = if (song.durationMs > 0) song.durationMs else runCatching { player.duration }.getOrDefault(0L).coerceAtLeast(0L)
-        viewModelScope.launch { repo.reportPlay(song.id, "stop", dur, endPos) }
+        val cG = trackedContainerGlobalId; val cL = trackedContainerLibraryId; val fN = trackedFeatureName
+        trackedContainerGlobalId = null; trackedContainerLibraryId = null; trackedFeatureName = null
+        viewModelScope.launch {
+            repo.reportPlay(song.id, "stop", dur, endPos,
+                containerGlobalId = cG, containerLibraryId = cL,
+                containerType = if (cG != null || cL != null) 2 else null, featureName = fN)
+        }
     }
 
     /** Begin tracking [song] and fire START. Flushes STOP for the previous song first
@@ -1693,8 +1713,16 @@ class PlayerViewModel @Inject constructor(
         if (reportTrackedSong?.id != song.id) reportStopCurrent()
         reportTrackedSong = song
         reportTrackedAtMs = android.os.SystemClock.elapsedRealtime()
+        trackedContainerGlobalId = reportContainerGlobalId
+        trackedContainerLibraryId = reportContainerLibraryId
+        trackedFeatureName = reportFeatureName
         if (!playReportingPrefs.isEnabled() || song.isMusicVideo) return
-        viewModelScope.launch { repo.reportPlay(song.id, "start", song.durationMs) }
+        viewModelScope.launch {
+            repo.reportPlay(song.id, "start", song.durationMs,
+                containerGlobalId = trackedContainerGlobalId, containerLibraryId = trackedContainerLibraryId,
+                containerType = if (trackedContainerGlobalId != null || trackedContainerLibraryId != null) 2 else null,
+                featureName = trackedFeatureName)
+        }
     }
 
     /** Save the current position SYNCHRONOUSLY, in order, before the process is killed — so the
@@ -2158,7 +2186,7 @@ class PlayerViewModel @Inject constructor(
         val uri = if (full) repo.streamUrl(song.id) else (song.previewUrl ?: repo.streamUrl(song.id))
         webServer.addLog("PLR", "playQueueItem idx=$idx song=${song.title}${if (standalone) " [standalone]" else ""}")
         awaitingSongStart = song.id
-        com.applemusicktv.media.GainProcessor.currentTrackKey = song.id   // per-track volume-leveling memory
+        mainGain?.assignedTrackKey = song.id   // per-track volume-leveling memory (this deck's key)
         _state.update { it.copy(currentSong = song, song = song, queueIndex = idx, lyrics = lyricsCache[song.id] ?: emptyList(), motionUrl = null, progressMs = 0L, crossfadeActive = false) }
         saveState()
         beginReport(song)   // Apple listening history: STOP previous (flush) + START this one
@@ -2272,6 +2300,7 @@ class PlayerViewModel @Inject constructor(
         usingStandalone = false
         lastErrorKey = null
         hasPlayedSomething = true
+        reportContainerGlobalId = null; reportContainerLibraryId = null; reportFeatureName = null
         // Per-track Sing gate (parity with playQueueItem): without this the previous
         // track's isVocalAttenuationAllowed leaked into single-song playback.
         com.applemusicktv.media.VocalAttenuationProcessor.allowed = song.isVocalAttenuationAllowed
@@ -2294,8 +2323,16 @@ class PlayerViewModel @Inject constructor(
 
     // shuffle defaults to the remembered global toggle, so opening any album / playlist / video list
     // honours the last shuffle choice. Callers that force it (e.g. Shuffle-play) still pass true.
-    fun playAlbum(songs: List<Song>, startIndex: Int = 0, useFullStream: Boolean = hasMUT(), shuffle: Boolean = _state.value.isShuffled) {
+    fun playAlbum(
+        songs: List<Song>, startIndex: Int = 0, useFullStream: Boolean = hasMUT(), shuffle: Boolean = _state.value.isShuffled,
+        containerGlobalId: String? = null, containerLibraryId: String? = null, featureName: String? = null,
+    ) {
         if (songs.isEmpty()) return
+        // Play-reporting context: a playlist queue reports its container; every other
+        // playAlbum caller (album/artist/search) passes nothing and clears it.
+        reportContainerGlobalId = containerGlobalId
+        reportContainerLibraryId = containerLibraryId
+        reportFeatureName = featureName
         val stack = Thread.currentThread().stackTrace
         val callers = (3..7).mapNotNull { stack.getOrNull(it) }.joinToString(" ← ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
         webServer.addLog("PLR", "playAlbum size=${songs.size} idx=$startIndex shuffle=$shuffle << $callers")
@@ -2318,7 +2355,12 @@ class PlayerViewModel @Inject constructor(
 
     fun shufflePlayPlaylist(playlistId: String) = viewModelScope.launch {
         val tracks = repo.getPlaylistTracks(playlistId).getOrDefault(emptyList())
-        if (tracks.isNotEmpty()) playAlbum(tracks, startIndex = tracks.indices.random(), shuffle = true)
+        if (tracks.isNotEmpty()) playAlbum(
+            tracks, startIndex = tracks.indices.random(), shuffle = true,
+            containerGlobalId = playlistId.takeIf { it.startsWith("pl.") },
+            containerLibraryId = playlistId.takeIf { it.startsWith("p.") },
+            featureName = "playlist_detail",
+        )
     }
 
     /** Temp: dump a personalized ra.* station's payload to logcat (tag StationProbe). */
@@ -3776,6 +3818,7 @@ class PlayerViewModel @Inject constructor(
                             e.volume = 0f
                             // Per-deck Sing gate for the INCOMING song (see VocalAttenuationProcessor.trackAllowed).
                             cfVocal?.trackAllowed = nextSong.isVocalAttenuationAllowed
+                            cfGain?.assignedTrackKey = nextSong.id   // incoming deck levels/measures under ITS key
                             // AutoMix: let the incoming player's beat proc run (onset-only) during the
                             // vol-0 lead so we have its BPM to tempo-match. buildCrossfadeExo just set cfProc.
                             if (autoMixEnabled) cfProc?.probe = true

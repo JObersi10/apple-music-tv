@@ -16,6 +16,11 @@ data class ReportPlayBody(
     val durationMs: Long = 0,
     val endPositionMs: Long? = null,
     val utcOffsetSeconds: Int? = null,
+    // Playlist context (web-player container-ids): which playlist the song was played FROM.
+    val containerGlobalId: String? = null,    // pl.* catalog playlist
+    val containerLibraryId: String? = null,   // p.* library playlist
+    val containerType: Int? = null,           // 2 = playlist (spec capture)
+    val featureName: String? = null,          // e.g. "playlist_detail"
 )
 
 /** Spotify audio features via the proxy ({} → all-null on a miss). */

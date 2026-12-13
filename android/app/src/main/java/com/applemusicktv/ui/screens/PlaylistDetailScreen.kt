@@ -176,17 +176,23 @@ fun PlaylistDetailScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             PillButton(Glyph.PLAY, "Play", Color(0xFFFA233B), Color(0xFFFF3B54)) {
-                                playerVm.playAlbum(sortedTracks, 0)   // mixed queue; videos route to the video player
+                                playerVm.playAlbum(sortedTracks, 0,
+                                    containerGlobalId = playlistId.takeIf { it.startsWith("pl.") },
+                                    containerLibraryId = playlistId.takeIf { it.startsWith("p.") },
+                                    featureName = "playlist_detail")   // mixed queue; videos route to the video player
                             }
                             PillButton(Glyph.SHUFFLE, "Shuffle", Color(0xFF2A2A2C), Color(0xFF3A3A3C)) {
-                                playerVm.playAlbum(sortedTracks.shuffled(), 0, shuffle = true)
+                                playerVm.playAlbum(sortedTracks.shuffled(), 0, shuffle = true,
+                                    containerGlobalId = playlistId.takeIf { it.startsWith("pl.") },
+                                    containerLibraryId = playlistId.takeIf { it.startsWith("p.") },
+                                    featureName = "playlist_detail")
                             }
                             Spacer(Modifier.weight(1f))
                             SortCircleButton(onClick = { showSortDialog = true })
                         }
                     }
                     trackItems(
-                        sortedTracks, playerVm,
+                        sortedTracks, playerVm, playlistId = playlistId,
                         focusFor = { id -> rowFocus.getOrPut(id) { FocusRequester() } },
                         onLongPress = { song ->
                             val now = System.currentTimeMillis()
@@ -306,7 +312,7 @@ private fun PlaylistSortRow(label: String, selected: Boolean, modifier: Modifier
     }
 }
 
-private fun LazyListScope.trackItems(tracks: List<Song>, playerVm: PlayerViewModel, onMusicVideoClick: (Song) -> Unit = {}, focusFor: (String) -> FocusRequester? = { null }, onLongPress: (Song) -> Unit = {}) {
+private fun LazyListScope.trackItems(tracks: List<Song>, playerVm: PlayerViewModel, playlistId: String = "", onMusicVideoClick: (Song) -> Unit = {}, focusFor: (String) -> FocusRequester? = { null }, onLongPress: (Song) -> Unit = {}) {
     items(tracks.size) { idx ->
         val song = tracks[idx]
         val fr = focusFor(song.id)
@@ -314,7 +320,10 @@ private fun LazyListScope.trackItems(tracks: List<Song>, playerVm: PlayerViewMod
             onClick     = {
                 // Mixed queue: tap plays the whole list from here; playQueueItem routes each
                 // item to the audio engine or the video player.
-                playerVm.playAlbum(tracks, idx)
+                playerVm.playAlbum(tracks, idx,
+                    containerGlobalId = playlistId.takeIf { it.startsWith("pl.") },
+                    containerLibraryId = playlistId.takeIf { it.startsWith("p.") },
+                    featureName = "playlist_detail")
             },
             onLongClick = { onLongPress(song) },
             modifier = (if (fr != null) Modifier.focusRequester(fr) else Modifier)

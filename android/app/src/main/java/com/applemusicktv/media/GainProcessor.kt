@@ -37,6 +37,10 @@ class GainProcessor : BaseAudioProcessor() {
 
     private var trackKey: String? = null
     private var appliedGain = 1f          // constant gain applied for the whole current track
+    /** Per-instance track key (set by the player per deck): the AutoMix deck must measure
+     *  under the INCOMING song's key. The old shared static made both decks use the outgoing
+     *  song's key/caught gain during a fade and poisoned both cache entries. */
+    @Volatile var assignedTrackKey: String? = null
 
     // Integrated-loudness measurement of the RAW (pre-gain) signal for the current track.
     private var measSumSq = 0.0
@@ -85,7 +89,7 @@ class GainProcessor : BaseAudioProcessor() {
 
         if (!enabled) { out.put(inputBuffer); out.flip(); return }  // pass-through
 
-        if (currentTrackKey != trackKey) onTrackChanged(currentTrackKey)
+        if (assignedTrackKey != trackKey) onTrackChanged(assignedTrackKey)
 
         val inp = inputBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
         out.order(ByteOrder.LITTLE_ENDIAN)
@@ -149,8 +153,6 @@ class GainProcessor : BaseAudioProcessor() {
     companion object {
         /** App-wide toggle, set from the Volume-leveling setting. */
         @Volatile var enabled: Boolean = false
-        /** The track currently playing (Apple catalog id) — set by the player so per-track memory works. */
-        @Volatile var currentTrackKey: String? = null
         /** Live-log sink (tag, msg). Wired to NetworkLog by the player. */
         @Volatile var logger: ((String, String) -> Unit)? = null
         /** Per-track MEASURED-gain memory, backed by a tiny prefs store the player wires in. */
@@ -165,7 +167,9 @@ class GainProcessor : BaseAudioProcessor() {
         private const val KNEE       = 0.85f    // soft-limiter threshold
         private const val SILENCE_RMS = 0.02f   // below this a buffer/track is treated as silence (skip)
         // Need at least this much non-silent audio before a measurement is trustworthy enough to store
-        // (~10 s stereo @ 48k). Shorter snippets (fast skips, seeks) don't poison the per-track memory.
-        private const val MIN_MEASURE_SAMPLES = 10L * 48000 * 2
+        // (~30 s stereo @ 48k). Shorter snippets (fast skips, intros) don't poison per-track memory:
+        // a gain measured off a quiet intro cut/boosted the whole track wrongly (user: Death by
+        // Glamour dropping "like a lot" from an intro-only measurement).
+        private const val MIN_MEASURE_SAMPLES = 30L * 48000 * 2
     }
 }
