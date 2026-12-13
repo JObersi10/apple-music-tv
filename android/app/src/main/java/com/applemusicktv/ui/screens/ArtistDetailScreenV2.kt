@@ -160,7 +160,9 @@ fun ArtistDetailScreenV2(
         // Artist photo as a FIXED backdrop behind the scroll — flush to the very top (no black border),
         // filling from y=0 so there is no gap. A base gradient fades it into the page; a scroll-driven
         // black overlay dims it as you move down.
-        val heroBackdrop = state.heroUrl
+        // Poster first (the video's own previewFrame when there is a hero video, else the
+        // editorial hero) — Apple loads image-then-video; the MotionCover below fades in over it.
+        val heroBackdrop = state.heroPosterUrl ?: state.heroUrl
             ?: state.artworkUrl?.replace("{w}", "1600")?.replace("{h}", "1600")?.replace("{f}", "jpg")
         if (heroBackdrop != null) {
             // Prefer Apple's editorial wide hero (editorialArtwork) when the artist has one; it's the
@@ -177,6 +179,16 @@ fun ArtistDetailScreenV2(
                         transformOrigin = TransformOrigin(0.5f, 0f)
                     },
             )
+            // Hero motion video (editorialVideo.motionArtistFullscreen16x9): poster shows instantly,
+            // the looping video fades in over it once its first frame lands (MotionCover readyFade) —
+            // Apple's own image-first-then-video recipe. The Compose gradients below sit above the
+            // media-overlay plane, so the scroll dim still applies over the video.
+            state.heroVideoUrl?.let { videoUrl ->
+                MotionCover(
+                    url = videoUrl,
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(backdropH),
+                )
+            }
             // Keep the top/middle of the photo bright; only the bottom fades to the page so the name +
             // controls stay readable over it. (Full-viewport hero, so the ramp lives in the lower third.)
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(overlayH).background(
@@ -247,9 +259,25 @@ fun ArtistDetailScreenV2(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 48.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(state.name, fontSize = 44.sp, fontWeight = FontWeight.Bold, color = Color.White,
-                        maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 24.dp))
+                    // Custom artist wordmark (editorialArtwork.musicContentColorLogoTrimmed,
+                    // transparent PNG forced proxy-side) replaces the plain name when the artist
+                    // has one — Apple's own artist-page treatment. Text fallback otherwise.
+                    if (state.logoUrl != null) {
+                        // Web uses a fixed 3:1 BoundedBox (contain) — same here, so near-square
+                        // logos (Olivia Rodrigo ~1:1) stay legible instead of shrinking to a stamp.
+                        AsyncImage(
+                            model = state.logoUrl,
+                            contentDescription = state.name,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.padding(horizontal = 24.dp)
+                                .widthIn(max = 560.dp)
+                                .aspectRatio(3f),
+                        )
+                    } else {
+                        Text(state.name, fontSize = 44.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                            maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 24.dp))
+                    }
                     if (state.genres.isNotEmpty())
                         Text(state.genres.joinToString(" · "), fontSize = 12.sp, color = Color(0xFFCCCCCC),
                             modifier = Modifier.padding(top = 4.dp))
@@ -267,6 +295,12 @@ fun ArtistDetailScreenV2(
         }
 
         if (state.topSongs.isNotEmpty()) {
+            // Artist identity persists into the list (user: name "just disappears" when the hero
+            // scrolls away). Big hero view unchanged — this is a section header above Top Songs.
+            item {
+                Text(state.name, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                    modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 22.dp))
+            }
             item {
                 com.applemusicktv.ui.components.SongGridRow(
                     title = "Top Songs",

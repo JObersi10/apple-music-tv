@@ -38,7 +38,7 @@ artistRoutes.get("/:id/full", async (c) => {
   try {
     const views = "top-songs,latest-release,full-albums,featured-albums,similar-artists,top-music-videos,playlists"
     const url = `https://amp-api-edge.music.apple.com/v1/catalog/${sf}/artists/${id}` +
-      `?views=${views}&extend=editorialNotes,artistBio,bornOrFormed,origin,editorialArtwork` +
+      `?views=${views}&extend=editorialNotes,artistBio,bornOrFormed,origin,editorialArtwork,editorialVideo` +
       `&limit[artists:top-songs]=20&limit[artists:full-albums]=30&limit[artists:top-music-videos]=20&limit[artists:playlists]=15`
     const res = await axios.get(url, { headers })
     const artist = res.data?.data?.[0]
@@ -74,6 +74,21 @@ artistRoutes.get("/:id/full", async (c) => {
     const heroUrl = heroArt?.url
       ? String(heroArt.url).replace("{w}", "1600").replace("{h}", "900").replace("{f}", "jpg")
       : null
+    // Custom artist logo (HAR-verified flavour): transparent PNG wordmark. Force .png —
+    // some artists only template .jpg (opaque white box); mzstatic serves the same asset
+    // as transparent PNG when the extension is swapped (verified on-device 2026-12-13).
+    const logoArt = ea.musicContentColorLogoTrimmed
+    const logoW = Number(logoArt?.width) || 0
+    const logoH = Number(logoArt?.height) || 0
+    const logoUrl = logoArt?.url && logoW > 0 && logoH > 0
+      ? String(logoArt.url).replace("{w}", "1200").replace("{h}", String(Math.round(1200 * logoH / logoW))).replace(/\.((jpg)|(webp))$/, ".png")
+      : null
+    // Hero motion video (Apple's own recipe: previewFrame poster first, video faded in over it).
+    const heroVideo = attr.editorialVideo?.motionArtistFullscreen16x9
+    const heroVideoUrl: string | null = heroVideo?.video ?? null
+    const heroPosterUrl = heroVideo?.previewFrame?.url
+      ? String(heroVideo.previewFrame.url).replace("{w}", "1600").replace("{h}", "900").replace("{c}", "bb").replace("{f}", "jpg")
+      : null
 
     return c.json({
       id: artist.id,
@@ -81,6 +96,10 @@ artistRoutes.get("/:id/full", async (c) => {
       artworkUrl: attr.artwork?.url ?? null,
       // Apple editorial hero (wide banner) + theming colours; null when the artist has none.
       heroUrl,
+      logoUrl,
+      logoAspect: logoW > 0 && logoH > 0 ? logoW / logoH : null,
+      heroVideoUrl,
+      heroPosterUrl,
       heroBgColor: heroArt?.bgColor ? `#${heroArt.bgColor}` : (attr.artwork?.bgColor ? `#${attr.artwork.bgColor}` : null),
       heroTextColor: heroArt?.textColor1 ? `#${heroArt.textColor1}` : null,
       genreNames: attr.genreNames ?? [],
