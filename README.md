@@ -63,7 +63,7 @@
 
 1. **Install the APK** — pick whichever is easiest:
 
-   - **Downloader app (easiest on Fire TV).** Install [Downloader](https://www.amazon.com/dp/B07TXNBP5F) from the Amazon Appstore, open it, and enter **`aftv.news/6504753`** — or just the code **`6504753`** — to download and install the latest build.
+   - **Downloader app (easiest on Fire TV).** Install [Downloader](https://www.amazon.com/dp/B07TXNBP5F) from the Amazon Appstore, open it, and type the code **[`1421892`](http://aftv.news/1421892)** to download and install the latest build.
    - **ADB sideload.** Grab the [latest build](https://github.com/JObersi10/apple-music-tv/releases/download/dev/app-debug.apk) (or any from [Releases](https://github.com/JObersi10/apple-music-tv/releases)) and:
      ```bash
      adb connect <TV_IP>
