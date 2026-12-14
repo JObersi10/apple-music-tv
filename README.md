@@ -69,7 +69,7 @@
      adb connect <TV_IP>
      adb install -r app-debug.apk
      ```
-2. **Sign in to Apple Music** — on first launch the TV shows a QR code. Scan it with your phone, then either:
+2. **Sign in to Apple Music** — on first launch the TV shows a QR code. Scan it with your phone. Your phone may warn that the site is **unsafe / not private** — that's expected (the TV serves the page over a self-signed HTTPS certificate on your local network); tap **Continue / Proceed anyway** to open it. Then either:
    - **Sign in with your Apple ID** through the on-screen flow — your phone relays the typing to the TV, which never sees your password, or
    - **Paste a Music-User-Token** directly.
 
