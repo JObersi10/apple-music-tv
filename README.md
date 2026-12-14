@@ -61,14 +61,15 @@
 
 ## Installation
 
-1. **Download the APK** — [latest build](https://github.com/JObersi10/apple-music-tv/releases/download/dev/app-debug.apk) or pick one from [Releases](https://github.com/JObersi10/apple-music-tv/releases).
-2. **Sideload it** onto your Fire TV / Android TV:
-   ```bash
-   adb connect <TV_IP>
-   adb install -r app-debug.apk
-   ```
-   (Or use a sideload app like Downloader with the release URL.)
-3. **Sign in to Apple Music** — on first launch the TV shows a QR code. Scan it with your phone, then either:
+1. **Install the APK** — pick whichever is easiest:
+
+   - **Downloader app (easiest on Fire TV).** Install [Downloader](https://www.amazon.com/dp/B07TXNBP5F) from the Amazon Appstore, open it, and enter **`aftv.news/6504753`** — or just the code **`6504753`** — to download and install the latest build.
+   - **ADB sideload.** Grab the [latest build](https://github.com/JObersi10/apple-music-tv/releases/download/dev/app-debug.apk) (or any from [Releases](https://github.com/JObersi10/apple-music-tv/releases)) and:
+     ```bash
+     adb connect <TV_IP>
+     adb install -r app-debug.apk
+     ```
+2. **Sign in to Apple Music** — on first launch the TV shows a QR code. Scan it with your phone, then either:
    - **Sign in with your Apple ID** through the on-screen flow — your phone relays the typing to the TV, which never sees your password, or
    - **Paste a Music-User-Token** directly.
 
