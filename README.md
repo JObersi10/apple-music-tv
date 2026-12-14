@@ -17,7 +17,7 @@
 
 </div>
 
-> Bring your own Apple Music subscription. Streams are decrypted locally for personal playback only. Not affiliated with Apple.
+> Bring your own Apple Music subscription. Streams are decrypted locally for personal playback only. Not affiliated with Apple. No analytics, no tracking, no backend of our own — see **[Privacy](PRIVACY.md)** for every service the app talks to and why.
 
 ---
 
