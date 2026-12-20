@@ -3381,6 +3381,7 @@ class PlayerViewModel @Inject constructor(
                 } catch (e: Exception) {
                     webServer.addLog("HIRODL", "native acquire failed for ${song.title}: ${e.message} — MUT AAC fallback")
                     synchronized(acquireFailures) { acquireFailures[song.id] = System.currentTimeMillis() }
+                    maybeNotifyNativeSessionExpired(e.message)
                     false
                 } finally {
                     synchronized(nativeInFlightDeferreds) { nativeInFlightDeferreds.remove(song.id) }
@@ -4621,6 +4622,31 @@ class PlayerViewModel @Inject constructor(
             title = "Action Required — Token Expired",
             body  = "Your Apple Music session has ended. Visit $url to re-authenticate.",
             id    = 42,
+        )
+    }
+
+    @Volatile private var lastNativeSessionExpiredNotifyMs = 0L
+
+    /**
+     * Confirmed against the original Python Hiro reference (session.py classify_session_failure):
+     * a bare HTTP 401/403 from the native dispatch call is UNCONDITIONALLY treated as an expired
+     * session there, triggering automatic relogin from a stored password/password-provider. We
+     * never store the native password (by design — it only ever lives in memory during the 2FA
+     * retry, see ProfileSwitcherViewModel), so we can't silently relogin the same way; the native
+     * acquire path was instead just failing over to AAC on every track with nothing user-visible,
+     * which is why lossless/Atmos looked "broken" rather than "needs a fresh sign-in." Surface it
+     * like the MUT-expiry notification, rate-limited to once an hour so it doesn't fire per-track.
+     */
+    private fun maybeNotifyNativeSessionExpired(message: String?) {
+        if (message == null || !(" HTTP 401" in message || " HTTP 403" in message)) return
+        val now = System.currentTimeMillis()
+        if (now - lastNativeSessionExpiredNotifyMs < 3_600_000L) return
+        lastNativeSessionExpiredNotifyMs = now
+        val url = webServer.serverUrl().trimEnd('/') + "/signin#native"
+        showNotification(
+            title = "Action Required — Lossless/Atmos Sign-In Expired",
+            body  = "Your native Apple Music session has ended, so lossless/Atmos is falling back to AAC. Visit $url on your phone to sign in again.",
+            id    = 44,
         )
     }
 
