@@ -103,7 +103,11 @@ class OnboardingViewModel @Inject constructor(
                     )
                 }
                 // Landed mid-onboarding: advance from the account step by itself, like a token.
-                if (!wasSignedIn && ns.signedIn && _state.value.step == 2) next()
+                // Step 1 is StepAccount (OnboardingScreen's `when(step) { 1 -> StepAccount ... }`) —
+                // this used to check step == 2 (StepRemote), which the user is never still on when
+                // they finish signing in from the phone, so native sign-in never actually advanced
+                // onboarding by itself; the MUT-token path a few lines above was already == 1-correct.
+                if (!wasSignedIn && ns.signedIn && _state.value.step == 1) next()
             }
         }
     }

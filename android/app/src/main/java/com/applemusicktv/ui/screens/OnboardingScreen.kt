@@ -142,7 +142,14 @@ fun OnboardingScreen(vm: OnboardingViewModel, onDone: () -> Unit, modifier: Modi
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (s.step > 1) OnbButton("Back", onClick = vm::back)
                 when (s.step) {
-                    1 -> OnbButton(if (s.hasMut) "Continue" else "Skip — preview only", primary = s.hasMut, modifier = Modifier.focusRequester(primaryFocus), onClick = vm::next)
+                    1 -> {
+                        // hasMut alone missed a native-only sign-in (no MUT exchanged yet, or the
+                        // phone-side exchange is still retrying) — the button said "Skip — preview
+                        // only" right after a successful sign-in, which read as if nothing had
+                        // happened. Any of MUT / device / native counts as signed in here.
+                        val signedIn = s.hasMut || s.hasDevice || s.nativeSignedIn
+                        OnbButton(if (signedIn) "Continue" else "Skip — preview only", primary = signedIn, modifier = Modifier.focusRequester(primaryFocus), onClick = vm::next)
+                    }
                     2, 3 -> OnbButton("Continue", primary = true, modifier = Modifier.focusRequester(primaryFocus), onClick = vm::next)
                     else -> OnbButton(if (tipsSeenAll) "Start listening" else "See all tips first", primary = tipsSeenAll, enabled = tipsSeenAll, modifier = Modifier.focusRequester(primaryFocus)) { dismissKeyboard(); vm.finish(); onDone() }
                 }

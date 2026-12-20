@@ -1602,8 +1602,27 @@ class PlayerViewModel @Inject constructor(
 
         viewModelScope.launch {
             repo.authErrorFlow.collect {
-                _state.update { it.copy(mutExpired = true) }
-                showAuthNotification()
+                // A native (Hiro) session can mint a fresh MUT on its own — try that silently
+                // before nagging the user to go re-extract one by hand. This was previously
+                // only attempted once, at boot, and only when no MUT was stored at all; an
+                // expired-but-present MUT (the actual 401 case) never retried it.
+                val refreshed = nativeHiroProvider.hiro.takeIf { it.hasSessionCached() }?.let { hiro ->
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { hiro.exchangeMediaUserToken() }.getOrNull()
+                    }
+                        ?.takeIf { it.isNotBlank() }
+                        ?.also { mut ->
+                            mutPrefs.setMUT(mut)
+                            runCatching { repo.syncMUTToServer(mut) }
+                            Log.i("PlayerVM", "MUT refreshed from native session after 401")
+                        }
+                }
+                if (refreshed == null) {
+                    _state.update { it.copy(mutExpired = true) }
+                    showAuthNotification()
+                } else {
+                    _state.update { it.copy(mutExpired = false) }
+                }
             }
         }
         pollProgress()

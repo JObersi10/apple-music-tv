@@ -2,7 +2,9 @@ package com.applemusicktv.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -24,8 +26,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -41,8 +45,9 @@ import com.applemusicktv.ui.viewmodel.ProfileSwitcherViewModel
 import com.applemusicktv.data.ProfileMirror
 import com.applemusicktv.util.QrCode
 
-private fun pillBg(active: Boolean) = if (active) Color.White else Color(0xFF2C2C2E)
-private fun pillFg(active: Boolean) = if (active) Color.Black else Color(0xFFCCCCCC)
+private fun pillBg(active: Boolean) =
+    if (active) com.applemusicktv.data.AccentStore.currentColor() else Color(0xFF2C2C2E)
+private fun pillFg(active: Boolean) = if (active) Color.White else Color(0xFFCCCCCC)
 
 @Composable
 private fun DialogTextField(
@@ -89,11 +94,28 @@ private fun DialogTextField(
 }
 
 @Composable
-private fun DialogButton(label: String, primary: Boolean, onClick: () -> Unit) {
+private fun DialogButton(
+    label: String,
+    primary: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        if (focused) 1.05f else 1f, label = "profileBtnScale",
+    )
     Box(
-        Modifier
+        modifier
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .onFocusChanged { focused = it.isFocused }
             .clip(RoundedCornerShape(50))
-            .background(pillBg(primary))
+            .background(if (focused && !primary) Color(0xFF3A3A3C) else pillBg(primary))
+            .then(
+                if (focused) Modifier.border(
+                    androidx.compose.foundation.BorderStroke(2.dp, Color.White.copy(alpha = 0.7f)),
+                    RoundedCornerShape(50),
+                ) else Modifier,
+            )
             .clickable { onClick() }
             .padding(horizontal = 16.dp, vertical = 7.dp),
     ) {
@@ -275,13 +297,29 @@ fun ProfileSwitcherDialog(
                 Text("Native = this TV, no PC. Other profiles sync from your computer.",
                     fontSize = 11.sp, color = Color(0xFF777777))
             }
-            visibleProfiles.forEach { p ->
+            val firstRowFocus = remember { FocusRequester() }
+            LaunchedEffect(visibleProfiles.map { it.id }) {
+                if (visibleProfiles.isNotEmpty()) {
+                    kotlinx.coroutines.delay(60)
+                    runCatching { firstRowFocus.requestFocus() }
+                }
+            }
+            visibleProfiles.forEachIndexed { idx, p ->
                 val isActive = p.id == s.activeId
+                var rowFocused by remember(p.id) { mutableStateOf(false) }
                 Row(
                     Modifier
                         .fillMaxWidth()
+                        .then(if (idx == 0) Modifier.focusRequester(firstRowFocus) else Modifier)
+                        .onFocusChanged { rowFocused = it.isFocused }
                         .clip(RoundedCornerShape(10.dp))
                         .background(pillBg(isActive))
+                        .then(
+                            if (rowFocused) Modifier.border(
+                                BorderStroke(2.dp, Color.White.copy(alpha = if (isActive) 0.9f else 0.6f)),
+                                RoundedCornerShape(10.dp),
+                            ) else Modifier,
+                        )
                         .combinedClickable(
                             onClick = { vm.activate(p.id) },
                             onLongClick = { pendingDelete = p },
@@ -296,7 +334,7 @@ fun ProfileSwitcherDialog(
                     }
                     Box(
                         Modifier.size(32.dp).clip(RoundedCornerShape(50))
-                            .background(if (isActive) Color(0x14000000) else Color(0x1FFFFFFF)),
+                            .background(if (isActive) Color(0x26000000) else Color(0x1FFFFFFF)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(kindGlyph, size = 17.dp, color = pillFg(isActive))

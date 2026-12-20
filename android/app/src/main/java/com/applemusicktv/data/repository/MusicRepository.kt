@@ -545,9 +545,21 @@ class MusicRepository @Inject constructor(
                 )
             else -> serverList.filter { it.id != com.applemusicktv.data.ProfilePreferences.NATIVE_ID }
         }
-        val active = r.activeId
-            ?: merged.firstOrNull { it.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID }?.id
-            ?: profilePrefs.activeIdValue()?.takeIf { id -> merged.any { it.id == id } }
+        // The server has no concept of the native profile at all, so its own activeId can
+        // never be NATIVE_ID — if the user just activated the native account locally
+        // (ProfileSwitcherViewModel.activate -> repo.activateProfile sets it via
+        // setActiveLocal, then restarts the app), a later refreshProfiles() on the very
+        // next boot must not let the server's stale activeId silently clobber that choice
+        // back to whatever was last active server-side. Trust the local pick only when it's
+        // the native row and it still exists; otherwise the server stays authoritative.
+        val localActive = profilePrefs.activeIdValue()
+        val active = when {
+            localActive == com.applemusicktv.data.ProfilePreferences.NATIVE_ID &&
+                merged.any { it.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID } -> localActive
+            r.activeId != null -> r.activeId
+            else -> merged.firstOrNull { it.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID }?.id
+                ?: localActive?.takeIf { id -> merged.any { it.id == id } }
+        }
         profilePrefs.store(merged, active)
         return r
     }
