@@ -108,7 +108,14 @@ class MusicVideoViewModel @Inject constructor(
     // Guards the one-shot runtime-error rebuild so a genuinely dead video doesn't loop forever.
     private var hdcpRetriedId: String? = null
     private fun useProxyForMv(): Boolean =
-        (serverPrefs.serverReachable && !standalonePrefs.isEnabled()) ||
+        // rawEnabled(), not isEnabled() — isEnabled() goes false the moment a lossless/hi-res/
+        // Atmos tier is requested against a device profile (StandalonePreferences.qualityOverrideActive),
+        // which used to mean "let the proxy fetch a better asset." There is no native-acquisition
+        // layer for videos the way there is for songs (PlayerViewModel.useStandalone() already
+        // deliberately ignores this override for the same reason), so that override was silently
+        // forcing every music video onto the proxy whenever a song quality tier was turned on, even
+        // with "PC proxy server" explicitly OFF.
+        (serverPrefs.serverReachable && !standalonePrefs.rawEnabled()) ||
         (forceProxyMv && serverPrefs.serverReachable)
 
     private val prefs = context.getSharedPreferences("mv_prefs", Context.MODE_PRIVATE)
@@ -317,7 +324,7 @@ class MusicVideoViewModel @Inject constructor(
                     return@launch
                 }
                 curProxyUrl = null
-                mvLog("playItem '$title' → ON-DEVICE secure h=${effHeight()} (standalone=${standalonePrefs.isEnabled()} serverReachable=${serverPrefs.serverReachable})")
+                mvLog("playItem '$title' → ON-DEVICE secure h=${effHeight()} (standalone=${standalonePrefs.rawEnabled()} serverReachable=${serverPrefs.serverReachable})")
                 // Use the prefetched result if the queue warmed this id ahead of time.
                 val mv = prefetchCache.remove(mvId)
                     ?: withContext(Dispatchers.IO) { appleClient.getMusicVideoPlayback(mvId, bearer, mut, effHeight()) }

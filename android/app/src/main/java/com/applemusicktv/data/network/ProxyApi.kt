@@ -204,6 +204,23 @@ data class LibraryAlbumsResponse(val albums: List<AlbumDto> = emptyList())
 @JsonClass(generateAdapter = true)
 data class LibraryPlaylistsResponse(val playlists: List<PlaylistDto> = emptyList())
 
+/** One item from the real Apple Music "Pins" folder. Every field is nullable/defaulted because
+ *  the server sends the union of song/album/playlist/artist shapes and only [kind] says which
+ *  subset is actually populated for a given row — see server/src/routes/library.ts GET /pins. */
+@JsonClass(generateAdapter = true)
+data class ApplePinDto(
+    val kind:           String, // "song" | "album" | "playlist" | "artist"
+    val id:              String  = "",
+    val title:           String? = null,
+    val name:            String? = null,
+    val curatorName:     String? = null,
+    val artistName:      String? = null,
+    val artworkUrl:      String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class LibraryPinsResponse(val pins: List<ApplePinDto> = emptyList())
+
 @JsonClass(generateAdapter = true)
 data class LibraryArtistsResponse(val artists: List<ArtistDto> = emptyList())
 
@@ -471,6 +488,13 @@ interface ProxyApi {
 
     @GET("api/library/artists")
     suspend fun getLibraryArtists(@Query("limit") limit: Int = 25): LibraryArtistsResponse
+
+    // The official app's own "Pins" folder (confirmed real via a live music.apple.com network
+    // capture — GET /v1/me/library/pins). Read-only here: no confirmed write endpoint, so pin/
+    // unpin from this app still goes through the local-only PinsPreferences as before; this is
+    // additive, for showing what's already pinned in the real Apple Music app.
+    @GET("api/library/pins")
+    suspend fun getLibraryPins(): LibraryPinsResponse
 
     @GET("api/library/playlists/{id}/tracks")
     suspend fun getPlaylistTracks(@Path("id") id: String): LibrarySongsResponse

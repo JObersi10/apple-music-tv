@@ -26,7 +26,14 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
                   else api.setRating(type, id,
                       com.applemusicktv.data.network.AmpRatingBody(
                           com.applemusicktv.data.network.AmpRatingAttrs(value)))
-        if (!res.isSuccessful) { android.util.Log.e("AMRATE", "direct rating HTTP ${res.code()} $type/$id"); error("HTTP ${res.code()}") }
+        if (!res.isSuccessful) {
+            // Apple's JSON:API error body (errors[].detail) says WHY — e.g. a plain "wrong
+            // type for this id" vs. "ratings aren't supported for this item" vs. an auth
+            // problem all show up as a bare 404/403 otherwise, with nothing to tell them apart.
+            val detail = runCatching { res.errorBody()?.string()?.take(300) }.getOrNull()
+            android.util.Log.e("AMRATE", "direct rating HTTP ${res.code()} $type/$id${if (!detail.isNullOrBlank()) " — $detail" else ""}")
+            error("HTTP ${res.code()}")
+        }
         true
     }.getOrDefault(false)
 

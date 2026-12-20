@@ -63,11 +63,28 @@ class MusicRepository @Inject constructor(
     // never whether browse/library/search/lyrics talk directly to Apple via MUT.
     private val useProxy get() = serverPrefs.serverReachable && !standalonePrefs.rawEnabled()
 
-    /** Love (1) / Dislike (-1) / clear (0) a song (or album/playlist). Proxy path for now; a
-     *  standalone (direct amp-api) mirror is a TODO. Returns false if it couldn't reach the server. */
+    /** Love (1) / Dislike (-1) / clear (0) a song (or album/playlist). Returns false if neither
+     *  the direct nor (on a 404/400) the catalog-copy retry worked. */
     suspend fun setRating(id: String, type: String, value: Int): Boolean {
         // Standalone / server-down → rate directly on amp-api so love/dislike still works.
-        if (!useProxy) return direct.setRating(id, type, value)
+        if (!useProxy) {
+            if (direct.setRating(id, type, value)) return true
+            // server/routes/ratings.ts has a catalog<->library fallback retry for exactly this
+            // (its own comment: "this is what fixed loving a library track"), but the standalone
+            // mirror never got it — a library row whose library-* rating Apple rejects (matched/
+            // uploaded rows where only the catalog copy is a valid rating target) just failed
+            // outright on-device, with no retry, which is very likely the actual "ratings keeps
+            // on 404" case here (Fire TV defaults to standalone, so most ratings take this path).
+            if (type.startsWith("library-")) {
+                val mut = mutPrefs.getMUT()
+                val catId = runCatching { directClient.resolveCatalogFor(id, mut) }.getOrNull()
+                if (catId != null && catId != id) {
+                    val catType = type.removePrefix("library-")
+                    return direct.setRating(catId, catType, value)
+                }
+            }
+            return false
+        }
         return runCatching { api.setRating(type, id, com.applemusicktv.data.network.RatingBody(value)); true }
             .getOrDefault(false)
     }
@@ -410,6 +427,29 @@ class MusicRepository @Inject constructor(
     suspend fun getLibraryPlaylists(limit: Int = 25) =
         if (!useProxy) direct.libraryPlaylists().map { it.playlists }
         else apiCall { api.getLibraryPlaylists(limit).playlists }
+
+    /** The user's real Apple Music "Pins" (the official app's own Library > Pins folder) — proxy
+     *  only for now, same as music videos above; there's no standalone/direct mirror yet. Read-only:
+     *  no confirmed write endpoint, so this app's own pin/unpin still goes through PinsPreferences. */
+    suspend fun getApplePins(): Result<List<com.applemusicktv.data.PinItem>> =
+        if (!useProxy) Result.success(emptyList())
+        else apiCall {
+            api.getLibraryPins().pins.mapNotNull { p ->
+                val title = when (p.kind) {
+                    "artist" -> p.name
+                    "playlist" -> p.title ?: p.name
+                    else -> p.title ?: p.name
+                } ?: return@mapNotNull null
+                val subtitle = when (p.kind) {
+                    "playlist" -> p.curatorName.orEmpty()
+                    "artist" -> ""
+                    else -> p.artistName.orEmpty()
+                }
+                com.applemusicktv.data.PinItem(
+                    type = p.kind, id = p.id, title = title, subtitle = subtitle, artworkUrl = p.artworkUrl,
+                )
+            }
+        }
 
     // ── Library writes ──────────────────────────────────────────────────
     /** Add a song (or album/video) to the user's library. A song's catalog id is what Apple wants;

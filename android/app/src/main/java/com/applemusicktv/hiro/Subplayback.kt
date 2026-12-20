@@ -4,6 +4,19 @@ import java.util.Base64
 
 /** subPlaybackDispatch + lease lifecycle — port of hiro/subplayback.py + live.py dispatch helpers (auth+acquire scope). */
 object Subplayback {
+    /** Best-effort human-readable reason from a non-200 dispatch response body (plist or
+     *  JSON error document), truncated so a log line stays short. Never throws. */
+    fun describeDispatchError(body: ByteArray): String {
+        if (body.isEmpty()) return ""
+        runCatching {
+            val doc = Plist.parse(body)
+            if (doc is Map<*, *>) {
+                val msg = doc["customerMessage"] ?: doc["errorMessage"] ?: doc["failureType"]
+                if (msg != null) return msg.toString().take(160)
+            }
+        }
+        return runCatching { String(body, Charsets.UTF_8).take(160) }.getOrDefault("")
+    }
     const val SYNC_TYPE_TRACK = 302
     const val SYNC_TYPE_LEASE = 308
     const val LEASE_ACTION_START = "lease-start"
@@ -157,7 +170,13 @@ object Subplayback {
         val headers = mapOf("Content-Type" to "application/x-apple-plist", "Accept" to "*/*")
         val response = storeClient.request(session, DISPATCH_URL, body, "POST", headers)
         if (response.status != 200) {
-            throw PlaylistError("subPlaybackDispatch HTTP ${response.status}")
+            // The actual Apple error (failureType/customerMessage, or an auth-renewal hint) was
+            // being discarded here — every caller only ever logged the bare status code, which
+            // made a real cause (expired SAP session, revoked device slot, no entitlement, rate
+            // limit) indistinguishable from any other 401. Surface the body (plist or JSON) so
+            // HIRODL logs actually say why.
+            val detail = describeDispatchError(response.body)
+            throw PlaylistError("subPlaybackDispatch HTTP ${response.status}${if (detail.isNotEmpty()) " — $detail" else ""}")
         }
         val document = try {
             Plist.parse(response.body)

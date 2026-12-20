@@ -286,6 +286,13 @@ class DevMenuViewModel @Inject constructor(
     /** Pre-formatted HTTP lines from the direct client's interceptor. */
     fun networkLogs(): List<String> = NetworkLog.getAll()
 
+    /** The app's real log stream (the same ring buffer :8080/logs serves — PLR/HIRODL/ACT/etc.,
+     *  everything webServer.addLog writes). The Logs category's own `state.logs` only ever held
+     *  DevMenu's own handful of internal action confirmations (nothing fed it from the rest of
+     *  the app), so "app logs don't show up" was that: the pane was reading the wrong, nearly-
+     *  always-empty buffer. */
+    fun appLogs(): List<String> = webServer.getLogs()
+
     fun clearLogs() = _state.update { it.copy(logs = emptyList()) }
 
     private fun log(level: String, message: String) {

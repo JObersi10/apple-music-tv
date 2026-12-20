@@ -248,7 +248,10 @@ private fun SortCircleButton(onClick: () -> Unit) {
     AmClickBox(
         onClick = onClick,
         shape = RoundedCornerShape(50),
-        containerColor = Color(0xFF2A2A2C), focusedColor = Color.White,
+        // focusedColor used to be flat white, which whited out the whole circle with the
+        // white "⇅" glyph invisible against it on focus — the "entire button goes white"
+        // look. Accent-tinted on focus like the rest of the app's focused controls instead.
+        containerColor = Color(0xFF2A2A2C), focusedColor = com.applemusicktv.data.AccentStore.currentColor(),
         focusedScale = 1.08f,
     ) {
         Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {

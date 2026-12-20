@@ -16,6 +16,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -111,8 +112,22 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
-    /** All pins (S5 typed store) — the Pins shelf reads this. */
-    val pins: StateFlow<List<com.applemusicktv.data.PinItem>> = pinsPrefs.pins
+    /** The real Apple Music "Pins" (official app's own Library > Pins folder), fetched once —
+     *  read-only, merged into [pins] below rather than replacing the local pin store. */
+    private val _applePins = MutableStateFlow<List<com.applemusicktv.data.PinItem>>(emptyList())
+
+    /** All pins (S5 local store + real Apple pins merged in, Apple's own de-duped against a
+     *  local pin of the same type+id so an item pinned both ways doesn't show twice). The Pins
+     *  shelf reads this. */
+    val pins: StateFlow<List<com.applemusicktv.data.PinItem>> =
+        kotlinx.coroutines.flow.combine(pinsPrefs.pins, _applePins) { local, apple ->
+            val localKeys = local.map { it.type to it.id }.toSet()
+            local + apple.filterNot { (it.type to it.id) in localKeys }
+        }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, pinsPrefs.pins.value, )
+
+    /** True only for a pin actually stored in PinsPreferences — an Apple-sourced pin has no
+     *  confirmed write endpoint, so [togglePinItem] must not pretend to unpin it. */
+    fun isLocalPin(type: String, id: String) = pinsPrefs.isPinned(type, id)
 
     private val _pinnedIds = MutableStateFlow(pinsPrefs.idsOfType("playlist"))
     val pinnedIds: StateFlow<Set<String>> = _pinnedIds
@@ -122,6 +137,9 @@ class LibraryViewModel @Inject constructor(
             pinsPrefs.pins.collect { items ->
                 _pinnedIds.value = items.filter { it.type == "playlist" }.map { it.id }.toSet()
             }
+        }
+        viewModelScope.launch {
+            repo.getApplePins().onSuccess { _applePins.value = it }
         }
     }
 

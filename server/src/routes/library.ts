@@ -172,6 +172,79 @@ library.get("/artists", async (c) => {
   }
 });
 
+// The official app's own "Pins" folder (Library sidebar) — confirmed real via a live network
+// capture of music.apple.com: GET /v1/me/library/pins with format[resources]=map, which comes
+// back as a JSON:API "included resources" map rather than a flat data[] array of full objects —
+// data[] items are stubs {id, type, meta:{libraryPin:{...}}}, and the real object for each one
+// lives in `included` (or `resources`, depending on the exact amp-api build) keyed by type+id.
+// This mirrors that shape defensively: a lookup table built from `included`/`resources`, used to
+// resolve each pin stub to its real song/album/playlist/artist/music-video, normalised the same
+// way the matching /library/* route above does. Unexpected or missing data per item is skipped,
+// not thrown — a format drift here should degrade to fewer pins, not break the whole shelf.
+library.get("/pins", async (c) => {
+  const mut = guard(c); if (!mut) return;
+  try {
+    const res = await appleGet(
+      "https://amp-api.music.apple.com/v1/me/library/pins",
+      {
+        "art[url]": "f",
+        "fields[artists]": "artwork",
+        "format[resources]": "map",
+        "include[library-artists]": "catalog",
+        "include[library-music-videos]": "albums,playlists,artists",
+        "include[library-songs]": "albums,playlists,artists",
+        l: "en-US",
+        limit: 30,
+        meta: "libraryPin",
+        platform: "web",
+      },
+      mut,
+    );
+    const body = res.data ?? {};
+    const stubs: any[] = Array.isArray(body.data) ? body.data : [];
+    // `format[resources]=map` can come back as included[] (classic JSON:API list) OR as a
+    // resources map keyed "type:id" / nested {type: {id: obj}} — build a single id->object
+    // lookup that covers either shape.
+    const byId = new Map<string, any>();
+    const indexResource = (r: any) => {
+      if (r && typeof r === "object" && r.id) byId.set(`${r.type}:${r.id}`, r);
+    };
+    if (Array.isArray(body.included)) body.included.forEach(indexResource);
+    if (body.resources && typeof body.resources === "object") {
+      for (const typeKey of Object.keys(body.resources)) {
+        const byIdForType = body.resources[typeKey];
+        if (byIdForType && typeof byIdForType === "object") {
+          for (const id of Object.keys(byIdForType)) {
+            const r = byIdForType[id];
+            indexResource({ ...r, id: r.id ?? id, type: r.type ?? typeKey });
+          }
+        }
+      }
+    }
+    const pins = stubs
+      .map((stub: any) => {
+        const resolved = byId.get(`${stub.type}:${stub.id}`) ?? stub;
+        if (!resolved?.attributes && !resolved?.relationships) return null;
+        const base = (() => {
+          switch (resolved.type) {
+            case "library-songs":        return { kind: "song",     ...normaliseLibrarySong(resolved) };
+            case "library-albums":       return { kind: "album",    ...normaliseAlbum(resolved) };
+            case "library-playlists":    return { kind: "playlist", ...normaliseLibraryPlaylist(resolved) };
+            case "library-artists":      return { kind: "artist",   ...normaliseArtist(resolved) };
+            case "library-music-videos": return { kind: "song",     ...normaliseLibrarySong(resolved), type: "music-videos" };
+            default: return null;
+          }
+        })();
+        return base ? { ...base, pinId: stub.id, pinType: stub.type } : null;
+      })
+      .filter((p: any) => p !== null);
+    return c.json({ pins });
+  } catch (e: any) {
+    console.error("[library/pins]", e?.response?.data ?? e.message);
+    return c.json({ error: e.message, pins: [] }, 500);
+  }
+});
+
 library.get("/recent", async (c) => {
   const mut = guard(c); if (!mut) return;
   try {

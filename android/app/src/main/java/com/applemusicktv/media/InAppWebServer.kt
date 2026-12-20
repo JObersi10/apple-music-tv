@@ -1037,7 +1037,7 @@ async function nativeLogin(){
             appendLine("Generated: $ts")
             appendLine("App: v${com.applemusicktv.BuildConfig.VERSION_NAME} (${com.applemusicktv.BuildConfig.VERSION_CODE})")
             appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})")
-            appendLine("Standalone: ${standalonePrefs.isEnabled()} · Token set: ${prefs.hasMUT()}")
+            appendLine("Standalone: ${standalonePrefs.rawEnabled()} · Token set: ${prefs.hasMUT()}")
             appendLine()
             appendLine("===== LAST CRASH =====")
             appendLine(crash ?: "(none recorded)")
@@ -1088,7 +1088,7 @@ async function nativeLogin(){
         val preview = if (has) prefs.getMUT().take(32) + "…" else ""
         val currentOffset = lyricsOffsetPrefs.getOffset()
         val currentBeatLatency = beatAnalyzer.latencyMs
-        val standaloneOn = standalonePrefs.isEnabled()
+        val standaloneOn = standalonePrefs.rawEnabled()
         val serverIp = serverPrefs.getPcServerIp()
         val pp = context.getSharedPreferences("player_state", Context.MODE_PRIVATE)
         val volLevelOn = pp.getBoolean("volume_leveling", false)

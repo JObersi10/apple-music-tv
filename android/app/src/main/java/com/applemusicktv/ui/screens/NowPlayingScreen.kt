@@ -3456,7 +3456,18 @@ internal fun GetInfoDialog(
                     fmt?.sampleMimeType != null -> fmt.sampleMimeType!!.substringAfter('/').uppercase()
                     else -> "—"
                 }
-                GetInfoRow("Source", if (standalone) "On-device (direct)" else "Server (proxy)")
+                // playQueueItem doesn't reset standaloneActive at selection time — it's only
+                // flipped once buildStandaloneSource() resolves, which for a cold on-device/
+                // native-lossless decrypt can take several seconds (up to 60s with "load
+                // highest quality first" on). Until then this still held whatever the PREVIOUS
+                // track's source was, which for most people defaults false → "Server (proxy)"
+                // shown on every track open, even ones that end up playing on-device. Show an
+                // honest "Resolving…" during that window instead of guessing.
+                GetInfoRow("Source", when {
+                    npState.isLoading -> "Resolving…"
+                    standalone -> "On-device (direct)"
+                    else -> "Server (proxy)"
+                })
                 GetInfoRow("Codec", codec)
                 if ((fmt?.bitrate ?: -1) > 0) GetInfoRow("Bitrate", "${fmt!!.bitrate / 1000} kbps")
                 if ((fmt?.sampleRate ?: -1) > 0) GetInfoRow("Sample rate", "${fmt!!.sampleRate} Hz")

@@ -304,14 +304,23 @@ class NativeHiro(
             log = { message -> dlog("HIRODL", message) })
     }
 
-    /** Rendition labels available for a track (Get Info), via the same dispatch as acquire. */
+    /** Rendition labels available for a track (Get Info), via the same dispatch as acquire.
+     *  This used to fail completely silently — any dispatch error just became an empty list
+     *  with nothing logged, which is why "renditions don't load" had no trail to follow. */
     fun listCodecLabels(adamId: String): List<String> {
-        val profile = loadProfile() ?: return emptyList()
-        val session = loadSession() ?: return emptyList()
-        val client = StoreClient(
-            http = http, sapIn = null, clock = clock, userAgentIn = userAgent,
-            protocol = "android_amp", profileIn = profile)
-        client.sap = openSap(client)
-        return LiveAcquire.listVariantLabels(http, client, session, profile, adamId)
+        val profile = loadProfile() ?: run { dlog("HIRODL", "listCodecLabels adam=$adamId: no profile"); return emptyList() }
+        val session = loadSession() ?: run { dlog("HIRODL", "listCodecLabels adam=$adamId: no session"); return emptyList() }
+        return try {
+            val client = StoreClient(
+                http = http, sapIn = null, clock = clock, userAgentIn = userAgent,
+                protocol = "android_amp", profileIn = profile)
+            client.sap = openSap(client)
+            val labels = LiveAcquire.listVariantLabels(http, client, session, profile, adamId)
+            dlog("HIRODL", "listCodecLabels adam=$adamId: ${labels.size} rendition(s)")
+            labels
+        } catch (e: Exception) {
+            dlog("HIRODL", "listCodecLabels adam=$adamId failed: ${e.message}")
+            emptyList()
+        }
     }
 }

@@ -88,7 +88,15 @@ fun LibraryScreen(
                                 onAlbumClick = onAlbumClick,
                                 onPlaylistClick = onPlaylistClick,
                                 onArtistClick = onArtistClick,
-                                onUnpin = { vm.togglePinItem(it) },
+                                onUnpin = { p ->
+                                    // Apple-sourced pins (real account pins, no confirmed write
+                                    // endpoint) aren't in the local store at all — toggling one
+                                    // would silently ADD a local duplicate instead of visibly
+                                    // removing anything, since it's deduped back out on display.
+                                    // Only act on an actual local pin.
+                                    if (vm.isLocalPin(p.type, p.id)) vm.togglePinItem(p)
+                                    else playerVm.toast("That pin is from your Apple Music account — manage it there")
+                                },
                             )
                             LibrarySection.Playlists -> {
                                 val pinnedIds by vm.pinnedIds.collectAsState()
@@ -200,7 +208,9 @@ private fun SortBar(
         AmClickBox(
             onClick = { showDialog = true },
             shape  = RoundedCornerShape(50),
-            containerColor = Color(0xFF2A2A2C), focusedColor = Color.White,
+            // Same fix as PlaylistDetailScreen's SortCircleButton: flat white focus made the
+            // whole circle (and its white glyph) disappear into itself on focus.
+            containerColor = Color(0xFF2A2A2C), focusedColor = com.applemusicktv.data.AccentStore.currentColor(),
             focusedScale = 1.08f,
         ) {
             Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {

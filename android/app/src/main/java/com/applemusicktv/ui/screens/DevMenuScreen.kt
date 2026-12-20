@@ -70,8 +70,13 @@ fun DevMenuScreen(
 
     // Live network activity — polled from the shared NetworkLog buffer while Settings is open.
     var netLogs by remember { mutableStateOf(emptyList<String>()) }
+    var appLogLines by remember { mutableStateOf(emptyList<String>()) }
     LaunchedEffect(Unit) {
-        while (true) { netLogs = vm.networkLogs(); kotlinx.coroutines.delay(1000) }
+        while (true) {
+            netLogs = vm.networkLogs()
+            appLogLines = vm.appLogs()
+            kotlinx.coroutines.delay(1000)
+        }
     }
 
     // tvOS-style split view: a persistent category sidebar on the left, the selected category's
@@ -640,8 +645,11 @@ fun DevMenuScreen(
           if (cat == "Logs") {
                 // Dedicated Logs pane — the full app + network log, remote-friendly (one scroll area).
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ActionBtn("Clear", Color(0xFF2A2A2A), small = true) { vm.clearLogs() }
-                    Text("App (grey/colour) + network (blue), newest first", fontSize = 11.sp, color = Color(0xFF777777))
+                    // Clear only wipes DevMenu's own tiny action log — the real app log lives in
+                    // InAppWebServer's ring buffer (same one :8080/logs serves) and has no clear
+                    // call, so the button is relabeled to say what it actually does.
+                    ActionBtn("Clear DevMenu log", Color(0xFF2A2A2A), small = true) { vm.clearLogs() }
+                    Text("App (colour by level) + network (blue), newest first", fontSize = 11.sp, color = Color(0xFF777777))
                 }
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().height(560.dp)
@@ -651,6 +659,18 @@ fun DevMenuScreen(
                 ) {
                     items(netLogs.reversed()) { line ->
                         Text(line, fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = Color(0xFF6C8CD5), lineHeight = 13.sp)
+                    }
+                    // The real app-wide log (PLR/HIRODL/ACT/CACHE/...) — previously this rendered
+                    // state.logs, a separate buffer nothing in the app actually wrote into, so this
+                    // section was permanently near-empty ("app logs don't show up").
+                    items(appLogLines.reversed()) { line ->
+                        val color = when {
+                            "[ERROR]" in line -> Color(0xFFFF6B6B)
+                            "[WARN]"  in line -> Color(0xFFFFD93D)
+                            "[OK]"    in line -> Color(0xFF6BCB77)
+                            else -> Color(0xFFAAAAAA)
+                        }
+                        Text(line, fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = color, lineHeight = 13.sp)
                     }
                     items(state.logs.reversed()) { log ->
                         Text(log.message, fontSize = 10.sp, fontFamily = FontFamily.Monospace,

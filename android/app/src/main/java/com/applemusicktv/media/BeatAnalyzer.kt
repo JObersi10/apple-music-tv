@@ -318,27 +318,45 @@ class BeatProcessor internal constructor(
     }
 
     /**
-     * Fold a fresh onset time into a BPM estimate: keep a short history, take the median of the
-     * plausible inter-onset intervals, and fold into one octave [TEMPO_LO, TEMPO_HI). Median (not
-     * mean) shrugs off the occasional missed/extra kick. All integer/short-list work — negligible
-     * cost, runs a handful of times a second at most (one per detected onset).
+     * Fold a fresh onset time into a BPM estimate. Still just per-onset integer/short-list work —
+     * no autocorrelation/FFT needed for this to be meaningfully more stable, just better statistics
+     * on the same cheap accounting:
+     *
+     * 1. Fold EACH interval into its own canonical octave [TEMPO_LO, TEMPO_HI) first, not just the
+     *    final aggregate. A track with mixed subdivisions (hi-hat eighths alongside kick quarters)
+     *    has both ~250ms and ~500ms raw intervals in the same history window; taking the median of
+     *    *raw* milliseconds (the old approach) meant which value landed as the median — and so the
+     *    whole BPM reading — shifted every time an old onset aged out, even on a track with a rock-
+     *    steady tempo. Folding first turns the 250ms/500ms mix into the SAME bin (same bpm, one
+     *    octave apart folds to equal), so the statistic is actually measuring one tempo.
+     * 2. Take the MODE of the folded bins (nearest whole BPM), not the median. Mode is robust to a
+     *    genuinely syncopated rhythm the same way median was meant to be robust to a missed/extra
+     *    kick, but works on the already-folded values instead of raw ms.
+     * 3. Smooth onto the previous estimate (simple EMA) once a stable prior exists, so one noisy
+     *    onset can't jerk the published [bpm] — AutoMix reads this once at crossfade-probe time, so
+     *    stability matters more than instant responsiveness here.
      */
     private fun recordOnset(ms: Long) {
         onsetMs.addLast(ms)
         while (onsetMs.size > ONSET_HISTORY) onsetMs.pollFirst()
         if (onsetMs.size < 5) return
-        val iv = ArrayList<Long>(onsetMs.size)
+        val folded = ArrayList<Int>(onsetMs.size)
         var prev = Long.MIN_VALUE
         for (t in onsetMs) {
-            if (prev != Long.MIN_VALUE) { val d = t - prev; if (d in MIN_IOI_MS..MAX_IOI_MS) iv.add(d) }
+            if (prev != Long.MIN_VALUE) {
+                val d = t - prev
+                if (d in MIN_IOI_MS..MAX_IOI_MS) {
+                    var b = 60000f / d.toFloat()
+                    while (b < TEMPO_LO) b *= 2f
+                    while (b >= TEMPO_HI) b /= 2f
+                    folded.add(Math.round(b))
+                }
+            }
             prev = t
         }
-        if (iv.size < 4) return
-        iv.sort()
-        var b = 60000f / iv[iv.size / 2].toFloat()
-        while (b < TEMPO_LO) b *= 2f
-        while (b >= TEMPO_HI) b /= 2f
-        bpm = b
+        if (folded.size < 4) return
+        val mode = folded.groupingBy { it }.eachCount().entries.maxByOrNull { it.value }!!.key.toFloat()
+        bpm = if (bpm <= 0f) mode else bpm * (1f - BPM_SMOOTHING) + mode * BPM_SMOOTHING
     }
 
     private fun closeWindow(e: Float) {
@@ -437,5 +455,6 @@ class BeatProcessor internal constructor(
         const val MAX_IOI_MS = 1500L        // …or slower than 40 BPM (a dropped beat)
         const val TEMPO_LO = 76f            // fold the estimate into one octave [76, 152) BPM
         const val TEMPO_HI = 152f
+        const val BPM_SMOOTHING = 0.35f     // EMA weight for each new onset's folded-mode estimate
     }
 }

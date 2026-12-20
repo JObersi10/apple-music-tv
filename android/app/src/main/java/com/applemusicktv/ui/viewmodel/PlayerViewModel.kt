@@ -918,7 +918,11 @@ class PlayerViewModel @Inject constructor(
             val ok = repo.setRating(song.id, type, value)
             webServer.addLog("RATE", "${song.title} type=$type value=$value ok=$ok")
             toast(when {
-                !ok        -> "Couldn't rate — need the server"
+                // "need the server" was wrong whenever this ran on the direct/standalone path
+                // (useProxy=false) — the request never involved the PC server at all, so a
+                // real 404/403 from Apple (see logcat AMRATE for the actual detail) looked like
+                // a connectivity complaint instead of the real cause.
+                !ok        -> "Couldn't rate \u201c${song.title}\u201d — see logs for why"
                 value > 0  -> "Loved “${song.title}”"
                 value < 0  -> "Disliked “${song.title}”"
                 else       -> "Rating cleared"
