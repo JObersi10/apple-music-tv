@@ -40,6 +40,21 @@ class MainActivity : ComponentActivity() {
     private val pipActionName = "com.applemusicktv.PIP_TOGGLE"
     private var pipReceiver: BroadcastReceiver? = null
 
+    // Runs before Hilt field injection, so this reads the pref directly rather than via
+    // LanguagePreferences (manual Configuration override — works down to minSdk 23, unlike
+    // AppCompatDelegate.setApplicationLocales which needs AppCompatActivity). "" = system language.
+    override fun attachBaseContext(newBase: Context) {
+        val lang = newBase.getSharedPreferences("language_prefs", Context.MODE_PRIVATE)
+            .getString("language_override", "").orEmpty()
+        val ctx = if (lang.isBlank()) newBase else {
+            val locale = java.util.Locale(lang)
+            val config = Configuration(newBase.resources.configuration)
+            config.setLocale(locale)
+            newBase.createConfigurationContext(config)
+        }
+        super.attachBaseContext(ctx)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent { AppShell() }

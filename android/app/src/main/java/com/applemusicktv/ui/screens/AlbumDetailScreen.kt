@@ -105,7 +105,11 @@ fun AlbumDetailScreen(
     // than the base so the colour actually reads; a faint bottom wash keeps the floor from a hard
     // seam. Static after a one-off 600ms fade-in (Reduce-Motion/Low-Power safe).
     val pal = rememberArtworkPalette(album.artworkUrl(256), seed = album.id).firstOrNull()
-    fun tintAt(value: Float, satCap: Float = 0.62f) = pal?.let { c ->
+    // Apple's own editorial hero colour (editorialArtwork, same recipe as the artist page) is more
+    // accurate than a palette guess off the artwork — prefer it when present, same fallback chain
+    // and gradient shape otherwise (not every album has editorial art, same as artists).
+    val heroColor = album.heroBgColor?.let { hex -> runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrNull() }
+    fun tintAt(value: Float, satCap: Float = 0.62f, base: Color? = pal) = base?.let { c ->
         val hsv = FloatArray(3)
         android.graphics.Color.colorToHSV(
             android.graphics.Color.rgb((c.red * 255).toInt(), (c.green * 255).toInt(), (c.blue * 255).toInt()), hsv)
@@ -113,8 +117,8 @@ fun AlbumDetailScreen(
         hsv[2] = value
         Color(android.graphics.Color.HSVToColor(hsv))
     }
-    val glowTint = tintAt(0.34f)   // brighter — the colour that reads up top
-    val deepTint = tintAt(0.16f)   // dark base for the lower fade
+    val glowTint = tintAt(0.34f, base = heroColor ?: pal)   // brighter — the colour that reads up top
+    val deepTint = tintAt(0.16f, base = heroColor ?: pal)   // dark base for the lower fade
     val tintFade by androidx.compose.animation.core.animateFloatAsState(
         if (glowTint != null) 1f else 0f, androidx.compose.animation.core.tween(600), label = "albumTintFade")
     if (glowTint != null && deepTint != null) {

@@ -89,6 +89,11 @@ data class AlbumDto(
     val tagline:        String?      = null,
     /** Pre-filled landscape editorial image URL (superHeroWide/subscriptionHero/storeFlowcase). */
     val wideArtworkUrl: String?      = null,
+    /** Apple editorial hero colour (editorialArtwork), same recipe as the artist page — themes
+     *  AlbumDetail's backdrop when present; null for most albums (no editorial art). */
+    val heroUrl:        String?      = null,
+    val heroBgColor:    String?      = null,
+    val heroTextColor:  String?      = null,
 )
 
 @JsonClass(generateAdapter = true)

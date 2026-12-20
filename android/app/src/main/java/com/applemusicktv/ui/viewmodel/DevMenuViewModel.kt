@@ -79,7 +79,11 @@ class DevMenuViewModel @Inject constructor(
     private val profilePrefs: ProfilePreferences,
     private val beatAnalyzer: BeatAnalyzer,
     private val nativeHiroProvider: com.applemusicktv.data.NativeHiroProvider,
+    private val languagePrefs: com.applemusicktv.data.LanguagePreferences,
 ) : ViewModel() {
+
+    fun languageOverride(): String = languagePrefs.override
+    fun setLanguageOverride(code: String) { languagePrefs.override = code }
 
     private val prefs = context.getSharedPreferences("devmenu_prefs", Context.MODE_PRIVATE)
     private val appCtx: Context = context

@@ -677,6 +677,9 @@ class MusicRepository @Inject constructor(
         motionUrl      = dto.motionUrl,
         tagline        = dto.tagline,
         wideArtworkUrl = dto.wideArtworkUrl,
+        heroUrl        = dto.heroUrl,
+        heroBgColor    = dto.heroBgColor,
+        heroTextColor  = dto.heroTextColor,
     )
 
     /** Search playlists render as album-style cards; the "pl.*" id routes to the playlist screen. */

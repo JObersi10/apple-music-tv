@@ -45,6 +45,26 @@ data class AppleAlbumAttrs(
     val genreNames: List<String> = emptyList(),
     val recordLabel: String? = null,
     val copyright: String? = null,
+    val editorialArtwork: AppleEditorialArtwork? = null,
+)
+
+/** Apple's editorial hero art flavours (same shape the artist page reads, raw/untyped there).
+ *  Only a few albums carry this — all fields nullable, pick the widest flavour present. */
+@JsonClass(generateAdapter = true)
+data class AppleEditorialArtwork(
+    val subscriptionHero: AppleHeroArt? = null,
+    val bannerUber: AppleHeroArt? = null,
+    val centeredFullscreenBackground: AppleHeroArt? = null,
+    val storeFlowcase: AppleHeroArt? = null,
+    val superHeroWide: AppleHeroArt? = null,
+    val brickPlus: AppleHeroArt? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class AppleHeroArt(
+    val url: String? = null,
+    val bgColor: String? = null,
+    val textColor1: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -150,18 +170,27 @@ fun AppleItem<AppleSongAttrs>.toSongDto() = SongDto(
     isVocalAttenuationAllowed = attributes?.isVocalAttenuationAllowed ?: true,
 )
 
-fun AppleItem<AppleAlbumAttrs>.toAlbumDto() = AlbumDto(
-    id             = id,
-    title          = attributes?.name ?: "",
-    artistName     = attributes?.artistName ?: "",
-    artworkUrl     = attributes?.artwork?.url,
-    artworkBgColor = attributes?.artwork?.bgColor,
-    releaseDate    = attributes?.releaseDate,
-    trackCount     = attributes?.trackCount ?: 0,
-    genreNames     = attributes?.genreNames ?: emptyList(),
-    recordLabel    = attributes?.recordLabel,
-    copyright      = attributes?.copyright,
-)
+fun AppleItem<AppleAlbumAttrs>.toAlbumDto(): AlbumDto {
+    val ea = attributes?.editorialArtwork
+    val heroArt = ea?.subscriptionHero ?: ea?.bannerUber ?: ea?.centeredFullscreenBackground
+        ?: ea?.storeFlowcase ?: ea?.superHeroWide ?: ea?.brickPlus
+    val heroUrl = heroArt?.url?.replace("{w}", "1600")?.replace("{h}", "900")?.replace("{f}", "jpg")
+    return AlbumDto(
+        id             = id,
+        title          = attributes?.name ?: "",
+        artistName     = attributes?.artistName ?: "",
+        artworkUrl     = attributes?.artwork?.url,
+        artworkBgColor = attributes?.artwork?.bgColor,
+        releaseDate    = attributes?.releaseDate,
+        trackCount     = attributes?.trackCount ?: 0,
+        genreNames     = attributes?.genreNames ?: emptyList(),
+        recordLabel    = attributes?.recordLabel,
+        copyright      = attributes?.copyright,
+        heroUrl        = heroUrl,
+        heroBgColor    = heroArt?.bgColor?.let { "#$it" },
+        heroTextColor  = heroArt?.textColor1?.let { "#$it" },
+    )
+}
 
 fun AppleItem<AppleArtistAttrs>.toArtistDto() = ArtistDto(
     id             = id,
@@ -301,6 +330,7 @@ interface DirectAppleApi {
     suspend fun catalogAlbum(
         @Path("sf") storefront: String,
         @Path("id") id: String,
+        @Query("extend") extend: String = "editorialArtwork",
     ): AppleList<AppleItem<AppleAlbumAttrs>>
 
     @GET("v1/catalog/{sf}/albums/{id}/tracks")

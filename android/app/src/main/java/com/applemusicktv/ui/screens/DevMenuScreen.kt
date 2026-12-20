@@ -390,6 +390,23 @@ fun DevMenuScreen(
                 },
                 onToggle = { vm.toggleStandalone() },
             )
+            // Lets a translator preview a new values-<lang>/strings.xml without hunting through
+            // Fire TV / Android TV's own (often buried) system language settings.
+            var langCode by remember { mutableStateOf(vm.languageOverride()) }
+            val languages = com.applemusicktv.data.LanguagePreferences.AVAILABLE
+            fun stepLanguage(dir: Int) {
+                val i = (languages.indexOfFirst { it.first == langCode }.coerceAtLeast(0) + dir + languages.size) % languages.size
+                langCode = languages[i].first
+                vm.setLanguageOverride(langCode)
+                (ctx as? android.app.Activity)?.recreate()
+            }
+            Stepper(
+                label = "Language",
+                value = languages.firstOrNull { it.first == langCode }?.second ?: "Automatic (System)",
+                sub = "App interface only — see docs/CONTRIBUTING-i18n.md to add one",
+                onDec = { stepLanguage(-1) },
+                onInc = { stepLanguage(1) },
+            )
           }
 
           if (cat == "Audio") {
