@@ -104,6 +104,12 @@ class ProfileSwitcherViewModel @Inject constructor(
     }
 
     fun activate(id: String) {
+        // Tapping the ALREADY-active row (the natural reaction to seeing "(expired)" on it —
+        // there's nothing else to tap to "fix" it) unconditionally force-restarted the whole app
+        // with zero warning, which read exactly like a crash/kick-out. Re-activating what's
+        // already active is a no-op by definition; just refresh so a flag change (e.g. a 401
+        // that just landed) shows up without the restart.
+        if (id == _state.value.activeId) { refresh(); return }
         viewModelScope.launch {
             val ok = runCatching { repo.activateProfile(id) }.isSuccess
             if (ok) restartApp() else refresh()
