@@ -144,6 +144,7 @@ class InAppWebServer @Inject constructor(
                 // lists immediately (local entry — the PC proxy list knows nothing of it).
                 runCatching {
                     profilePrefs.upsertNativeProfile(cleanEmail, result.storefront, activate = true)
+                    profilePrefs.setNativeExpired(false)   // a fresh successful login clears the flag
                 }
             } catch (e: Exception) {
                 val msg = e.message ?: e.toString()

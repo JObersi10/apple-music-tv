@@ -289,6 +289,7 @@ class PlayerViewModel @Inject constructor(
     private val guestPrefs: com.applemusicktv.data.GuestQueuePreferences,
     val beatAnalyzer: BeatAnalyzer,
     private val nativeHiroProvider: com.applemusicktv.data.NativeHiroProvider,
+    private val profilePrefs: com.applemusicktv.data.ProfilePreferences,
 ) : ViewModel() {
 
     // mDNS auto-discovery of the PC proxy when the server goes unreachable (built from context).
@@ -4639,15 +4640,11 @@ class PlayerViewModel @Inject constructor(
      */
     private fun maybeNotifyNativeSessionExpired(message: String?) {
         if (message == null || !(" HTTP 401" in message || " HTTP 403" in message)) return
+        profilePrefs.setNativeExpired(true)
         val now = System.currentTimeMillis()
         if (now - lastNativeSessionExpiredNotifyMs < 3_600_000L) return
         lastNativeSessionExpiredNotifyMs = now
-        val url = webServer.serverUrl().trimEnd('/') + "/signin#native"
-        showNotification(
-            title = "Action Required — Lossless/Atmos Sign-In Expired",
-            body  = "Your native Apple Music session has ended, so lossless/Atmos is falling back to AAC. Visit $url on your phone to sign in again.",
-            id    = 44,
-        )
+        toast("Lossless/Atmos sign-in expired — sign in again from your phone (Account)")
     }
 
     override fun onCleared() {

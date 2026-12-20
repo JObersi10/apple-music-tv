@@ -383,7 +383,8 @@ fun ProfileSwitcherDialog(
 
 /** Where an account actually lives — the switcher has three kinds now, say which. */
 private fun kindLabel(p: com.applemusicktv.data.ProfileMirror): String = when {
-    p.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID -> "Native · this TV"
+    p.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID ->
+        "Native · this TV" + if (p.expired) " (expired — sign in again)" else ""
     p.type == "device" -> "Device · PC proxy"
     else -> "MUT token"
 }
