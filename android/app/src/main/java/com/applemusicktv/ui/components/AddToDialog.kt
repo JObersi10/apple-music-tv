@@ -20,6 +20,7 @@ import androidx.tv.material3.*
 import com.applemusicktv.data.model.Song
 import com.applemusicktv.data.network.PlaylistDto
 import com.applemusicktv.ui.viewmodel.PlayerViewModel
+import com.applemusicktv.data.AccentStore
 
 /**
  * The single "Add to…" sheet used everywhere a song can be added — long-press menus and the Now
@@ -49,7 +50,7 @@ fun AddToDialog(playerVm: PlayerViewModel, song: Song, onDismiss: () -> Unit) {
             val pls = playlists
             when {
                 pls == null -> Box(Modifier.fillMaxWidth().padding(20.dp), Alignment.Center) {
-                    androidx.compose.material3.CircularProgressIndicator(color = Color(0xFFFA233B))
+                    androidx.compose.material3.CircularProgressIndicator(color = AccentStore.currentColor())
                 }
                 pls.isEmpty() -> Text("No editable playlists", color = Color(0xFF888888), fontSize = 13.sp,
                     modifier = Modifier.padding(16.dp))

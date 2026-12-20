@@ -262,6 +262,7 @@ fun <T> SongGridRow(
     rows: Int = 3,
     columnWidth: Int = 360,
     onLongClick: (Int) -> Unit = {},
+    firstItemFocus: androidx.compose.ui.focus.FocusRequester? = null,
 ) {
     Column(Modifier.fillMaxWidth()) {
         SectionHeader(title, modifier = Modifier.padding(start = 24.dp, end = 24.dp))
@@ -284,7 +285,8 @@ fun <T> SongGridRow(
                 Column(Modifier.width(colW), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     col.forEach { item ->
                         val idx = items.indexOf(item)
-                        SongCell(title2(item), subtitle(item), artUrl(item), onClick = { onClick(idx) }, onLongClick = { onLongClick(idx) })
+                        SongCell(title2(item), subtitle(item), artUrl(item), onClick = { onClick(idx) }, onLongClick = { onLongClick(idx) },
+                            modifier = if (idx == 0 && firstItemFocus != null) Modifier.focusRequester(firstItemFocus) else Modifier)
                     }
                 }
             }
@@ -333,11 +335,11 @@ val AmMinimalBringIntoViewSpec = object : androidx.compose.foundation.gestures.B
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SongCell(title: String, subtitle: String, artUrl: String?, onClick: () -> Unit, onLongClick: () -> Unit = {}) {
+private fun SongCell(title: String, subtitle: String, artUrl: String?, onClick: () -> Unit, onLongClick: () -> Unit = {}, modifier: Modifier = Modifier) {
     // Foundation combinedClickable → tap + long-press work on touch, D-pad still works.
     var focused by remember { mutableStateOf(false) }
     Box(
-        Modifier.fillMaxWidth()
+        modifier.fillMaxWidth()
             .onFocusChanged { focused = it.isFocused }
             .clip(RoundedCornerShape(AmTokens.Radius.Tile))
             .background(if (focused) AmTokens.Color.SurfaceGlass else Color.Transparent)

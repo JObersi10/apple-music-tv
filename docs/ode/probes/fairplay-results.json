@@ -1,0 +1,20 @@
+{
+  "adamId": "635770202",
+  "cbcp_playlist_key_lines": [
+    "#EXT-X-TARGETDURATION:10",
+    "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://itunes.apple.com/afs_635770202_31_a_/v4/ed/c7/77/<id>\",KEYFORMAT=\"com.apple.streamingkeydelivery\",KEYFORMATVERSIONS=\"1\"",
+    "#EXT-X-MAP:URI=\"mzaf_A635770202.cmhq.aac.wa.mp4\",BYTERANGE=\"974@0\""
+  ],
+  "cbcp_segment_count": 40,
+  "assets_key_hosts": {
+    "keyServerUrl_host": "play.itunes.apple.com",
+    "widevineKeyCertificateUrl_host": "play.itunes.apple.com",
+    "fairPlayKeyCertificateUrl": "https://s.mzstatic.com/skdtool_2021_certbundle.bin"
+  },
+  "skdtool_head": {
+    "status": 200,
+    "content_length": "2598",
+    "content_type": "application/octet-stream",
+    "etag_present": true
+  }
+}

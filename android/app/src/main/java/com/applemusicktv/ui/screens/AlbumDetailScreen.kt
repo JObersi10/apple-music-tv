@@ -38,6 +38,7 @@ import com.applemusicktv.ui.components.Icon
 import com.applemusicktv.ui.components.AmClickBox
 import com.applemusicktv.ui.viewmodel.AlbumDetailViewModel
 import com.applemusicktv.ui.viewmodel.PlayerViewModel
+import com.applemusicktv.data.AccentStore
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -53,7 +54,7 @@ fun AlbumDetailScreen(
 
     if (state.isLoading && state.tracks.isEmpty()) {
         Box(modifier.fillMaxSize(), Alignment.Center) {
-            CircularProgressIndicator(color = Color(0xFFFA233B))
+            CircularProgressIndicator(color = AccentStore.currentColor())
         }
         return
     }
@@ -175,14 +176,14 @@ fun AlbumDetailScreen(
                 AmClickBox(
                     onClick = { onArtistClick(albumArtistId) },
                     shape = RoundedCornerShape(4.dp),
-                    containerColor = Color.Transparent, focusedColor = Color(0x1AFA233B),
+                    containerColor = Color.Transparent, focusedColor = AccentStore.currentColor().copy(alpha = 0x1A / 255f),
                     modifier = Modifier.padding(top = 4.dp),
                 ) {
-                    Text(album.artistName, fontSize = 15.sp, color = Color(0xFFFA233B),
+                    Text(album.artistName, fontSize = 15.sp, color = AccentStore.currentColor(),
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                 }
             } else {
-                Text(album.artistName, fontSize = 15.sp, color = Color(0xFFFA233B),
+                Text(album.artistName, fontSize = 15.sp, color = AccentStore.currentColor(),
                     modifier = Modifier.padding(top = 4.dp))
             }
             album.releaseDate?.let {
@@ -201,7 +202,7 @@ fun AlbumDetailScreen(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    PillButton(Glyph.PLAY, "Play", Color(0xFFFA233B), Color(0xFFFF3B54),
+                    PillButton(Glyph.PLAY, "Play", AccentStore.currentColor(), Color(0xFFFF3B54),
                         modifier = Modifier.focusRequester(playFocus)) {
                         playerVm.playAlbum(state.tracks)
                     }

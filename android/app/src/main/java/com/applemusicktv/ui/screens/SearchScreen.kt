@@ -39,6 +39,7 @@ import androidx.tv.material3.*
 import com.applemusicktv.ui.components.AlbumCard
 import com.applemusicktv.ui.viewmodel.SearchViewModel
 import com.applemusicktv.data.repository.Curator
+import com.applemusicktv.data.AccentStore
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -92,7 +93,7 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
                 BasicTextField(
                     value = state.query, onValueChange = vm::onQueryChange,
                     textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
-                    cursorBrush = SolidColor(Color(0xFFFA233B)), singleLine = true,
+                    cursorBrush = SolidColor(AccentStore.currentColor()), singleLine = true,
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                         imeAction = androidx.compose.ui.text.input.ImeAction.Search,
                     ),
@@ -195,7 +196,7 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
 
         when {
             state.isLoading -> Box(Modifier.fillMaxSize(), Alignment.Center) {
-                CircularProgressIndicator(color = Color(0xFFFA233B))
+                CircularProgressIndicator(color = AccentStore.currentColor())
             }
             state.results != null && (state.results!!.songs.isNotEmpty() || state.results!!.albums.isNotEmpty() || state.results!!.artists.isNotEmpty() || state.results!!.playlists.isNotEmpty() || state.results!!.curators.isNotEmpty()) -> {
                 val results = state.results!!
@@ -477,7 +478,7 @@ private fun ExploreLink(label: String, onClick: () -> Unit) {
     ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Text(label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFFA233B))
+            Text(label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = AccentStore.currentColor())
             Spacer(Modifier.weight(1f))
             com.applemusicktv.ui.components.Icon(
                 com.applemusicktv.ui.components.Glyph.NEXT, size = 16.dp, color = Color(0xFF8A8A8E))

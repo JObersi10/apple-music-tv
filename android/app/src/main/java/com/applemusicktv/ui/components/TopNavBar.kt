@@ -42,7 +42,7 @@ private fun EqBars(beatAnalyzer: com.applemusicktv.media.BeatAnalyzer?) {
     Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.height(12.dp)) {
         listOf(w1, w2, w3).forEach { wob ->
             val frac = (wob * 0.28f + punch * 0.9f).coerceIn(0.18f, 1f)
-            Box(Modifier.width(2.dp).fillMaxHeight(frac).clip(RoundedCornerShape(1.dp)).background(Color(0xFFFA233B)))
+            Box(Modifier.width(2.dp).fillMaxHeight(frac).clip(RoundedCornerShape(1.dp)).background(com.applemusicktv.data.AccentStore.currentColor()))
         }
     }
 }
@@ -63,6 +63,9 @@ fun TopNavBar(
     /** Touch reveal: a tap on the top strip of Now Playing sets this so the bar shows (and its tabs
      *  become tappable) even with no D-pad focus. Auto-clears on the caller's side. */
     forceVisible: Boolean = false,
+    onAccountClick: (() -> Unit)? = null,
+    /** Accent dot on the account icon — a native (on-device) session exists. */
+    accountBadge: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     // Apple's tab set: Home / New / Videos / Radio / Library / Search / Now Playing / Dev.
@@ -158,6 +161,33 @@ fun TopNavBar(
                             }
                             if (tab == TopNavTab.NowPlaying && isPlaying && !isSelected) {
                                 EqBars(beatAnalyzer)
+                            }
+                        }
+                    }
+                }
+                if (onAccountClick != null) {
+                    // Same pill/focus language as the tabs: focus lifts the icon to white on the
+                    // focused surface (was a fixed grey with no focus affordance at all).
+                    var accountFocused by remember { mutableStateOf(false) }
+                    val accountBg = if (accountFocused) Color(0xFF2C2C2E) else Color.Transparent
+                    // Icon stays the same grey as the tab labels; only the surround pill highlights on focus.
+                    val accountFg = Color(0xFF9A9A9A)
+                    Box(
+                        Modifier.clip(RoundedCornerShape(50))
+                            .background(accountBg)
+                            .onFocusChanged { accountFocused = it.isFocused }
+                            .clickable { onAccountClick() }
+                            .padding(horizontal = 16.dp, vertical = 7.dp),
+                ) {
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            Icon(Glyph.PERSON, size = 18.dp, color = accountFg)
+                            if (accountBadge) {
+                                Box(
+                                    Modifier.offset(x = 3.dp, y = (-3).dp)
+                                        .size(6.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(com.applemusicktv.data.AccentStore.currentColor()),
+                                )
                             }
                         }
                     }

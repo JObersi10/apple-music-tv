@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import com.applemusicktv.data.AccentStore
 
 /** One shelf of a genre page — albums/playlists OR music videos (never both). */
 data class GenreSection(val title: String, val albums: List<Album>, val videos: List<Song>)
@@ -91,7 +92,7 @@ fun GenreScreen(
             modifier = Modifier.padding(start = 24.dp, top = 20.dp, bottom = 8.dp))
 
         when {
-            state.isLoading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = Color(0xFFFA233B)) }
+            state.isLoading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = AccentStore.currentColor()) }
             state.error != null -> Box(Modifier.fillMaxSize(), Alignment.Center) {
                 Text("Could not load genre", color = Color(0xFFFF453A), fontSize = 14.sp)
             }
@@ -163,7 +164,7 @@ private fun VideoRow(section: GenreSection, playerVm: PlayerViewModel) {
                         Box(Modifier.width(240.dp).height(135.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF2A2A2A))) {
                             if (v.artworkUrl != null)
                                 AsyncImage(model = v.artworkUrl(500), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                            Box(Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xFFFA233B)).padding(horizontal = 5.dp, vertical = 1.dp)) {
+                            Box(Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(4.dp)).background(AccentStore.currentColor()).padding(horizontal = 5.dp, vertical = 1.dp)) {
                                 Text("MV", fontSize = 9.sp, color = Color.White, fontWeight = FontWeight.Bold)
                             }
                         }

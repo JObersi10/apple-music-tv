@@ -12,6 +12,7 @@ import com.applemusicktv.data.repository.MusicRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.*
 import java.net.ServerSocket
 import java.net.Socket
@@ -38,6 +39,8 @@ class InAppWebServer @Inject constructor(
     private val beatAnalyzer: BeatAnalyzer,
     private val appleClient: AppleDirectClient,
     private val guestPrefs: com.applemusicktv.data.GuestQueuePreferences,
+    private val nativeHiroProvider: com.applemusicktv.data.NativeHiroProvider,
+    private val profilePrefs: com.applemusicktv.data.ProfilePreferences,
 ) {
     private val logs = ArrayDeque<String>(300)
     private val sseClients = java.util.concurrent.CopyOnWriteArrayList<java.io.OutputStream>()
@@ -75,6 +78,94 @@ class InAppWebServer @Inject constructor(
      */
     val signInRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
 
+    /** Sticky counterpart to [signInRequests]: survives until consumed. AppShell (always
+     *  composed) watches this and navigates to DevMenu when a phone-page QR/sign-in request
+     *  arrives while the TV is sitting on Home — the SharedFlow emit alone never reached
+     *  DevMenuViewModel because that VM doesn't exist until DevMenu is opened. */
+    val signInRequested = MutableStateFlow(false)
+
+    /**
+     * Native (Kotlin Hiro) on-device login, driven from the phone user page (/signin →
+     * POST /native-login) or the DevMenu Audio Quality pane — one shared state so both
+     * surfaces always agree. The password/code are never stored in this state or logged.
+     */
+    data class NativeLoginState(
+        val busy: Boolean = false,
+        val needsCode: Boolean = false,
+        val signedIn: Boolean = false,
+        val status: String = "",
+        /** Account email for the current/last attempt — labels the profile lists. Not a secret. */
+        val email: String = "",
+    )
+
+    val nativeLoginState = MutableStateFlow(NativeLoginState())
+    private val nativeBusyFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val nativeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Start a native login (async). False when one is already running. Never logs secrets. */
+    fun startNativeLogin(email: String, password: String, code: String): Boolean {
+        if (!nativeBusyFlag.compareAndSet(false, true)) return false
+        val cleanEmail = email.trim()
+        val cleanCode = code.replace(" ", "")
+        val prev = nativeLoginState.value
+        nativeLoginState.value = prev.copy(
+            busy = true,
+            email = cleanEmail,
+            status = "Signing in on this TV… (first run provisions the device and can take a minute)")
+        addLog("INFO", "Native login started (phone page) for $cleanEmail …")
+        nativeScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    nativeHiroProvider.hiro.login(
+                        cleanEmail, password,
+                        twoFactor = if (cleanCode.isEmpty()) null else ({ cleanCode }))
+                }
+                nativeLoginState.value = NativeLoginState(
+                    signedIn = true,
+                    email = cleanEmail,
+                    status = "Signed in natively on this TV (storefront ${result.storefront}). " +
+                        "Lossless/Atmos acquire on-device now; fallback stays MUT AAC.")
+                addLog("OK", "Native login OK — dsid=${result.dsid} storefront=${result.storefront}")
+                // Store the exchanged MUT so Home/Library/search work standalone right away.
+                val fetchedMut = result.mediaUserToken?.takeIf { it.isNotEmpty() }
+                fetchedMut?.let { mut ->
+                    runCatching { prefs.setMUT(mut) }
+                    addLog("OK", "MUT stored from native login (len=${mut.length})")
+                }
+                if (fetchedMut == null) {
+                    // Exchange failed silently inside login() (HIRO log has the reason).
+                    // Make it visible: boot retries, and manual paste stays available.
+                    addLog("WARN", "MUT exchange at login failed — will retry at boot; manual paste available (onboarding option 1 / phone page)")
+                    nativeLoginState.value = nativeLoginState.value.copy(
+                        status = nativeLoginState.value.status +
+                            " MUT auto-fetch failed (see HIRO log) — retries at boot; or paste one manually (onboarding option 1).")
+                }
+                // Native login is an explicit account action: surface it in the account
+                // lists immediately (local entry — the PC proxy list knows nothing of it).
+                runCatching {
+                    profilePrefs.upsertNativeProfile(cleanEmail, result.storefront, activate = true)
+                }
+            } catch (e: Exception) {
+                val msg = e.message ?: e.toString()
+                val (needsCode, status) = when {
+                    msg.contains("requires a fresh verification code") -> true to
+                        "Apple sent a verification code to your trusted devices. " +
+                        "Enter the 6-digit code on this page, then tap Sign in again."
+                    msg.contains("verification code rejected") -> true to
+                        "Apple rejected that code. Get a fresh one on a trusted device, enter it here, then tap Sign in again."
+                    else -> prev.needsCode to "Native sign-in failed: $msg"
+                }
+                nativeLoginState.value = NativeLoginState(
+                    needsCode = needsCode, signedIn = prev.signedIn, status = status, email = cleanEmail)
+                addLog("WARN", "Native login failed: $msg")
+            } finally {
+                nativeBusyFlag.set(false)
+                nativeLoginState.value = nativeLoginState.value.copy(busy = false)
+            }
+        }
+        return true
+    }
+
     // ── Guest Queue (S6) ────────────────────────────────────────────────────
     // PlayerViewModel registers these (it owns the queue); the /guest* routes below enforce the
     // TV-set permission level server-side before ever invoking them. Token rotates per QR display.
@@ -104,6 +195,46 @@ class InAppWebServer @Inject constructor(
     /** Called once at app start: remember the scope and start only if enabled. */
     fun boot(scope: CoroutineScope) {
         appScope = scope
+        // Route Hiro diagnostics into the :8080 logs (login/SAP/acquire steps, no secrets).
+        nativeHiroProvider.hiro.diagnosticLogger = { tag, msg -> addLog(tag, msg) }
+        // Restore native-login state from the on-disk session: after a restart the flow must
+        // already say signed-in (with the account email) or every surface — quality toggles,
+        // switcher, nav badge — thinks nobody is logged in. Also (re)seed the account lists
+        // with the native entry, refreshing its label to the email when we can resolve one.
+        // activate=false: never re-activates over a profile the user picked afterwards.
+        runCatching {
+            val hiro = nativeHiroProvider.hiro
+            if (hiro.hasSessionCached()) {
+                val email = hiro.loadAccountEmail().orEmpty()
+                if (nativeLoginState.value.email.isEmpty()) {
+                    nativeLoginState.value = NativeLoginState(
+                        signedIn = true, email = email,
+                        status = if (email.isNotEmpty())
+                            "Signed in natively on this TV as $email. Lossless/Atmos acquire on-device now; fallback stays MUT AAC."
+                        else
+                            "Signed in natively on this TV. Lossless/Atmos acquire on-device now; fallback stays MUT AAC.",
+                    )
+                }
+                val wasAbsent = profilePrefs.profiles.value.none {
+                    it.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID }
+                profilePrefs.upsertNativeProfile(
+                    email.takeIf { it.isNotEmpty() }, hiro.loadSession()?.storefront, activate = false)
+                if (wasAbsent) addLog("OK", "Native account added to profile list")
+                // Fill in a MUT from the stored session when this login predates the exchange.
+                if (!prefs.hasMUT()) {
+                    nativeScope.launch {
+                        runCatching { hiro.exchangeMediaUserToken() }
+                            .onSuccess { mut ->
+                                if (!mut.isNullOrEmpty()) {
+                                    prefs.setMUT(mut)
+                                    addLog("OK", "MUT acquired from native session (len=${mut.length})")
+                                }
+                            }
+                            .onFailure { addLog("INFO", "MUT exchange at boot failed: ${it.message}") }
+                    }
+                }
+            }
+        }
         if (isEnabled || guestPrefs.enabled()) start(scope)
         // Keep the server reachable for GUESTS even when the phone web server is toggled off. If
         // Guest Queue gets enabled from the TV while the web server is off, bring the socket up.
@@ -277,11 +408,13 @@ class InAppWebServer @Inject constructor(
                 method == "GET"  && path == "/netlogs"     -> send(out, 200, "application/json", netLogsJson())
                 method == "GET"  && path == "/signin"      -> send(out, 200, "text/html", signInHtml(), "Cache-Control: no-store\r\n")
                 method == "GET"  && path == "/relay-status" -> send(out, 200, "application/json", "{\"active\":${signInRelay != null}}", "Cache-Control: no-store\r\n")
+                method == "GET"  && path == "/native-status" -> send(out, 200, "application/json", nativeStatusJson(), "Cache-Control: no-store\r\n")
                 method == "GET"  && path == "/report"      -> send(out, 200, "text/plain", bugReport(), "Content-Disposition: attachment; filename=\"amtv-bugreport.txt\"\r\n")
                 method == "POST" && path == "/clear-crash"        -> { com.applemusicktv.util.CrashReporter.clear(context); addLog("OK", "Crash log cleared"); redirect(out, "/") }
                 method == "POST" && path == "/set-token"          -> { applyToken(parseField(body, "mut")); redirect(out, "/") }
                 method == "POST" && path == "/relay-input"        -> handleRelay(out, body)
-                method == "POST" && path == "/request-signin"     -> { signInRequests.tryEmit(Unit); redirect(out, "/signin") }
+                method == "POST" && path == "/native-login"       -> handleNativeLogin(out, body)
+                method == "POST" && path == "/request-signin"     -> { signInRequested.value = true; signInRequests.tryEmit(Unit); redirect(out, "/signin") }
                 method == "POST" && path == "/clear-token"         -> { prefs.setMUT(""); addLog("WARN","Token cleared"); redirect(out, "/") }
                 method == "POST" && path == "/set-lyrics-offset"   -> { applyLyricsOffset(parseField(body, "offset")); redirect(out, "/") }
                 method == "POST" && path == "/set-beat-latency"    -> { applyBeatLatency(parseField(body, "latency")); redirect(out, "/") }
@@ -715,6 +848,52 @@ refresh();
 setInterval(refresh, 2000);
 </script></body></html>"""
 
+    /** GET /native-status — phone page polls this for the native-login outcome. */
+    private fun nativeStatusJson(): String {
+        val s = nativeLoginState.value
+        val signed = s.signedIn || runCatching { nativeHiroProvider.hiro.hasSessionCached() }.getOrDefault(false)
+        return org.json.JSONObject()
+            .put("busy", s.busy)
+            .put("needsCode", s.needsCode)
+            .put("signedIn", signed)
+            .put("status", s.status)
+            .toString()
+    }
+
+    /**
+     * POST /native-login {email, password, code?} — phone user page → on-TV native login.
+     * Acknowledges immediately; the outcome lands in [nativeLoginState] for /native-status
+     * polling. Email/password/code are NEVER written to any log (email only, like profiles).
+     */
+    private fun handleNativeLogin(out: BufferedOutputStream, body: String) {
+        val (email, password, code) = try {
+            val j = org.json.JSONObject(body)
+            Triple(j.optString("email", ""), j.optString("password", ""), j.optString("code", ""))
+        } catch (_: Exception) {
+            Triple(parseField(body, "email"), parseField(body, "password"), parseField(body, "code"))
+        }
+        if (email.isBlank() || password.isEmpty()) {
+            send(out, 400, "application/json",
+                "{\"ok\":false,\"error\":\"Email and password are required.\"}",
+                "Cache-Control: no-store\r\n")
+            return
+        }
+        val cleanCode = code.replace(" ", "")
+        if (cleanCode.isNotEmpty() && (cleanCode.length != 6 || !cleanCode.all { it.isDigit() })) {
+            send(out, 400, "application/json",
+                "{\"ok\":false,\"error\":\"That code is not 6 digits.\"}",
+                "Cache-Control: no-store\r\n")
+            return
+        }
+        if (!startNativeLogin(email, password, cleanCode)) {
+            send(out, 409, "application/json",
+                "{\"ok\":false,\"error\":\"A native sign-in is already in progress on the TV.\"}",
+                "Cache-Control: no-store\r\n")
+            return
+        }
+        send(out, 200, "application/json", "{\"ok\":true}", "Cache-Control: no-store\r\n")
+    }
+
     private fun handleRelay(out: BufferedOutputStream, body: String) {
         val (target, text, enter) = try {
             val j = org.json.JSONObject(body)
@@ -726,7 +905,7 @@ setInterval(refresh, 2000);
         } catch (_: Exception) {
             Triple(parseField(body, "target"), parseField(body, "text"), parseField(body, "enter") == "true")
         }
-        val kind = if (target in setOf("email", "password", "code")) target else "email"
+        val kind = if (target in setOf("email", "password", "code", "connect")) target else "email"
         val handler = signInRelay
         val ok = handler != null && runCatching { handler(kind, text, enter) }.getOrDefault(false)
         if (!ok) {
@@ -771,6 +950,19 @@ After sending a password or code it is cleared from this page.</p>
 <label>Verification code (2FA, if the TV asks)</label>
 <input id=code type=text inputmode=numeric autocomplete=one-time-code autocapitalize=off autocorrect=off spellcheck=false>
 <div class=row><button onclick="send('code',false)">Fill code on TV</button><button class=go onclick="send('code',true)">Fill + Enter</button></div>
+<h1 id=native style="margin-top:28px">Native lossless sign-in (no web login)</h1>
+<p>For on-device lossless/Atmos: this signs the TV in natively right here — no Apple web page on the TV
+is involved, and nothing is typed on the TV. Leave the code empty on the first try; when Apple sends a
+code to your trusted devices, enter it and tap again. The TV's Audio Quality pane shows the same status.
+Password and code are cleared from this page right after sending.</p>
+<label>Apple ID email</label>
+<input id=nemail type=email autocomplete=username autocapitalize=off autocorrect=off spellcheck=false>
+<label>Password</label>
+<input id=npassword type=password autocomplete=current-password>
+<label>Verification code (second attempt, if prompted)</label>
+<input id=ncode type=text inputmode=numeric autocomplete=one-time-code autocapitalize=off autocorrect=off spellcheck=false>
+<div class=row><button class=go onclick="nativeLogin()">Sign in natively on TV</button></div>
+<div id=nst style="margin-top:10px;font-size:13px;line-height:1.5;min-height:20px;color:#34c759"></div>
 <div id=st></div>
 <div class=note>Sent only to your TV on this Wi-Fi, into the sign-in already open there. It is never logged.
 The token itself is captured by the TV — Apple locks it to its own site, which is why the login stays on the TV screen.</div>
@@ -799,6 +991,35 @@ async function send(target, enter){
     if (target !== 'email') el.value = '';
     setStatus('Sent ' + target + ' (' + text.length + ' chars)' + (enter ? ' + Enter — watch the TV for the next step.' : ' — watch it appear on the TV.'));
   } catch(e) { setStatus('Could not reach the TV. Is its web server on and are you on the same Wi-Fi?', true); }
+}
+function setNStatus(msg, err){ var el=document.getElementById('nst'); if(!el) return; el.textContent=msg||''; el.style.color=err?'#ff453a':'#34c759'; }
+async function pollNative(){
+  try {
+    var r = await fetch('/native-status', {cache:'no-store'});
+    var s = await r.json();
+    if (s.busy) setNStatus('Signing in on the TV…');
+    else if (s.signedIn) setNStatus(s.status || 'Native session active on this TV.');
+    else if (s.needsCode) setNStatus(s.status || 'Enter the 6-digit code, then tap Sign in again.', true);
+    else if (s.status) setNStatus(s.status, true);
+  } catch(e) { setNStatus('Could not reach the TV server.', true); }
+}
+setInterval(pollNative, 3000); pollNative();
+async function nativeLogin(){
+  var em = document.getElementById('nemail').value;
+  var pw = document.getElementById('npassword').value;
+  var cd = document.getElementById('ncode').value;
+  if (!em || !pw) { setNStatus('Email and password are required.', true); return; }
+  setNStatus('Sending to the TV…');
+  try {
+    var r = await fetch('/native-login', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({email:em, password:pw, code:cd})});
+    var s = await r.json().catch(function(){ return {}; });
+    document.getElementById('npassword').value = '';
+    document.getElementById('ncode').value = '';
+    if (!r.ok || !s.ok) { setNStatus(s.error || ('TV rejected it (HTTP ' + r.status + ')'), true); return; }
+    setNStatus('Sent — the TV is signing in now. If Apple sends a code, the prompt appears here.');
+    pollNative();
+  } catch(e) { setNStatus('Could not reach the TV. Is its web server on and are you on the same Wi-Fi?', true); }
 }
 </script>
 </body></html>"""
@@ -987,6 +1208,11 @@ Press the button and Apple’s real sign-in opens <b>on the TV</b>. Then type yo
 <button class="btn btn-p" type=submit>Open sign-in on the TV, then type here</button>
 </form>
 <div style="font-size:10px;color:#555;margin-top:8px">No phone handy? On the TV: Dev → Account → Sign In opens the same Apple login, typed with the remote.</div>
+<div style="font-size:13px;color:#aaa;line-height:1.55;margin-top:16px"><b style="color:#fff">Option 3 — Native lossless sign-in (no web login, no PC).</b>
+Signs this TV in natively for lossless/Atmos — credentials stay on this page, the sign-in runs on the TV itself, and no Apple web page or PC proxy is involved. Leave the code empty first; if Apple sends a code, enter it on that page and tap again.</div>
+<form method=GET action=/signin>
+<button class="btn btn-p" type=submit>Native lossless sign-in page</button>
+</form>
 </div>
 
 <div class=card>

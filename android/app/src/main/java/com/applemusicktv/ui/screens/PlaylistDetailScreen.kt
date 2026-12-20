@@ -34,6 +34,7 @@ import com.applemusicktv.ui.components.Icon
 import com.applemusicktv.ui.components.AmClickBox
 import com.applemusicktv.ui.viewmodel.PlaylistDetailViewModel
 import com.applemusicktv.ui.viewmodel.PlayerViewModel
+import com.applemusicktv.data.AccentStore
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -147,7 +148,7 @@ fun PlaylistDetailScreen(
             Text(playlistName, fontSize = 20.sp, color = Color.White, fontWeight = FontWeight.Bold,
                 lineHeight = 26.sp, maxLines = 2)
             if (state.curatorName.isNotEmpty())
-                Text(state.curatorName, fontSize = 15.sp, color = Color(0xFFFA233B), modifier = Modifier.padding(top = 4.dp))
+                Text(state.curatorName, fontSize = 15.sp, color = AccentStore.currentColor(), modifier = Modifier.padding(top = 4.dp))
             if (state.tracks.isNotEmpty())
                 Text("${state.tracks.size} songs", fontSize = 12.sp, color = Color(0xFF555555), modifier = Modifier.padding(top = 4.dp))
         }
@@ -156,7 +157,7 @@ fun PlaylistDetailScreen(
         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
             when {
                 state.loading && state.tracks.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) {
-                    CircularProgressIndicator(color = Color(0xFFFA233B))
+                    CircularProgressIndicator(color = AccentStore.currentColor())
                 }
                 state.tracks.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) {
                     Text("No tracks", color = Color(0xFF555555), fontSize = 14.sp)
@@ -175,7 +176,7 @@ fun PlaylistDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            PillButton(Glyph.PLAY, "Play", Color(0xFFFA233B), Color(0xFFFF3B54)) {
+                            PillButton(Glyph.PLAY, "Play", AccentStore.currentColor(), Color(0xFFFF3B54)) {
                                 playerVm.playAlbum(sortedTracks, 0,
                                     containerGlobalId = playlistId.takeIf { it.startsWith("pl.") },
                                     containerLibraryId = playlistId.takeIf { it.startsWith("p.") },
@@ -307,7 +308,7 @@ private fun PlaylistSortRow(label: String, selected: Boolean, modifier: Modifier
             Text(label, fontSize = 14.sp, color = Color.White,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 modifier = Modifier.weight(1f))
-            if (selected) Text("✓", fontSize = 15.sp, color = Color(0xFFFA233B))
+            if (selected) Text("✓", fontSize = 15.sp, color = AccentStore.currentColor())
         }
     }
 }
@@ -351,7 +352,7 @@ private fun LazyListScope.trackItems(tracks: List<Song>, playerVm: PlayerViewMod
                     Text(song.artistName, fontSize = 11.sp, color = Color(0xFF666666), maxLines = 1)
                 }
                 if (song.isMusicVideo) {
-                    Box(Modifier.clip(RoundedCornerShape(4.dp)).background(Color(0xFFFA233B)).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                    Box(Modifier.clip(RoundedCornerShape(4.dp)).background(AccentStore.currentColor()).padding(horizontal = 6.dp, vertical = 2.dp)) {
                         Text("MV", fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 } else {

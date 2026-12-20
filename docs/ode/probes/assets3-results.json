@@ -1,0 +1,42 @@
+[
+  {
+    "title": "Hotel California",
+    "adamId": "635770202",
+    "media_lines": [
+      "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-stereo-256\",AUTOSELECT=YES,CHANNELS=\"2\",NAME=\"songEnhanced\"",
+      "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-stereo-256-downmix\",AUTOSELECT=YES,CHANNELS=\"2/-/DOWNMIX\",NAME=\"songEnhanced\"",
+      "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-stereo-256-binaural\",AUTOSELECT=YES,CHANNELS=\"2/-/BINAURAL\",NAME=\"songEnhanced\"",
+      "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-atmos-2768\",AUTOSELECT=YES,CHANNELS=\"16/JOC\",NAME=\"songEnhanced\"",
+      "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-atmos-2448\",AUTOSELECT=YES,CHANNELS=\"16/JOC\",NAME=\"songEnhanced\"",
+      "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-stereo-128-binaural\",AUTOSELECT=YES,CHANNELS=\"2/-/BINAURAL\",NAME=\"songEnhanced\"",
+      "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-stereo-128\",AUTOSELECT=YES,CHANNELS=\"2\",NAME=\"songEnhanced\"",
+      "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-stereo-128-downmix\",AUTOSELECT=YES,CHANNELS=\"2/-/DOWNMIX\",NAME=\"songEnhanced\"",
+      "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-HE-stereo-64-binaural\",AUTOSELECT=YES,CHANNELS=\"2/-/BINAURAL\",NAME=\"songEnhanced\"",
+      "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-HE-stereo-64-downmix\",AUTOSELECT=YES,CHANNELS=\"2/-/DOWNMIX\",NAME=\"songEnhanced\"",
+      "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-HE-stereo-64\",AUTOSELECT=YES,CHANNELS=\"2\",NAME=\"songEnhanced\"",
+      "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=265107,BANDWIDTH=269943,CODECS=\"mp4a.40.2\",STABLE-VARIANT-ID=\"qe6wu99l4\",AUDIO=\"audio-stereo-256\"",
+      "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=262196,BANDWIDTH=268910,CODECS=\"mp4a.40.2\",STABLE-VARIANT-ID=\"zus7s5aqy\",AUDIO=\"audio-stereo-256-downmix\"",
+      "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=262206,BANDWIDTH=270422,CODECS=\"mp4a.40.2\",STABLE-VARIANT-ID=\"n06nv6a0e\",AUDIO=\"audio-stereo-256-binaural\"",
+      "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=770124,BANDWIDTH=771017,CODECS=\"ec-3\",STABLE-VARIANT-ID=\"dslsbw3rg\",AUDIO=\"audio-atmos-2768\"",
+      "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=450124,BANDWIDTH=450722,CODECS=\"ec-3\",STABLE-VARIANT-ID=\"uqykxbgac\",AUDIO=\"audio-atmos-2448\"",
+      "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=132834,BANDWIDTH=138944,CODECS=\"mp4a.40.2\",STABLE-VARIANT-ID=\"6qisw4go9\",AUDIO=\"audio-stereo-128-binaural\"",
+      "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=133889,BANDWIDTH=139302,CODECS=\"mp4a.40.2\",STABLE-VARIANT-ID=\"ft6ysbmgx\",AUDIO=\"audio-stereo-128\"",
+      "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=133872,BANDWIDTH=137303,CODECS=\"mp4a.40.2\",STABLE-VARIANT-ID=\"nk3tepb6s\",AUDIO=\"audio-stereo-128-downmix\"",
+      "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=71942,BANDWIDTH=82581,CODECS=\"mp4a.40.5\",STABLE-VARIANT-ID=\"axufc3g0l\",AUDIO=\"audio-HE-stereo-64-binaural\"",
+      "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=74411,BANDWIDTH=79462,CODECS=\"mp4a.40.5\",STABLE-VARIANT-ID=\"njeo9jdtu\",AUDIO=\"audio-HE-stereo-64-downmix\"",
+      "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=70941,BANDWIDTH=75795,CODECS=\"mp4a.40.5\",STABLE-VARIANT-ID=\"4qvmy8edx\",AUDIO=\"audio-HE-stereo-64\""
+    ]
+  },
+  {
+    "title": "Time",
+    "adamId": "1065973706",
+    "media_lines": [
+      "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-stereo-256\",AUTOSELECT=YES,CHANNELS=\"2\",NAME=\"songEnhanced\"",
+      "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-stereo-128\",AUTOSELECT=YES,CHANNELS=\"2\",NAME=\"songEnhanced\"",
+      "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-HE-stereo-64\",AUTOSELECT=YES,CHANNELS=\"2\",NAME=\"songEnhanced\"",
+      "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=265584,BANDWIDTH=270291,CODECS=\"mp4a.40.2\",STABLE-VARIANT-ID=\"b6vsykwpz\",AUDIO=\"audio-stereo-256\"",
+      "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=133839,BANDWIDTH=138292,CODECS=\"mp4a.40.2\",STABLE-VARIANT-ID=\"aqytpjb8j\",AUDIO=\"audio-stereo-128\"",
+      "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=71420,BANDWIDTH=79740,CODECS=\"mp4a.40.5\",STABLE-VARIANT-ID=\"wy3rojnfu\",AUDIO=\"audio-HE-stereo-64\""
+    ]
+  }
+]

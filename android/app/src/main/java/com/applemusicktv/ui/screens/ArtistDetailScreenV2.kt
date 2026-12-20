@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -90,6 +91,9 @@ fun ArtistDetailScreenV2(
     // loads behind the video and, with nothing focusable, D-pad focus escaped to the nav bar (looked
     // like "focuses on Home"). Grabbing the Play button keeps focus on this page.
     val heroPlayFocus = remember { FocusRequester() }
+    // Pressing Down from the hero controls must land on the FIRST Top Song (top-left), not
+    // whichever column happens to align with the Play button's x (that was landing on column 2).
+    val topSongsFirstFocus = remember { FocusRequester() }
     // Suppress bring-into-view for the hero subtree until the initial programmatic focus has
     // landed: requestFocus() on Play otherwise scrolls the LazyColumn on open (the page visibly
     // jumps/scrolls even though Play is already on screen at the hero's bottom).
@@ -297,9 +301,9 @@ fun ArtistDetailScreenV2(
                     if (state.topSongs.isNotEmpty()) {
                         Spacer(Modifier.height(16.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                            HeroCircle(com.applemusicktv.ui.components.Glyph.SHUFFLE, size = 52, bg = Color(0x33FFFFFF)) { playerVm.playAlbum(state.topSongs.shuffled(), 0) }
-                            HeroCircle(com.applemusicktv.ui.components.Glyph.PLAY, size = 72, bg = AmTokens.Color.Accent, iconSize = 26, focusRequester = heroPlayFocus) { playerVm.playAlbum(state.topSongs, 0) }
-                            HeroCircle(com.applemusicktv.ui.components.Glyph.RADIO, size = 52, bg = Color(0x33FFFFFF)) { vm.playStation { songs -> playerVm.playAlbum(songs, 0) } }
+                            HeroCircle(com.applemusicktv.ui.components.Glyph.SHUFFLE, size = 52, bg = Color(0x33FFFFFF), downFocus = topSongsFirstFocus) { playerVm.playAlbum(state.topSongs.shuffled(), 0) }
+                            HeroCircle(com.applemusicktv.ui.components.Glyph.PLAY, size = 72, bg = AmTokens.Color.Accent, iconSize = 26, focusRequester = heroPlayFocus, downFocus = topSongsFirstFocus) { playerVm.playAlbum(state.topSongs, 0) }
+                            HeroCircle(com.applemusicktv.ui.components.Glyph.RADIO, size = 52, bg = Color(0x33FFFFFF), downFocus = topSongsFirstFocus) { vm.playStation { songs -> playerVm.playAlbum(songs, 0) } }
                         }
                     }
                 }
@@ -323,6 +327,7 @@ fun ArtistDetailScreenV2(
                     artUrl = { it.artworkUrl(96) },
                     onClick = { idx -> playerVm.playAlbum(state.topSongs, idx) },
                     onLongClick = { idx -> menuSong = state.topSongs.getOrNull(idx) },
+                    firstItemFocus = topSongsFirstFocus,
                 )
             }
         }
@@ -575,14 +580,16 @@ private fun HeroPill(glyph: com.applemusicktv.ui.components.Glyph, label: String
 /** Circular hero transport button (Apple iPad artist layout: Shuffle · Play · Station). */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun HeroCircle(glyph: com.applemusicktv.ui.components.Glyph, size: Int, bg: Color, iconSize: Int = 18, focusRequester: FocusRequester? = null, onClick: () -> Unit) {
+private fun HeroCircle(glyph: com.applemusicktv.ui.components.Glyph, size: Int, bg: Color, iconSize: Int = 18, focusRequester: FocusRequester? = null, downFocus: FocusRequester? = null, onClick: () -> Unit) {
     com.applemusicktv.ui.components.AmClickBox(
         onClick = onClick,
         shape = CircleShape,
         containerColor = bg,
         focusedColor = if (bg == AmTokens.Color.Accent) Color(0xFFFF3B54) else Color(0x66FFFFFF),
         focusedScale = 1.12f,
-        modifier = (if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier).size(size.dp),
+        modifier = (if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .then(if (downFocus != null) Modifier.focusProperties { down = downFocus } else Modifier)
+            .size(size.dp),
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             com.applemusicktv.ui.components.Icon(glyph, size = iconSize.dp, color = Color.White)

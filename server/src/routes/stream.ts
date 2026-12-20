@@ -5,6 +5,8 @@ import { spawn } from "child_process";
 import path from "path";
 import fs from "fs";
 import os from "os";
+import { acquireHiro, type HiroQuality } from "../providers/hiro";
+import { getProfile, getActiveProfile, type Profile } from "../profiles";
 
 const stream = new Hono();
 
@@ -18,7 +20,7 @@ fs.mkdirSync(CACHE_DIR, { recursive: true });
 // Position errors. Completed .mp4s are atomically renamed and stay valid, so we
 // keep them: with --watch, wiping the cache on every code edit would be brutal.
 try {
-  const stale = fs.readdirSync(CACHE_DIR).filter((f) => !f.endsWith(".mp4"));
+  const stale = fs.readdirSync(CACHE_DIR).filter((f) => !f.endsWith(".mp4") && !f.endsWith(".flac"));
   for (const f of stale) { try { fs.unlinkSync(path.join(CACHE_DIR, f)); } catch (_) {} }
   if (stale.length > 0) console.log(`[stream] cleared ${stale.length} partial cache file(s) on startup`);
 } catch (_) {}
@@ -46,6 +48,74 @@ function cachePath(songId: string) {
   return path.join(CACHE_DIR, `${songId.replace(/[^a-zA-Z0-9._-]/g, "_")}.mp4`);
 }
 
+// ── Lossless/Atmos via Hiro provider (opt-in, device profiles only) ──
+const LOSSLESS_ENABLED = process.env.LOSSLESS_PLAYBACK === "1";
+
+function codecCachePath(songId: string, quality: HiroQuality) {
+  const suffix = quality === "atmos" ? "atmos" : quality === "hi-res" ? "hires" : "alac";
+  const ext = quality === "atmos" ? "mp4" : "flac";
+  return path.join(CACHE_DIR, `${songId.replace(/[^a-zA-Z0-9._-]/g, "_")}.${suffix}.${ext}`);
+}
+
+function requestedQuality(c: any): HiroQuality | null {
+  const q = (c.req.header("x-amtv-quality") || c.req.query("q") || "").toLowerCase();
+  return q === "atmos" || q === "hi-res" || q === "alac" ? q : null;
+}
+
+function effectiveProfile(c: any): Profile | null {
+  const id = c.req.header("x-amtv-profile") || c.req.query("profile");
+  return getProfile(id);
+}
+
+async function serveAudioFile(c: any, filePath: string, servedCodec: string) {
+  const size = fs.statSync(filePath).size;
+  const rangeHeader = c.req.header("range");
+  const common: Record<string, string> = {
+    "Content-Type": filePath.endsWith(".flac") ? "audio/flac" : "audio/mp4",
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "no-store",
+    "X-Served-Codec": servedCodec,
+  };
+  const file = Bun.file(filePath);
+  if (rangeHeader) {
+    const m = rangeHeader.match(/bytes=(\d*)-(\d*)/);
+    let start = m && m[1] ? parseInt(m[1], 10) : 0;
+    let end = m && m[2] ? parseInt(m[2], 10) : size - 1;
+    if (isNaN(start) || start < 0) start = 0;
+    if (isNaN(end) || end >= size) end = size - 1;
+    if (start > end) {
+      return new Response(null, { status: 416, headers: { ...common, "Content-Range": `bytes */${size}` } });
+    }
+    return new Response(file.slice(start, end + 1), {
+      status: 206,
+      headers: { ...common, "Content-Range": `bytes ${start}-${end}/${size}`, "Content-Length": String(end - start + 1) },
+    });
+  }
+  return new Response(file, { status: 200, headers: { ...common, "Content-Length": String(size) } });
+}
+
+/** Try the Hiro provider; null means fall through to the AAC path. */
+async function tryHiroServe(c: any, songId: string): Promise<Response | null> {
+  if (!LOSSLESS_ENABLED) return null;
+  const q = requestedQuality(c);
+  if (!q) return null;
+  const prof = effectiveProfile(c);
+  if (!prof || prof.type !== "device") return null;
+  const dest = codecCachePath(songId, q);
+  const r = await acquireHiro(songId, q, dest);
+  if (!r) return null;
+  // Ladder-served files can land in the requested quality's cache
+  // slot with a different codec's container (e.g. FLAC content in
+  // the .atmos.mp4 slot). Rename to the served codec's extension.
+  let finalDest = dest;
+  if ((r.servedCodec === "alac" || r.servedCodec === "hi-res") && dest.endsWith(".mp4")) {
+    finalDest = codecCachePath(songId, r.servedCodec === "hi-res" ? "hi-res" : "alac");
+    try { fs.renameSync(dest, finalDest); } catch (_) { finalDest = dest; }
+  }
+  console.log(`[stream] hiro serve ${songId} codec=${r.servedCodec} profile=${prof.label}`);
+  return serveAudioFile(c, finalDest, r.servedCodec);
+}
+
 const CACHE_MAX_BYTES = 500 * 1_048_576; // 500 MB
 
 /**
@@ -56,7 +126,7 @@ const CACHE_MAX_BYTES = 500 * 1_048_576; // 500 MB
 function evictCache() {
   try {
     const files = fs.readdirSync(CACHE_DIR)
-      .filter((f) => f.endsWith(".mp4"))
+      .filter((f) => f.endsWith(".mp4") || f.endsWith(".flac"))
       .map((f) => {
         const p = path.join(CACHE_DIR, f);
         const st = fs.statSync(p);
@@ -480,6 +550,18 @@ stream.get("/prefetch/:songId", async (c) => {
   const out = cachePath(songId);
   if (fs.existsSync(out) && fs.statSync(out).size > 0) return c.json({ ok: true, cached: true });
   if (inFlight_ref.has(songId)) return c.json({ ok: true, inFlight: true });
+  const pq = requestedQuality(c);
+  const pprof = effectiveProfile(c);
+  if (LOSSLESS_ENABLED && pq && pprof?.type === "device") {
+    const dest = codecCachePath(songId, pq);
+    if (fs.existsSync(dest) && fs.statSync(dest).size > 0) {
+      return c.json({ ok: true, cached: true, codec: pq });
+    }
+    acquireHiro(songId, pq, dest)
+      .then((r) => { if (r) evictCache(); })
+      .catch(() => {});
+    return c.json({ ok: true, started: true, codec: pq });
+  }
   // One prefetch at a time, and never alongside a song the user is waiting on.
   // Dropping it is fine: the next song boundary re-requests N+1.
   for (const job of inFlight_ref.values()) {
@@ -504,6 +586,10 @@ stream.get("/:songId", async (c) => {
   if (!mut) return c.json({ error: "Music-User-Token not set" }, 401);
 
   const songId = c.req.param("songId");
+  // Lossless/Atmos via Hiro (device profiles only, opt-in).
+  // Any miss/error falls through to the AAC path below.
+  const hiroResp = await tryHiroServe(c, songId);
+  if (hiroResp) return hiroResp;
 
   try {
     const filePath = await ensureDecrypted(songId, mut);
@@ -514,6 +600,7 @@ stream.get("/:songId", async (c) => {
       "Content-Type": "audio/mp4",
       "Accept-Ranges": "bytes",
       "Cache-Control": "no-store",
+      "X-Served-Codec": "aac",
     };
 
     const file = Bun.file(filePath);

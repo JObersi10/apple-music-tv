@@ -48,6 +48,9 @@ class MusicRepository @Inject constructor(
     private val directBrowse: com.applemusicktv.data.datasource.DirectBrowseSource,
     private val standalonePrefs: com.applemusicktv.data.StandalonePreferences,
     private val directClient: com.applemusicktv.media.AppleDirectClient,
+    private val qualityPrefs: com.applemusicktv.data.AudioQualityPreferences,
+    private val profilePrefs: com.applemusicktv.data.ProfilePreferences,
+    private val nativeHiroProvider: com.applemusicktv.data.NativeHiroProvider,
 ) {
     /**
      * Standalone means *everything* on device — browse, library, search, artwork and
@@ -55,7 +58,10 @@ class MusicRepository @Inject constructor(
      * reachable and standalone is off; the server-down case falls through to the same
      * direct path, which is why it doubles as the offline fallback.
      */
-    private val useProxy get() = serverPrefs.serverReachable && !standalonePrefs.isEnabled()
+    // Data routing follows the raw standalone toggle, not the quality override:
+    // Lossless/Atmos/Hi-Res changes only the audio source (native Hiro -> MUT AAC),
+    // never whether browse/library/search/lyrics talk directly to Apple via MUT.
+    private val useProxy get() = serverPrefs.serverReachable && !standalonePrefs.rawEnabled()
 
     /** Love (1) / Dislike (-1) / clear (0) a song (or album/playlist). Proxy path for now; a
      *  standalone (direct amp-api) mirror is a TODO. Returns false if it couldn't reach the server. */
@@ -316,7 +322,7 @@ class MusicRepository @Inject constructor(
             val fx = directLyrics.footerFor(songId)
             // Standalone has no single "none" signal; treat a completed empty fetch as confirmed-none.
             com.applemusicktv.data.network.LyricsResult(lines, directLyrics.creditsFor(songId),
-                fx?.origin, fx?.maker, fx?.uploader, source = if (lines.isEmpty()) "none" else null)
+                fx?.origin, fx?.maker, fx?.uploader, source = if (lines.isEmpty()) "none" else directLyrics.sourceFor(songId))
         } else runCatching {
             val r = api.getLyrics(songId, only)
             com.applemusicktv.data.network.LyricsResult(r.lines, r.writtenBy, r.origin, r.maker, r.uploader, r.source)
@@ -366,11 +372,24 @@ class MusicRepository @Inject constructor(
     }
 
     // ── Full song stream URL ───────────────────────────────────────────────
+    /**
+     * Quality suffix for proxy song streams: only sent when a
+     * quality toggle is on AND the active profile is a device
+     * profile. MUT profiles (and quality-off) keep the stock
+     * URL, so the legacy AAC path is byte-identical.
+     */
+    private fun qualitySuffix(): String {
+        val q = qualityPrefs.requestedQuality() ?: return ""
+        if (!profilePrefs.isDeviceActive()) return ""
+        val pid = profilePrefs.activeIdValue() ?: return ""
+        return "?q=$q&profile=$pid"
+    }
+
     fun streamUrl(songId: String): String =
-        "${serverPrefs.effectiveBaseUrl()}api/stream/$songId"
+        "${serverPrefs.effectiveBaseUrl()}api/stream/$songId${qualitySuffix()}"
 
     fun prefetchUrl(songId: String): String =
-        "${serverPrefs.effectiveBaseUrl()}api/stream/prefetch/$songId"
+        "${serverPrefs.effectiveBaseUrl()}api/stream/prefetch/$songId${qualitySuffix()}"
 
     fun serverBaseUrl(): String = serverPrefs.effectiveBaseUrl().trimEnd('/')
 
@@ -409,7 +428,7 @@ class MusicRepository @Inject constructor(
         // searching the catalog for its title + artist, then add THAT.
         var song = song
         if (song.id.startsWith("ra.")) {
-            val catId = directClient.searchCatalogSongId(song.title, song.artistName, mutPrefs.getMUT())
+            val catId = directClient.searchCatalogSongId(song.title, song.artistName, mutPrefs.getMUT(), song.durationMs)
                 ?: return Result.failure(IllegalStateException("Couldn't find \"${song.title}\" in the catalog to add"))
             song = song.copy(id = catId)
         }
@@ -495,6 +514,80 @@ class MusicRepository @Inject constructor(
         mutPrefs.setMUT("")
         api.clearMUT()
     }
+
+    // ── Profiles (MUT fallback + device/Hiro playback) ───────
+    suspend fun refreshProfiles(): ProfilesResponse {
+        val r = api.getProfiles()
+        val serverList = r.profiles.map {
+            com.applemusicktv.data.ProfileMirror(
+                id = it.id, label = it.label, type = it.type,
+                email = it.email, storefront = it.storefront, hasMut = it.hasMut,
+            )
+        }
+        // Merge the on-device native account back in: the proxy list knows nothing about
+        // it, and store() would otherwise wipe it on every sync. A server device profile
+        // for the same email wins (dedupe); no native session drops the synthetic entry.
+        val hiro = nativeHiroProvider.hiro
+        val nativeEmail = hiro.loadAccountEmail()
+        val hasNative = hiro.hasSessionCached()
+        val serverHasSameDevice = serverList.any {
+            it.type == "device" && nativeEmail != null && it.email.equals(nativeEmail, ignoreCase = true)
+        }
+        val merged = when {
+            hasNative && !serverHasSameDevice -> serverList.filter { it.id != com.applemusicktv.data.ProfilePreferences.NATIVE_ID } +
+                com.applemusicktv.data.ProfileMirror(
+                    id = com.applemusicktv.data.ProfilePreferences.NATIVE_ID,
+                    label = nativeEmail ?: "Native device",
+                    type = "device",
+                    email = nativeEmail,
+                    storefront = hiro.loadSession()?.storefront,
+                    hasMut = false,
+                )
+            else -> serverList.filter { it.id != com.applemusicktv.data.ProfilePreferences.NATIVE_ID }
+        }
+        val active = r.activeId
+            ?: merged.firstOrNull { it.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID }?.id
+            ?: profilePrefs.activeIdValue()?.takeIf { id -> merged.any { it.id == id } }
+        profilePrefs.store(merged, active)
+        return r
+    }
+
+    suspend fun addMutProfile(label: String, mut: String) {
+        mutPrefs.setMUT(mut)
+        api.addMutProfile(CreateMutProfileBody(label = label, mut = mut))
+        refreshProfiles()
+    }
+
+    suspend fun activateProfile(id: String) {
+        // Native profile is local-only — no server row to activate.
+        if (id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID) {
+            profilePrefs.setActiveLocal(id)
+            return
+        }
+        val r = api.activateProfile(id)
+        val mut = (r["mut"] as? String)?.takeIf { it.isNotBlank() }
+        if (mut != null) mutPrefs.setMUT(mut)
+        refreshProfiles()
+    }
+
+    suspend fun deleteProfile(id: String) {
+        // Deleting the native profile drops the on-device session too, locally only.
+        if (id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID) {
+            nativeHiroProvider.hiro.logout()
+            profilePrefs.removeNativeProfile()
+            return
+        }
+        api.deleteProfile(id)
+        refreshProfiles()
+    }
+
+    suspend fun startDeviceLogin(email: String, password: String, label: String = "") =
+        api.startDeviceLogin(DeviceLoginStartBody(email = email, password = password, label = label))
+
+    suspend fun deviceLoginStatus(jobId: String) = api.deviceLoginStatus(jobId)
+
+    suspend fun submitDeviceLoginCode(jobId: String, code: String) =
+        api.submitDeviceLoginCode(jobId, DeviceLoginCodeBody(code = code))
 
     // ── Mappers ───────────────────────────────────────────────────────────
     fun songFromDto(dto: SongDto) = Song(

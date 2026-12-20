@@ -27,6 +27,7 @@ import com.applemusicktv.ui.components.SectionHeader
 import com.applemusicktv.ui.components.SpotlightHeroCard
 import com.applemusicktv.ui.theme.AmTokens
 import com.applemusicktv.ui.viewmodel.PlayerViewModel
+import com.applemusicktv.data.AccentStore
 
 /**
  * v2 UI-overhaul — Browse ("New") rebuilt on [AmCard]/[SectionHeader] against [AmTokens], the
@@ -233,7 +234,7 @@ private fun VideoRowV2(title: String, videos: List<Song>, playerVm: PlayerViewMo
                         Box(Modifier.width(230.dp).height(129.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF1A1A1A))) {
                             if (v.artworkUrl != null)
                                 AsyncImage(model = v.artworkUrl(480), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                            Box(Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xFFFA233B)).padding(horizontal = 5.dp, vertical = 1.dp)) {
+                            Box(Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(4.dp)).background(AccentStore.currentColor()).padding(horizontal = 5.dp, vertical = 1.dp)) {
                                 Text("MV", fontSize = 9.sp, color = Color.White, fontWeight = FontWeight.Bold)
                             }
                         }

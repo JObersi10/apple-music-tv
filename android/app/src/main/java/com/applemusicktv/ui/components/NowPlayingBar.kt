@@ -57,7 +57,7 @@ fun NowPlayingBar(playerVm: PlayerViewModel, modifier: Modifier = Modifier) {
                 else 0f
 
                 Box(modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFF2A2A2A))) {
-                    Box(modifier = Modifier.fillMaxWidth(progress).fillMaxHeight().background(Color(0xFFFA233B)))
+                    Box(modifier = Modifier.fillMaxWidth(progress).fillMaxHeight().background(com.applemusicktv.data.AccentStore.currentColor()))
                 }
                 Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(formatMs(state.progressMs), fontSize = 9.sp, color = Color(0xFF555555))
@@ -81,7 +81,7 @@ private fun TransportBtn(icon: String, onClick: () -> Unit, isPrimary: Boolean =
         onClick = onClick,
         modifier = Modifier.size(if (isPrimary) 40.dp else 34.dp),
         shape    = RoundedCornerShape(50),
-        containerColor = if (isPrimary) Color(0xFFFA233B) else Color.Transparent,
+        containerColor = if (isPrimary) com.applemusicktv.data.AccentStore.currentColor() else Color.Transparent,
         focusedColor = if (isPrimary) Color(0xFFE01F33) else Color(0xFF2A2A2A),
         focusedScale = 1.15f,
     ) {

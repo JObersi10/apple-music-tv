@@ -1,0 +1,16 @@
+{
+  "adamId": "635770202",
+  "session_before": {
+    "operations": 0,
+    "state": "authenticated",
+    "storefront": "143441-1,31"
+  },
+  "cbcp_key_method": "SAMPLE-AES",
+  "playback_error": "HTTP Error 502: Bad Gateway",
+  "key_error": "HTTP Error 502: Bad Gateway",
+  "session_after": {
+    "operations": 0,
+    "state": "authenticated",
+    "storefront": "143441-1,31"
+  }
+}

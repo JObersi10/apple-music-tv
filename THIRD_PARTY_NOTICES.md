@@ -6,6 +6,24 @@ apply to those components, not to the rest of this project.
 
 ## Adapted code
 
+- **Hiro** — AGPL-3.0-only — https://github.com/SyngUp/Hiro
+  Apple Music store (FairPlay) authentication and lossless/Atmos acquisition
+  (ADI provisioning, SAP signing, store login, subplayback lease, CBCS decrypt).
+  Two uses in this repo: (1) `server/` runs it as a separate Python subprocess
+  sidecar (`server/src/providers/hiro.ts`) — that process boundary is unchanged;
+  (2) the on-device Kotlin port (`android/app/src/main/java/com/applemusicktv/hiro/`,
+  plus `NativeHiro`/`OkHttpHiroHttp`) is a port/transpilation of the Python
+  reference (snapshot kept in `docs/ode/python-reference/`, **not** shipped in the
+  APK). Because (2) is derived code combined into this GPL-3.0 app, treat the
+  ported files as AGPL-3.0 (GPL §13 combining, as with spicy-player below) and
+  make a distribution/source-disclosure decision before redistributing — see
+  `HANDOFF_CLAUDE.md` ("Third-party implementations").
+- **Kotone** — AGPL-3.0-only — https://github.com/SyngUp/Kotone
+  Hiro's SPC/crypto companion library: GuidF1 identity derivation, SPC session
+  key / D-function, TLLV stream build, CKC wrap/unwrap, device-auth fields.
+  Ported to Kotlin in the same `hiro/` package (`GuidF1*`, `SessionKey`,
+  `Tllv`, `Ckc`, `SpcContainer`, `Generator`, `DeviceAuth`, `Fields`,
+  `MovieId`, `PyRandom`). Same licensing posture as Hiro above.
 - **gamdl** — MIT — https://github.com/glomatico/gamdl
   The server-side Apple Music CENC decryption workflow (Widevine license
   acquisition via Apple's `acquireWebPlaybackLicense` endpoint, PSSH

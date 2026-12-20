@@ -49,6 +49,10 @@ import androidx.compose.material3.Text
 fun AppShell(modifier: Modifier = Modifier) {
     val navController = rememberNavController()
     var selectedTab   by remember { mutableStateOf(TopNavTab.ListenNow) }
+    val accentCtx = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    remember { com.applemusicktv.data.AccentStore.init(accentCtx) }
+    var showProfiles by remember { mutableStateOf(false) }
+    if (showProfiles) com.applemusicktv.ui.components.ProfileSwitcherDialog(onDismiss = { showProfiles = false })
     // When we navigate away from the fullscreen video to a pushed screen (Go to Artist), the new
     // screen shows a non-focusable spinner for a beat, so D-pad focus escapes UP to the nav bar and
     // the SAME OK press that opened the artist bleeds a click onto the leftmost tab (Listen Now) →
@@ -84,6 +88,9 @@ fun AppShell(modifier: Modifier = Modifier) {
     // First run: setup owns the whole screen. Nothing behind it is usable until the
     // server and token are configured, so there is no nav bar and nothing to browse.
     val onboardingVm: com.applemusicktv.ui.viewmodel.OnboardingViewModel = hiltViewModel()
+    // Shared native-login state (phone page / DevMenu / switcher all write it) — drives the
+    // accent dot on the nav bar's account icon.
+    val nativeLogin by playerVm.webServer.nativeLoginState.collectAsState()
     var showOnboarding by remember { mutableStateOf(!playerVm.onboardingCompleted()) }
     // "Replay Setup" in Settings resets the pref and fires this — bring setup up right away
     // instead of only on the next launch.
@@ -111,6 +118,13 @@ fun AppShell(modifier: Modifier = Modifier) {
     LaunchedEffect(Unit) {
         playerVm.toasts.collect { msg ->
             android.widget.Toast.makeText(appContext, msg, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+    // QR/phone sign-in request while sitting on Home: jump straight to DevMenu, whose
+    // ViewModel consumes the request and opens the Apple sign-in dialog (relay pairs there).
+    LaunchedEffect(Unit) {
+        playerVm.webServer.signInRequested.collect { requested ->
+            if (requested) navController.navigate(Screen.DevMenu.route) { launchSingleTop = true }
         }
     }
 
@@ -779,6 +793,8 @@ fun AppShell(modifier: Modifier = Modifier) {
                 // Detail routes (album/artist) keep the bar visible even when reached from Now Playing.
                 autoHide = isOnNowPlaying,
                 forceVisible = navRevealed,
+                onAccountClick = { showProfiles = true },
+                accountBadge = nativeLogin.signedIn,
                 onSelect = onSelect@ { tab ->
                     // Swallow a stray click bled onto the nav bar right after a video→pushed-screen
                     // navigation (focus escaped here while the new screen was still loading). Without

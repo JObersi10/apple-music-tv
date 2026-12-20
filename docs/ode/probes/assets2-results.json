@@ -1,0 +1,244 @@
+[
+  {
+    "title": "Hotel California",
+    "adamId": "635770202",
+    "asset_count": 1,
+    "asset_keys": [
+      "fairPlayKeyCertificateUrl",
+      "keyServerUrl",
+      "url",
+      "widevineKeyCertificateUrl"
+    ],
+    "manifest_is_master": true,
+    "variants": [
+      {
+        "bandwidth": 265107,
+        "codecs": "mp4a.40.2",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 262196,
+        "codecs": "mp4a.40.2",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 262206,
+        "codecs": "mp4a.40.2",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 770124,
+        "codecs": "ec-3",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 450124,
+        "codecs": "ec-3",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 132834,
+        "codecs": "mp4a.40.2",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 133889,
+        "codecs": "mp4a.40.2",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 133872,
+        "codecs": "mp4a.40.2",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 71942,
+        "codecs": "mp4a.40.5",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 74411,
+        "codecs": "mp4a.40.5",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 70941,
+        "codecs": "mp4a.40.5",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      }
+    ]
+  },
+  {
+    "title": "Time",
+    "adamId": "1065973706",
+    "asset_count": 1,
+    "asset_keys": [
+      "fairPlayKeyCertificateUrl",
+      "keyServerUrl",
+      "url",
+      "widevineKeyCertificateUrl"
+    ],
+    "manifest_is_master": true,
+    "variants": [
+      {
+        "bandwidth": 265584,
+        "codecs": "mp4a.40.2",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 133839,
+        "codecs": "mp4a.40.2",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 71420,
+        "codecs": "mp4a.40.5",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      }
+    ]
+  },
+  {
+    "title": "Blinding Lights",
+    "adamId": "1488408568",
+    "asset_count": 1,
+    "asset_keys": [
+      "fairPlayKeyCertificateUrl",
+      "keyServerUrl",
+      "url",
+      "widevineKeyCertificateUrl"
+    ],
+    "manifest_is_master": true,
+    "variants": [
+      {
+        "bandwidth": 255768,
+        "codecs": "mp4a.40.2",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 256370,
+        "codecs": "mp4a.40.2",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 257286,
+        "codecs": "mp4a.40.2",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 770146,
+        "codecs": "ec-3",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 450146,
+        "codecs": "ec-3",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 130019,
+        "codecs": "mp4a.40.2",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 130559,
+        "codecs": "mp4a.40.2",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 129885,
+        "codecs": "mp4a.40.2",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 69786,
+        "codecs": "mp4a.40.5",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 69649,
+        "codecs": "mp4a.40.5",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      },
+      {
+        "bandwidth": 69545,
+        "codecs": "mp4a.40.5",
+        "media_key": {
+          "method": "SAMPLE-AES",
+          "scheme": "skd:"
+        }
+      }
+    ]
+  }
+]

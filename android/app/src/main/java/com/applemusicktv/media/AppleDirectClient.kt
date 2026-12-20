@@ -156,7 +156,7 @@ class AppleDirectClient @Inject constructor() {
      *  (uploaded/matched "internet songs"): search the catalog by title + artist and
      *  return the top song whose artist matches, else the top song. Heuristic — used
      *  only after the relationship link is absent. */
-    suspend fun searchCatalogSongId(title: String, artist: String, mut: String): String? =
+    suspend fun searchCatalogSongId(title: String, artist: String, mut: String, durationMs: Long = 0): String? =
         withContext(Dispatchers.IO) {
             try {
                 val bearer = getBearer()
@@ -182,9 +182,15 @@ class AppleDirectClient @Inject constructor() {
                     val st = a.optString("name").lowercase()
                     val artistOk = wantArtist.isEmpty() ||
                         sa.contains(wantArtist) || wantArtist.contains(sa)
-                    val titleOk = st == wantTitle || st.contains(wantTitle) || wantTitle.contains(st)
-                    if (artistOk && titleOk) return@withContext s.getString("id")
-                    if (titleOk && titleMatch == null) titleMatch = s.getString("id")
+                    // Exact title only: a contains-match lets a "Song (Remix)"-style variant
+                    // substitute for the requested recording. Duration (when known) must
+                    // also agree — remixes/remasters rarely match to the second.
+                    val exactTitle = st == wantTitle
+                    val attrDur = a.optLong("durationInMillis", 0)
+                    val durOk = durationMs <= 0 || attrDur <= 0 ||
+                        kotlin.math.abs(attrDur - durationMs) <= 3000
+                    if (artistOk && exactTitle && durOk) return@withContext s.getString("id")
+                    if (exactTitle && durOk && titleMatch == null) titleMatch = s.getString("id")
                 }
                 // No artist+title match: only accept a pure title match, never a blind top hit
                 // (that risks playing a wrong song). Null → caller falls through.

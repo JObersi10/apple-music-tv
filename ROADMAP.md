@@ -23,7 +23,7 @@ from the project notes. Status key:
 - `[ ]` **Controller rumble to bass** — `RumbleController` exists; verify motor detection on real pads,
   tune amplitude follow.
 - `[ ]` **MV player queue D-pad movement** — the music-video player queue isn't navigable by remote yet.
-
+- Accent color picker - Change color accent of the toggles in settings, the colors used in now playing, the playing animation next to now playing on nav bar .etc, sing pill, and the 3 dots page. from the classic apple music red, to the NEW apple music blue. and maybe like violet, spotify green lol
 ## Now Playing & lyrics
 
 - `[ ]` **Fullscreen ambient motion backdrop** — render the album's motion loop (`/api/motion/:songId`,

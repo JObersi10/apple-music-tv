@@ -36,6 +36,7 @@ import com.applemusicktv.data.OnboardingPreferences
 import com.applemusicktv.ui.viewmodel.OnboardingViewModel
 import com.applemusicktv.util.QrCode
 import com.applemusicktv.util.TvDevice
+import com.applemusicktv.data.AccentStore
 
 /**
  * First-run setup. Full screen, no nav bar — a new install has nothing to browse
@@ -181,7 +182,8 @@ private fun StepAccount(vm: OnboardingViewModel, s: com.applemusicktv.ui.viewmod
             Text(
                 "On that page, pick one:\n" +
                     "1. Paste a Music-User-Token (from the AM MUT Extractor app), or\n" +
-                    "2. Type your Apple ID on the phone — Apple’s sign-in opens right here on the TV and fills in as you type, and the TV grabs the token itself.",
+                    "2. Type your Apple ID on the phone — Apple’s sign-in opens right here on the TV and fills in as you type, and the TV grabs the token itself, or\n" +
+                    "3. Sign in natively (below) — lossless directly on this TV, no web login and no PC.",
                 fontSize = 14.sp, color = Color(0xFF888888), lineHeight = 19.sp,
             )
             Spacer(Modifier.height(6.dp))
@@ -201,6 +203,60 @@ private fun StepAccount(vm: OnboardingViewModel, s: com.applemusicktv.ui.viewmod
             // D-pad remote the Apple Music login fields are hard/impossible to fill — the phone token
             // method above is the reliable path. We warn first, then open the in-app WebView.
             OnbButton("Sign in on this TV instead", onClick = { showSignInWarn = true })
+            Spacer(Modifier.height(18.dp))
+            val nativeUrl = s.phoneUrl.trimEnd('/') + "/signin#native"
+            Text("Or sign in natively — lossless on this TV, no PC", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Open this address on your phone and sign in there natively:\n" +
+                    "$nativeUrl\n" +
+                    "Email, password + 2FA happen on the phone; the TV signs itself in — no web login, no PC proxy. " +
+                    "This enables Lossless, Hi-Res and Dolby Atmos. The MUT options above stay as your fallback.",
+                fontSize = 13.sp, color = Color(0xFF888888), lineHeight = 18.sp,
+            )
+                    Spacer(Modifier.height(12.dp))
+                    val deviceUrl = nativeUrl
+                    val deviceMatrix = remember(deviceUrl) { deviceUrl.takeIf { it.isNotBlank() }?.let { com.applemusicktv.util.QrCode.encode(it) } }
+                    if (deviceMatrix != null) {
+                        Box(
+                            Modifier.size(180.dp).background(Color.White, RoundedCornerShape(10.dp)).padding(24.dp),
+                        ) {
+                            Canvas(Modifier.fillMaxSize()) {
+                                val n = deviceMatrix.size
+                                val cell = size.minDimension / n
+                                for (r in 0 until n) for (c in 0 until n) {
+                                    if (!deviceMatrix[r][c]) continue
+                                    drawRect(
+                                        color = Color.Black,
+                                        topLeft = androidx.compose.ui.geometry.Offset(c * cell, r * cell),
+                                        size = androidx.compose.ui.geometry.Size(cell + 0.5f, cell + 0.5f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                when {
+                    s.nativeBusy -> "Signing in on this TV…"
+                    s.nativeSignedIn -> if (s.nativeEmail.isNotEmpty())
+                        "Native session active as ${s.nativeEmail}."
+                    else "Native session active on this TV."
+                    s.nativeNeedsCode -> "Code sent to your trusted devices — enter it on the phone page and tap Sign in again there."
+                    s.nativeStatus.isNotEmpty() -> s.nativeStatus
+                    s.hasDevice -> "Device profile connected."
+                    else -> "Waiting for phone native sign-in…"
+                },
+                fontSize = 13.sp,
+                color = when {
+                    s.nativeSignedIn || s.hasDevice -> Color(0xFF6BCB77)
+                    s.nativeBusy || s.nativeNeedsCode -> Color(0xFFFFB84D)
+                    s.nativeStatus.isNotEmpty() && !s.nativeBusy -> Color(0xFFFF6B6B)
+                    else -> Color(0xFF888888)
+                },
+            )
+            Spacer(Modifier.height(8.dp))
+            OnbButton("I've signed in natively - continue", onClick = { vm.checkDeviceNow() })
             if (showSignInWarn) {
                 androidx.compose.ui.window.Dialog(onDismissRequest = { showSignInWarn = false }) {
                     Column(
@@ -460,7 +516,7 @@ private fun StepTips(onScreenToggle: Boolean, nextFocus: FocusRequester, onSeenA
 @Composable
 private fun TipNavButton(label: String, enabled: Boolean, focusRequester: FocusRequester? = null, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    val bg = when { !enabled -> Color(0xFF141414); focused -> Color(0xFFFA233B); else -> Color(0xFF1C1C1E) }
+    val bg = when { !enabled -> Color(0xFF141414); focused -> AccentStore.currentColor(); else -> Color(0xFF1C1C1E) }
     Box(
         (if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .onFocusChanged { focused = it.isFocused }
@@ -508,7 +564,7 @@ private fun TipMockContent(mock: TipMock, pulse: Float) {
 private fun MockProjector(pulse: Float) {
     androidx.compose.foundation.Canvas(Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(Color.Black)) {
         val blobs = listOf(
-            Triple(0.30f, 0.35f, Color(0xFFFA233B)),
+            Triple(0.30f, 0.35f, AccentStore.currentColor()),
             Triple(0.72f, 0.42f, Color(0xFF6E8BFF)),
             Triple(0.50f, 0.74f, Color(0xFF00C2A8)),
         )
@@ -542,7 +598,7 @@ private fun MockMusicVideo(pulse: Float) {
                 drawPath(p, Color.White.copy(alpha = a))
             }
         }
-        Box(Modifier.align(Alignment.TopStart).padding(18.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xFFFA233B)).padding(horizontal = 6.dp, vertical = 2.dp)) {
+        Box(Modifier.align(Alignment.TopStart).padding(18.dp).clip(RoundedCornerShape(4.dp)).background(AccentStore.currentColor()).padding(horizontal = 6.dp, vertical = 2.dp)) {
             Text("MV", fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.Bold)
         }
     }
@@ -583,7 +639,7 @@ private fun MockRow(highlighted: Boolean, pulse: Float) {
     Row(
         Modifier.fillMaxWidth()
             .background(
-                if (highlighted) Color(0xFFFA233B).copy(alpha = 0.14f + 0.18f * pulse) else Color(0xFF1C1C20),
+                if (highlighted) AccentStore.currentColor().copy(alpha = 0.14f + 0.18f * pulse) else Color(0xFF1C1C20),
                 RoundedCornerShape(7.dp),
             )
             .padding(7.dp),
@@ -618,7 +674,7 @@ private fun MockLyrics(pulse: Float) {
             // The lines/queue toggle — glowing.
             Box(
                 Modifier.size(22.dp)
-                    .background(Color(0xFFFA233B).copy(alpha = 0.25f + 0.35f * pulse), RoundedCornerShape(6.dp)),
+                    .background(AccentStore.currentColor().copy(alpha = 0.25f + 0.35f * pulse), RoundedCornerShape(6.dp)),
                 Alignment.Center,
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -644,7 +700,7 @@ private fun MockScrub(pulse: Float) {
             Box(
                 Modifier.align(Alignment.CenterStart).padding(start = 150.dp)
                     .size(16.dp)
-                    .background(Color(0xFFFA233B).copy(alpha = 0.55f + 0.45f * pulse), RoundedCornerShape(50)),
+                    .background(AccentStore.currentColor().copy(alpha = 0.55f + 0.45f * pulse), RoundedCornerShape(50)),
             )
         }
         Spacer(Modifier.height(12.dp))
@@ -668,7 +724,7 @@ private fun MockDotsMenu(pulse: Float) {
             Row(
                 Modifier.fillMaxWidth()
                     .background(
-                        if (i == 0) Color(0xFFFA233B).copy(alpha = 0.14f + 0.16f * pulse) else Color(0xFF1C1C20),
+                        if (i == 0) AccentStore.currentColor().copy(alpha = 0.14f + 0.16f * pulse) else Color(0xFF1C1C20),
                         RoundedCornerShape(6.dp),
                     )
                     .padding(horizontal = 10.dp, vertical = 7.dp),
@@ -694,7 +750,7 @@ private fun MockLoading(pulse: Float) {
                     style = androidx.compose.ui.graphics.drawscope.Stroke(width = 5f),
                 )
                 drawArc(
-                    color = Color(0xFFFA233B),
+                    color = AccentStore.currentColor(),
                     startAngle = -90f, sweepAngle = 90f + 200f * pulse, useCenter = false,
                     style = androidx.compose.ui.graphics.drawscope.Stroke(
                         width = 5f, cap = androidx.compose.ui.graphics.StrokeCap.Round,
@@ -723,7 +779,7 @@ private fun ProgressDots(current: Int, total: Int) {
             val done = i < current
             val width by androidx.compose.animation.core.animateDpAsState(if (active) 26.dp else 8.dp, androidx.compose.animation.core.tween(300), label = "dotW")
             val color by androidx.compose.animation.animateColorAsState(
-                when { active -> Color(0xFFFA233B); done -> Color(0xFF9A9A9A); else -> Color(0xFF333333) },
+                when { active -> AccentStore.currentColor(); done -> Color(0xFF9A9A9A); else -> Color(0xFF333333) },
                 androidx.compose.animation.core.tween(300), label = "dotC",
             )
             Box(Modifier.height(8.dp).width(width).background(color, RoundedCornerShape(50)))
@@ -752,7 +808,7 @@ private fun RemoteOption(title: String, body: String, selected: Boolean, onClick
         Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(10.dp).clip(RoundedCornerShape(5.dp))
-                    .background(if (selected) Color(0xFFFA233B) else Color(0xFF333333)),
+                    .background(if (selected) AccentStore.currentColor() else Color(0xFF333333)),
             )
             Spacer(Modifier.width(12.dp))
             Column {
@@ -779,7 +835,7 @@ private fun OnbButton(
     val bg = when {
         !enabled -> Color(0xFF161616)
         primary && focused -> Color(0xFFFF3B50)
-        primary -> Color(0xFFFA233B)
+        primary -> AccentStore.currentColor()
         focused -> Color(0xFF2E2E2E)
         else -> Color(0xFF1C1C1E)
     }

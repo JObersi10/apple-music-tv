@@ -307,6 +307,39 @@ data class AuthStatus(
     val hasBearer:  Boolean,
 )
 
+/** Server-side account profile (sanitized: never carries tokens). */
+data class ProfileDto(
+    val id: String,
+    val label: String,
+    val type: String, // "mut" | "device"
+    val email: String? = null,
+    val storefront: String? = null,
+    val hasMut: Boolean = false,
+    val createdAt: Long = 0,
+)
+
+data class ProfilesResponse(
+    val profiles: List<ProfileDto> = emptyList(),
+    val activeId: String? = null,
+)
+
+data class CreateMutProfileBody(val label: String = "", val mut: String)
+
+data class CreateDeviceProfileBody(val label: String = "", val email: String)
+
+data class DeviceLoginStartBody(val email: String, val password: String, val label: String = "")
+
+data class DeviceLoginStartResponse(val jobId: String = "", val state: String = "")
+
+data class DeviceLoginStatusResponse(
+    val jobId: String = "",
+    val state: String = "", // starting|waiting_code|done|failed
+    val exitCode: Int? = null,
+    val outputTail: String = "",
+)
+
+data class DeviceLoginCodeBody(val code: String)
+
 interface ProxyApi {
     // ── Catalog ───────────────────────────────────────────────────────────
     @GET("api/search")
@@ -471,6 +504,34 @@ interface ProxyApi {
     // Developer token for on-TV MusicKit sign-in ("Connect to Apple Music").
     @GET("auth/developer-token")
     suspend fun getDeveloperToken(): Map<String, String>
+
+    // ── Profiles (MUT fallback + device/Hiro playback) ───────
+    @GET("api/profiles")
+    suspend fun getProfiles(): ProfilesResponse
+
+    @POST("api/profiles/mut")
+    suspend fun addMutProfile(@Body body: CreateMutProfileBody): Map<String, Any>
+
+    @POST("api/profiles/device")
+    suspend fun addDeviceProfile(@Body body: CreateDeviceProfileBody): Map<String, Any>
+
+    @POST("api/profiles/device/login")
+    suspend fun startDeviceLogin(@Body body: DeviceLoginStartBody): DeviceLoginStartResponse
+
+    @GET("api/profiles/device/login/{jobId}")
+    suspend fun deviceLoginStatus(@Path("jobId") jobId: String): DeviceLoginStatusResponse
+
+    @POST("api/profiles/device/login/{jobId}/code")
+    suspend fun submitDeviceLoginCode(
+        @Path("jobId") jobId: String,
+        @Body body: DeviceLoginCodeBody,
+    ): Map<String, Any>
+
+    @POST("api/profiles/{id}/activate")
+    suspend fun activateProfile(@Path("id") id: String): Map<String, Any>
+
+    @DELETE("api/profiles/{id}")
+    suspend fun deleteProfile(@Path("id") id: String): Map<String, Any>
 
     @GET("health")
     suspend fun health(): Map<String, Boolean>

@@ -77,9 +77,14 @@ fun DevMenuScreen(
     // tvOS-style split view: a persistent category sidebar on the left, the selected category's
     // settings in a scrolling pane on the right. Categories are focus-to-select (moving the remote
     // onto one shows its pane), like Apple TV Settings.
-    val categories = listOf("Playback", "Lyrics", "Now Playing", "Audio & Sync", "System", "Developer", "Logs")
+    val categories = listOf("Playback", "Lyrics", "Now Playing", "Audio", "System", "Developer", "Logs")
     var selectedCat by rememberSaveable { mutableStateOf(0) }
     if (selectedCat > categories.lastIndex) selectedCat = categories.lastIndex
+    // The sign-in dialog only exists inside the Developer category branch — jump there
+    // when a phone QR/sign-in request arrives, or the consumed request evaporates.
+    LaunchedEffect(state.openSignIn) {
+        if (state.openSignIn) selectedCat = categories.indexOf("Developer")
+    }
 
     Box(modifier.fillMaxSize().background(Color(0xFF0A0A0A))) {
       Row(Modifier.fillMaxSize()) {
@@ -139,61 +144,13 @@ fun DevMenuScreen(
                     onInc = { if (state.advanced) playerVm.cycleAutoMixPointAll() else playerVm.cycleAutoMixPoint() },
                 )
             }
-            SectionLabel("Vocals & Audio")
-            Toggle(
-                label = "Apple Music Sing (Experimental)", on = pstate.singEnabled,
-                sub = if (pstate.singEnabled) "Lowers centre-channel vocals (karaoke-style)" else "Dim lead vocals — centre-band attenuation, not true stem separation",
-                onToggle = { playerVm.toggleSing() },
-            )
-            if (pstate.singEnabled) Toggle(
-                label = "Sing only on vocals", on = pstate.singLyricGated,
-                sub = if (pstate.singLyricGated) "Follows the synced lyrics — vocals dim only while a line is being sung, instrumentals stay full"
-                      else "Dim vocals for the whole track (needs synced lyrics to gate by line)",
-                onToggle = { playerVm.toggleSingLyricGated() },
-            )
-            SectionLabel("Playback")
-            var playReporting by remember { mutableStateOf(playerVm.playReportingEnabled()) }
-            Toggle(
-                label = "Report plays to Apple",
-                on = playReporting,
-                sub = if (playReporting) "Plays are recorded in your Apple Music listening history" else "Off — nothing is reported to Apple",
-                onToggle = { playReporting = !playReporting; playerVm.setPlayReporting(playReporting) },
-            )
-            Toggle(
-                label = "Volume leveling", on = pstate.volumeLeveling,
-                sub = if (pstate.volumeLeveling) "Even out loudness across tracks" else "Play each track at its own level",
-                onToggle = { playerVm.toggleVolumeLeveling() },
-            )
-            Toggle(
-                label = "Prefetch next songs", on = pstate.prefetchEnabled,
-                sub = if (pstate.prefetchEnabled) "Warm up the next tracks in the background (artwork, lyrics, decrypt) so they start instantly"
-                      else "No background warm-up — each track loads when it starts",
-                onToggle = { playerVm.togglePrefetch() },
-            )
-            SectionLabel("Guest")
-            val guestEnabled by vm.guestPrefs.enabled.collectAsState()
-            val guestCornerQr by vm.guestPrefs.cornerQr.collectAsState()
-            Toggle(
-                label = "Guest Queue", on = guestEnabled,
-                sub = if (guestEnabled) "On — open \"Guest Queue\" in the Now Playing ⋯ menu to show the QR and set what guests may do"
-                      else "Let phones scan a QR to search and add songs to the queue",
-                onToggle = { vm.guestPrefs.setEnabled(!guestEnabled) },
-            )
-            if (guestEnabled) Toggle(
-                label = "Guest QR on Now Playing", on = guestCornerQr,
-                sub = if (guestCornerQr) "Show a small QR in the corner while guests are allowed in"
-                      else "Hidden — guests join from the ⋯ menu QR only",
-                onToggle = { vm.guestPrefs.setCornerQr(!guestCornerQr) },
-            )
-            if (state.advanced) {
-            SectionLabel("Advanced Mixing")
             Stepper(
                 label = "Crossfade", value = "%.1fs".format(state.crossfadeMs / 1000f),
-                sub = "Overlap the end of one song into the next",
+                sub = "Overlap the end of one song into the next (used when AutoMix is off)",
                 onDec = { vm.setCrossfade(state.crossfadeMs - 500) },
                 onInc = { vm.setCrossfade(state.crossfadeMs + 500) },
             )
-            if (pstate.autoMixEnabled) {
+            if (state.advanced && pstate.autoMixEnabled) {
                 Stepper(
                     label = "AutoMix Intensity", value = "±${(pstate.autoMixMaxStretch * 100).toInt()}%",
                     sub = "How far the next track is sped/slowed to beat-match",
@@ -212,6 +169,36 @@ fun DevMenuScreen(
                     onInc = { playerVm.cycleAutoMixTransition(up = true) },
                 )
             }
+            SectionLabel("Startup")
+            Toggle(
+                label = "Prefetch next songs", on = pstate.prefetchEnabled,
+                sub = if (pstate.prefetchEnabled) "Warm up the next tracks in the background (artwork, lyrics, decrypt) so they start instantly"
+                      else "No background warm-up — each track loads when it starts",
+                onToggle = { playerVm.togglePrefetch() },
+            )
+            var playReporting by remember { mutableStateOf(playerVm.playReportingEnabled()) }
+            Toggle(
+                label = "Report plays to Apple",
+                on = playReporting,
+                sub = if (playReporting) "Plays are recorded in your Apple Music listening history" else "Off — nothing is reported to Apple",
+                onToggle = { playReporting = !playReporting; playerVm.setPlayReporting(playReporting) },
+            )
+            SectionLabel("Guest")
+            val guestEnabled by vm.guestPrefs.enabled.collectAsState()
+            val guestCornerQr by vm.guestPrefs.cornerQr.collectAsState()
+            Toggle(
+                label = "Guest Queue", on = guestEnabled,
+                sub = if (guestEnabled) "On — open \"Guest Queue\" in the Now Playing ⋯ menu to show the QR and set what guests may do"
+                      else "Let phones scan a QR to search and add songs to the queue",
+                onToggle = { vm.guestPrefs.setEnabled(!guestEnabled) },
+            )
+            if (guestEnabled) Toggle(
+                label = "Guest QR on Now Playing", on = guestCornerQr,
+                sub = if (guestCornerQr) "Show a small QR in the corner while guests are allowed in"
+                      else "Hidden — guests join from the ⋯ menu QR only",
+                onToggle = { vm.guestPrefs.setCornerQr(!guestCornerQr) },
+            )
+            if (state.advanced) {
             SectionLabel("Power")
             Toggle(
                 label = "Background play", on = pstate.backgroundPlayEnabled,
@@ -389,13 +376,36 @@ fun DevMenuScreen(
                 onInc = { stepRemote(1) },
             )
             Toggle(
-                label = "Standalone playback", on = state.standaloneOn,
-                sub = if (state.standaloneOn) "Decode on this device — no PC required" else "Stream through the PC server",
+                label = "PC proxy server", on = !state.standaloneOn,
+                sub = when {
+                    state.standaloneOverridden ->
+                        "Off — Lossless/Atmos acquire on-device first (fallback: MUT AAC). Turn on to stream through the PC server"
+                    !state.standaloneOn -> "Stream playback through the PC server (slower cold start)"
+                    else -> "Off — play on this device, no PC needed (AAC; lossless from the on-device cache)"
+                },
                 onToggle = { vm.toggleStandalone() },
             )
           }
 
-          if (cat == "Audio & Sync") {
+          if (cat == "Audio") {
+            SectionLabel("Sound")
+            Toggle(
+                label = "Apple Music Sing (Experimental)", on = pstate.singEnabled,
+                sub = if (pstate.singEnabled) "Lowers centre-channel vocals (karaoke-style)" else "Dim lead vocals — centre-band attenuation, not true stem separation",
+                onToggle = { playerVm.toggleSing() },
+            )
+            if (pstate.singEnabled) Toggle(
+                label = "Sing only on vocals", on = pstate.singLyricGated,
+                sub = if (pstate.singLyricGated) "Follows the synced lyrics — vocals dim only while a line is being sung, instrumentals stay full"
+                      else "Dim vocals for the whole track (needs synced lyrics to gate by line)",
+                onToggle = { playerVm.toggleSingLyricGated() },
+            )
+            Toggle(
+                label = "Volume leveling", on = pstate.volumeLeveling,
+                sub = if (pstate.volumeLeveling) "Even out loudness across tracks" else "Play each track at its own level",
+                onToggle = { playerVm.toggleVolumeLeveling() },
+            )
+            SectionLabel("Sync, Haptics & Timing")
             // One delay drives both the beat visuals and the lyric clock. A ~200 ms display baseline is
             // built in (so this normally reads 0); Automatic adds a Bluetooth estimate on top when a BT
             // output is live. "Extra" is your own nudge on top of all that.
@@ -458,7 +468,18 @@ fun DevMenuScreen(
                 SectionLabel("Account")
                 StatusChip("Bearer token", state.hasBearer, if (!state.hasBearer) "Refresh to scrape" else "Active")
                 StatusChip("Music-User-Token", state.hasMUT, state.mutSetAt?.let { "Set $it" } ?: if (!state.hasMUT) "Set via phone web server" else "Active")
-                StatusChip("Server", state.serverOk, if (state.serverOk) "Reachable" else "Unreachable — standalone")
+                // "Unreachable" only when the proxy is actually intended (PC configured +
+                // standalone off). Proxy-off is the normal standalone mode, shown neutrally.
+                val proxyIntended = !state.standaloneOn && state.pcServerIp.isNotBlank()
+                StatusChip(
+                    "Server",
+                    state.serverOk || !proxyIntended,
+                    when {
+                        state.serverOk -> "Reachable"
+                        proxyIntended -> "Unreachable — standalone"
+                        else -> "Standalone (proxy off)"
+                    },
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // Sign in via an in-app Apple Music browser window — captures the token, no paste.
                     ActionBtn("Sign In", Color(0xFF1A2233), small = true) { showSignIn = true }
@@ -514,7 +535,7 @@ fun DevMenuScreen(
                                 BasicTextField(
                                     value = pcIpDraft, onValueChange = { pcIpDraft = it }, singleLine = true,
                                     textStyle = TextStyle(color = Color.White, fontSize = 13.sp, fontFamily = FontFamily.Monospace),
-                                    cursorBrush = SolidColor(Color(0xFFFA233B)),
+                                    cursorBrush = SolidColor(com.applemusicktv.data.AccentStore.currentColor()),
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                     keyboardActions = KeyboardActions(onDone = { vm.setPcServerIp(pcIpDraft); pcIpEditing = false; hideIme(); vm.recheckServer(playerVm, onDone = onDataRefresh) }),
                                     modifier = Modifier.fillMaxWidth().focusRequester(pcIpFocus),
@@ -553,6 +574,69 @@ fun DevMenuScreen(
                 Spacer(Modifier.height(20.dp))
           }
 
+          if (cat == "Audio") {
+            SectionLabel("Quality")
+            Toggle(
+                label = "Lossless (ALAC)", on = state.losslessOn,
+                sub = if (state.losslessOn) "Acquire ALAC on-device with the native session (fallback: MUT AAC)" else "Off — standard AAC streaming",
+                onToggle = { vm.toggleLossless() }, enabled = state.activeProfileKind == "device" || state.nativeHiroSignedIn,
+            )
+            Toggle(
+                label = "Hi-Res lossless", on = state.hiResOn,
+                sub = if (state.hiResOn) "Prefer hi-res ALAC renditions when the track offers them" else "Off — cap at CD-quality ALAC",
+                onToggle = { vm.toggleHiRes() }, enabled = state.activeProfileKind == "device" || state.nativeHiroSignedIn,
+            )
+            Toggle(
+                label = "Dolby Atmos", on = state.atmosOn,
+                sub = if (state.atmosOn) "Prefer Atmos renditions, acquired on-device (fallback: lossless/AAC)" else "Off — no Atmos renditions requested",
+                onToggle = { vm.toggleAtmos() }, enabled = state.activeProfileKind == "device" || state.nativeHiroSignedIn,
+            )
+            Toggle(
+                label = "Load highest quality first", on = state.loadBestFirstOn,
+                sub = if (state.loadBestFirstOn) "On — track start waits until the lossless file is ready (up to 60s)" else "Off — wait 5s for lossless at track start, else AAC",
+                onToggle = { vm.toggleLoadBestFirst() }, enabled = state.activeProfileKind == "device" || state.nativeHiroSignedIn,
+            )
+            Toggle(
+                label = "Atmos passthrough", on = state.atmosPassthroughOn,
+                sub = if (state.atmosPassthroughOn) "On — bitstream to AVR (beat/tempo processing off; applies on restart)" else "Off — decode Atmos to PCM through the beat/tempo chain",
+                onToggle = { vm.toggleAtmosPassthrough() }, enabled = state.activeProfileKind == "device" || state.nativeHiroSignedIn,
+            )
+            Stepper(
+                label = "Accent color", value = state.accentLabel,
+                sub = "Toggles, Now Playing and the nav-bar animation",
+                onDec = { vm.cycleAccent(-1) }, onInc = { vm.cycleAccent(1) },
+            )
+            SectionLabel("Native lossless (on-device)")
+            // Sign-in itself lives on the phone user page only — nothing is typed on the TV.
+            val nativeUrl = state.webServerUrl.trimEnd('/') + "/signin#native"
+            when {
+                state.nativeHiroBusy -> Text(
+                    "Signing in on this TV… if Apple sends a code, it appears on the phone page.",
+                    fontSize = 12.sp, color = Color(0xFFAAAAAA))
+                state.nativeHiroSignedIn -> Text(
+                    state.nativeHiroStatus.ifEmpty {
+                        if (state.nativeHiroEmail.isNotEmpty())
+                            "Signed in natively as ${state.nativeHiroEmail}. Lossless/Atmos acquire here; fallback is MUT AAC."
+                        else
+                            "Signed in natively on this TV. Lossless/Atmos acquire here; fallback is MUT AAC."
+                    },
+                    fontSize = 12.sp, color = com.applemusicktv.data.AccentStore.currentColor())
+                state.nativeHiroNeedsCode -> Text(
+                    "Apple sent a code to your trusted devices — enter it on the phone page and tap Sign in again there:\n$nativeUrl",
+                    fontSize = 12.sp, color = Color(0xFFAAAAAA))
+                else -> Text(
+                    "Sign in from your phone (email, password + 2FA all happen there):\n$nativeUrl\n" +
+                        "Then lossless/Atmos acquire on this TV with no PC. Fallback is MUT AAC.",
+                    fontSize = 12.sp, color = Color(0xFF777777))
+            }
+            if (!state.nativeHiroBusy && !state.nativeHiroSignedIn && !state.nativeHiroNeedsCode &&
+                state.nativeHiroStatus.isNotEmpty()) {
+                Text(state.nativeHiroStatus, fontSize = 12.sp, color = Color(0xFFFF6B6B))
+            }
+            Text("Quality tiers need a native session or a device profile active. " +
+                "MUT-only profiles and quality-off always use the classic AAC path.",
+                fontSize = 12.sp, color = Color(0xFF777777))
+          }
           if (cat == "Logs") {
                 // Dedicated Logs pane — the full app + network log, remote-friendly (one scroll area).
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -783,7 +867,7 @@ private fun UpdatesSection(initialUpdate: UpdateInfo? = null) {
                     Text("Downloading… ${(progress * 100).toInt()}%", fontSize = 12.sp, color = Color.White)
                     Box(Modifier.fillMaxWidth().height(6.dp).background(Color(0xFF2A2A2C), RoundedCornerShape(50))) {
                         Box(Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).height(6.dp)
-                            .background(Color(0xFFFA233B), RoundedCornerShape(50)))
+                            .background(com.applemusicktv.data.AccentStore.currentColor(), RoundedCornerShape(50)))
                     }
                 }
             }
@@ -806,6 +890,7 @@ internal fun orbSpeedLabel(f: Float): String = when {
 }
 
 internal fun cacheLabel(bytes: Long): String = when {
+    bytes == Long.MAX_VALUE -> "Unlimited"
     bytes <= 0L -> "Off"
     // OPTIONS uses 1000*MB / 2000*MB (MB = 1024²), so label those as 1 GB / 2 GB.
     bytes >= 1000L * 1024 * 1024 -> "${bytes / (1000L * 1024 * 1024)} GB"
@@ -832,7 +917,7 @@ private fun Stepper(label: String, value: String, sub: String, onDec: () -> Unit
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             StepBtn("−", onDec)
-            Text(value, fontSize = 15.sp, color = Color(0xFFFA233B), fontFamily = FontFamily.Monospace,
+            Text(value, fontSize = 15.sp, color = com.applemusicktv.data.AccentStore.currentColor(), fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.SemiBold, modifier = Modifier.widthIn(min = 70.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             StepBtn("+", onInc)
         }
@@ -845,7 +930,7 @@ private fun StepBtn(sym: String, onClick: () -> Unit) {
         onClick = onClick,
         shape = RoundedCornerShape(8.dp),
         containerColor = Color(0xFF2A2A2C),
-        focusedColor = Color(0xFFFA233B),
+        focusedColor = com.applemusicktv.data.AccentStore.currentColor(),
         focusedScale = 1.12f,
         modifier = Modifier.size(38.dp),
     ) {
@@ -874,7 +959,7 @@ private fun Toggle(label: String, on: Boolean, sub: String, enabled: Boolean = t
             }
             Box(
                 Modifier.width(56.dp).height(30.dp)
-                    .background(if (on) Color(0xFFFA233B) else Color(0xFF3A3A3C), RoundedCornerShape(50)),
+                    .background(if (on) com.applemusicktv.data.AccentStore.currentColor() else Color(0xFF3A3A3C), RoundedCornerShape(50)),
                 contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart,
             ) {
                 Box(Modifier.padding(3.dp).size(24.dp).background(Color.White, RoundedCornerShape(50)))
@@ -914,7 +999,7 @@ private fun SectionLabel(text: String) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(Modifier.width(3.dp).height(14.dp).background(Color(0xFFFA233B), RoundedCornerShape(50)))
+        Box(Modifier.width(3.dp).height(14.dp).background(com.applemusicktv.data.AccentStore.currentColor(), RoundedCornerShape(50)))
         Text(text.uppercase(), fontSize = 11.sp, color = Color(0xFF9A9A9A),
             fontWeight = FontWeight.Bold, letterSpacing = 1.6.sp)
     }

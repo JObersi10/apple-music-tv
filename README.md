@@ -89,6 +89,16 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) to build it, [PRIVACY.md](PRIVACY.md) for
 
 ---
 
+## Star History
+
+<a href="https://www.star-history.com/?repos=jobersi10%2Fapple-music-tv&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=jobersi10/apple-music-tv&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=jobersi10/apple-music-tv&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=jobersi10/apple-music-tv&type=date&legend=top-left" />
+ </picture>
+</a>
+
 ## Credits
 
 The Apple Music decryption workflow was adapted from [gamdl](https://github.com/glomatico/gamdl) (MIT) and relies on [pywidevine](https://github.com/devine-dl/pywidevine) (GPL-3.0).

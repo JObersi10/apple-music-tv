@@ -4,7 +4,8 @@
   "scripts": {
     "dev": "bun run --watch src/index.ts",
     "start": "bun run --watch src/index.ts",
-    "start:once": "bun run src/index.ts"
+    "start:once": "bun run src/index.ts",
+    "start:standalone": "LOSSLESS_PLAYBACK=1 bun run src/index.ts"
   },
   "dependencies": {
     "@syncfm/applemusic-api": "latest",

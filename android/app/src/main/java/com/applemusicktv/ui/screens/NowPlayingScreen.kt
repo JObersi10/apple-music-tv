@@ -103,6 +103,7 @@ import com.applemusicktv.ui.viewmodel.NowPlayingBackground
 import com.applemusicktv.ui.viewmodel.PlayerViewModel
 import com.applemusicktv.data.GuestLevel
 import com.applemusicktv.ui.components.Glyph
+import com.applemusicktv.ui.components.BadgeImage
 import com.applemusicktv.util.QrCode
 import com.applemusicktv.ui.components.AmClickBox
 import androidx.compose.foundation.clickable
@@ -270,7 +271,7 @@ fun NowPlayingScreen(
             animationSpec = tween(600), label = "guestQrAlpha",
         )
         if ((guestOn || qrAlpha > 0.01f) && guestToken.isNotBlank()) {
-            val accent = rememberArtworkPalette(song.artworkUrl(256), seed = song.id).firstOrNull() ?: Color(0xFFFA233B)
+            val accent = rememberArtworkPalette(song.artworkUrl(256), seed = song.id).firstOrNull() ?: com.applemusicktv.data.AccentStore.currentColor()
             GuestCornerQr(
                     url = "${playerVm.guestServerUrl()}/guest?t=$guestToken",
                     accent = accent,
@@ -455,7 +456,7 @@ fun NowPlayingScreen(
                     Row(
                         modifier = Modifier.padding(bottom = 10.dp)
                             .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFFFA233B))
+                            .background(com.applemusicktv.data.AccentStore.currentColor())
                             .padding(horizontal = 9.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -464,6 +465,12 @@ fun NowPlayingScreen(
                         Text("LIVE", color = Color.White, fontSize = 11.sp,
                             fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                     }
+                        if (state.servedCodec.isNotEmpty()) {
+                            Text(state.servedCodec.uppercase(), color = Color.White, fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp,
+                                modifier = Modifier.padding(bottom = 10.dp).clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0xFF2C2C2E)).padding(horizontal = 9.dp, vertical = 3.dp))
+                        }
                 }
                 Box {
                 Box(
@@ -617,7 +624,7 @@ fun NowPlayingScreen(
                 // collapse against the idle chrome fade. Artist sits directly under the title.
                 // Artist name is display-only (UNSELECTABLE) — no focus, no click. "Go to Artist"
                 // lives in the ⋯ menu, so the name doesn't need to be a D-pad target.
-                MarqueeText(shownNpSong.artistName, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color(0xFFFA233B),
+                MarqueeText(shownNpSong.artistName, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = com.applemusicktv.data.AccentStore.currentColor(),
                     scroll = false,
                     modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = npContentFade.value })
                 LaunchedEffect(song.id) {
@@ -789,6 +796,31 @@ fun NowPlayingScreen(
                         playFocus = playFocus,
                         player = playerVm.player,
                     )
+                }
+                // Detected-quality badge (Apple's own logos): centred between the progress
+                // block and the nav bar, auto-selected from the playing format. Kept OUTSIDE
+                // the collapsing column above so chrome animations can't scale it.
+                val badgeGlyph = when (state.servedCodec) {
+                    "Atmos", "Dolby" -> Glyph.DOLBY_ATMOS
+                    "Lossless" -> Glyph.LOSSLESS_LOGO
+                    "Hi-Res" -> Glyph.HIRES_BADGE
+                    else -> null
+                }
+                if (badgeGlyph != null && chromeAlpha > 0.05f) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .graphicsLayer {
+                                alpha = chromeAlpha
+                                // Pop like the transport buttons: ride the same chrome spring
+                                // (scale tracks chromeAlpha incl. its overshoot, clamped sane).
+                                val s = (0.85f + 0.15f * chromeAlpha).coerceIn(0.85f, 1.15f)
+                                scaleX = s; scaleY = s
+                            }
+                            .padding(top = 3.dp),
+                        Arrangement.Center,
+                    ) {
+                        BadgeImage(badgeGlyph, height = 15.dp, color = Color.White.copy(alpha = 0.92f))
+                    }
                 }
                 // Smaller bottom spacer than the top one → the whole block sits just below centre.
                 Spacer(Modifier.weight(1f))
@@ -1073,7 +1105,7 @@ private fun BoxScope.NextUpToast(progressState: androidx.compose.runtime.State<L
             .background(Color(0xE6161616), RoundedCornerShape(10.dp))
             .padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
-        Text("NEXT", style = TextStyle(fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFA233B), letterSpacing = 1.5.sp))
+        Text("NEXT", style = TextStyle(fontSize = 9.sp, fontWeight = FontWeight.Bold, color = com.applemusicktv.data.AccentStore.currentColor(), letterSpacing = 1.5.sp))
         Text(title, maxLines = 1, style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White))
     }
 }
@@ -1356,7 +1388,7 @@ private fun SingAmountSlider(
             .clip(RoundedCornerShape(18.dp))
             // Resting base is DARK (like the other transport controls); the focus highlight is an
             // OVERLAY drawn LAST so it reads over the fill at any level.
-            .background(if (editing) Color(0x66FA233B) else Color(0x40000000))
+            .background(if (editing) com.applemusicktv.data.AccentStore.currentColor().copy(alpha=0.40f) else Color(0x40000000))
             .onSizeChanged { boxH = it.height.coerceAtLeast(1) }
             // Touch: tap or drag anywhere on the pill sets the amount by vertical position
             // (top = 100%, bottom = 0%). Lets phones/touch devices use it at all.
@@ -1375,7 +1407,7 @@ private fun SingAmountSlider(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .fillMaxHeight((value * 100).toInt().coerceIn(0, 100) / 100f)
                 .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 18.dp, bottomEnd = 18.dp))
-                .background(if (editing) Color(0xFFFF5C6E) else if (highlighted) Color(0xFFFF5269) else Color(0xFFFA233B)),
+                .background(if (editing) Color(0xFFFF5C6E) else if (highlighted) Color(0xFFFF5269) else com.applemusicktv.data.AccentStore.currentColor()),
         )
         // Mic glyph (top) + percent (bottom) drawn ON TOP of the fill.
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1391,8 +1423,8 @@ private fun SingAmountSlider(
         if (highlighted || editing) {
             Box(Modifier.matchParentSize().clip(RoundedCornerShape(18.dp))
                 // Match the seek bar's gentle white wash so focus is visible without bleaching the pill.
-                .background(if (editing) Color(0x40FA233B) else Color.White.copy(alpha = 0.22f))
-                .border(1.dp, if (editing) Color(0xFFFA233B) else Color.White.copy(alpha = 0.72f), RoundedCornerShape(18.dp)))
+                .background(if (editing) com.applemusicktv.data.AccentStore.currentColor().copy(alpha=0.25f) else Color.White.copy(alpha = 0.22f))
+                .border(1.dp, if (editing) com.applemusicktv.data.AccentStore.currentColor() else Color.White.copy(alpha = 0.72f), RoundedCornerShape(18.dp)))
         }
     }
 }
@@ -1464,7 +1496,7 @@ private fun PlayerProgressBar(
     ) {
         Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
             Box(modifier = Modifier.fillMaxWidth().height(barHeight).clip(RoundedCornerShape(3.dp)).background(Color(0x44FFFFFF))) {
-                Box(modifier = Modifier.fillMaxWidth(progress).fillMaxHeight().background(Color(0xFFFA233B)))
+                Box(modifier = Modifier.fillMaxWidth(progress).fillMaxHeight().background(com.applemusicktv.data.AccentStore.currentColor()))
                 if (seekBarFocused) {
                     Box(modifier = Modifier.fillMaxWidth(scrubProgress).fillMaxHeight().background(Color.White.copy(alpha = 0.35f)))
                 }
@@ -3058,7 +3090,7 @@ private fun QueuePanel(
             // below the whole main queue. Main-queue rows follow below.
             if (userQueue.isNotEmpty()) {
                 item {
-                    Text("Guest Queue", fontSize = 10.sp, color = Color(0xFFFA233B), fontWeight = FontWeight.SemiBold,
+                    Text("Guest Queue", fontSize = 10.sp, color = com.applemusicktv.data.AccentStore.currentColor(), fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                 }
                 items(userQueue.size, key = { "uq_${userQueue[it].id}_$it" }) { idx ->
@@ -3066,7 +3098,7 @@ private fun QueuePanel(
                     com.applemusicktv.ui.components.AmClickBox(
                         onClick = { onSelectUserQueue(idx) },
                         shape = RoundedCornerShape(6.dp),
-                        containerColor = Color(0x15FA233B), focusedColor = Color(0x25FA233B),
+                        containerColor = com.applemusicktv.data.AccentStore.currentColor().copy(alpha=0.08f), focusedColor = com.applemusicktv.data.AccentStore.currentColor().copy(alpha=0.15f),
                         focusedScale = 1.02f,
                         modifier = Modifier.fillMaxWidth().let { m ->
                             if (leftFocus != null) m.focusProperties { left = leftFocus } else m
@@ -3151,8 +3183,8 @@ private fun QueuePanel(
                     },
                     onLongClick = { pickupHeld = true; movingIndex = idx },
                     shape = RoundedCornerShape(6.dp),
-                    containerColor = when { isMoving -> Color(0x44FA233B); isCurrent -> Color(0x26FFFFFF); else -> Color.Transparent },
-                    focusedColor = if (isMoving) Color(0x55FA233B) else Color(0x33FFFFFF),
+                    containerColor = when { isMoving -> com.applemusicktv.data.AccentStore.currentColor().copy(alpha=0.27f); isCurrent -> Color(0x26FFFFFF); else -> Color.Transparent },
+                    focusedColor = if (isMoving) com.applemusicktv.data.AccentStore.currentColor().copy(alpha=0.33f) else Color(0x33FFFFFF),
                     focusedScale = 1.02f,
                     modifier = Modifier.fillMaxWidth().then(movingMod).let { m ->
                         if (leftFocus != null) m.focusProperties { left = leftFocus } else m
@@ -3179,11 +3211,11 @@ private fun QueueRow(song: com.applemusicktv.data.model.Song, trailing: String, 
     ) {
         Box(
             Modifier.size(46.dp).clip(RoundedCornerShape(8.dp))
-                .background(if (moving) Color(0x33FA233B) else Color(0x1AFFFFFF)),
+                .background(if (moving) com.applemusicktv.data.AccentStore.currentColor().copy(alpha=0.20f) else Color(0x1AFFFFFF)),
             contentAlignment = Alignment.Center,
         ) {
             if (moving) {
-                Text("⠿", fontSize = 18.sp, color = Color(0xFFFA233B))
+                Text("⠿", fontSize = 18.sp, color = com.applemusicktv.data.AccentStore.currentColor())
             } else {
                 AsyncImage(
                     model = song.artworkUrl(96),
@@ -3193,7 +3225,7 @@ private fun QueueRow(song: com.applemusicktv.data.model.Song, trailing: String, 
                 )
                 if (guest) Box(
                     Modifier.align(Alignment.TopStart).padding(3.dp).size(7.dp)
-                        .clip(RoundedCornerShape(4.dp)).background(Color(0xFFFA233B)),
+                        .clip(RoundedCornerShape(4.dp)).background(com.applemusicktv.data.AccentStore.currentColor()),
                 )
             }
         }
@@ -3319,7 +3351,7 @@ private fun NpMenuItem(
             }
             Text(label, fontSize = 13.5.sp, color = Color.White, modifier = Modifier.weight(1f))
             if (checked) com.applemusicktv.ui.components.Icon(
-                com.applemusicktv.ui.components.Glyph.CHECK, size = 14.dp, color = Color(0xFFFA233B))
+                com.applemusicktv.ui.components.Glyph.CHECK, size = 14.dp, color = com.applemusicktv.data.AccentStore.currentColor())
         }
     }
 }
@@ -3356,6 +3388,10 @@ internal fun GetInfoDialog(
     // Spotify audio features (real analysed BPM/key/time signature) — proxy-mode only.
     val audioFeats = produceState<com.applemusicktv.data.network.AudioFeaturesDto?>(initialValue = null, song.id) {
         value = runCatching { playerVm.audioFeatures(song.id) }.getOrNull()
+    }.value
+    // Every rendition Apple offers for this track (native dispatch) — Atmos/Hi-Res/ALAC/AAC.
+    val codecLabels = produceState(emptyList<String>(), song.id) {
+        value = runCatching { playerVm.availableCodecLabels(song) }.getOrDefault(emptyList())
     }.value
     // Songwriters come free from the lyrics credits when THIS is the playing song.
     val writtenBy = if (isActiveSong) npState.lyricsCredits.filter { it.isNotBlank() } else emptyList()
@@ -3406,7 +3442,7 @@ internal fun GetInfoDialog(
                 )
                 Column(Modifier.weight(1f)) {
                     Text(song.title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(song.artistName, fontSize = 12.sp, color = Color(0xFFFA233B), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(song.artistName, fontSize = 12.sp, color = com.applemusicktv.data.AccentStore.currentColor(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (song.albumName.isNotBlank()) Text(song.albumName, fontSize = 11.sp, color = Color(0xFF9A9A9E), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -3427,6 +3463,13 @@ internal fun GetInfoDialog(
                 if ((fmt?.channelCount ?: -1) > 0) GetInfoRow("Channels", if (fmt!!.channelCount == 2) "Stereo" else "${fmt.channelCount}")
                 Spacer(Modifier.height(14.dp))
             }
+            GetInfoSection("AVAILABLE QUALITIES")
+            if (codecLabels.isEmpty()) {
+                GetInfoRow("Renditions", "—")
+            } else {
+                codecLabels.forEach { GetInfoRow("•", it) }
+            }
+            Spacer(Modifier.height(14.dp))
             GetInfoSection("TRACK")
             GetInfoRow("Duration", song.durationFormatted)
             audioFeats?.let { f ->
@@ -3441,7 +3484,20 @@ internal fun GetInfoDialog(
             song.trackNumber?.let { GetInfoRow("Track", "$it") }
             info?.releaseDate?.takeIf { it.isNotBlank() }?.let { GetInfoRow("Released", it) }
             info?.contentRating?.takeIf { it == "explicit" }?.let { GetInfoRow("Rating", "Explicit") }
-            GetInfoRow("Lyrics", if (song.hasLyrics) "Available" else "—")
+            // Lyrics provenance: which source actually produced the loaded lines, plus the
+            // Spicy footer properties (origin/maker/uploader) when present.
+            val lyricsLabel = when (npState.lyricsActualSource) {
+                "spicy" -> "Spicy Lyrics"
+                "apple" -> "Apple Music"
+                "lrclib" -> "lrclib"
+                "lrclib-plain" -> "lrclib (plain)"
+                "machine" -> "Machine translation"
+                else -> if (song.hasLyrics) "Available" else "—"
+            }
+            GetInfoRow("Lyrics", if (song.hasLyrics || npState.lyrics.isNotEmpty()) lyricsLabel else "—")
+            npState.lyricsOrigin?.takeIf { it.isNotBlank() }?.let { GetInfoRow("Lyrics origin", it) }
+            npState.lyricsMaker?.name?.takeIf { it.isNotBlank() }?.let { GetInfoRow("Lyrics maker", it) }
+            npState.lyricsUploader?.name?.takeIf { it.isNotBlank() }?.let { GetInfoRow("Lyrics uploader", it) }
             Spacer(Modifier.height(14.dp))
             // Songwriters / composer / label / copyright — the credits the user asked for.
             val composer = info?.composer?.takeIf { it.isNotBlank() }
@@ -3592,16 +3648,16 @@ private fun NpToggleIcon(
         // row evenly (wider tiles) instead of sitting as small squares with dead space.
         modifier = modifier.height(44.dp),
         shape = RoundedCornerShape(10.dp),
-        containerColor = if (active) Color(0x33FA233B) else Color(0xFF2A2A2C),
+        containerColor = if (active) com.applemusicktv.data.AccentStore.currentColor().copy(alpha=0.20f) else Color(0xFF2A2A2C),
         // Highlight must READ when focused (user: the Sing toggle looked unchanged when
         // highlighted vs the other buttons) — brighter step up from containerColor both states.
-        focusedColor = if (active) Color(0xA8FA233B) else Color(0xFF5E5E6B),
+        focusedColor = if (active) com.applemusicktv.data.AccentStore.currentColor().copy(alpha=0.66f) else Color(0xFF5E5E6B),
         focusedScale = 1.06f,
     ) {
         Box(Modifier.fillMaxSize(), Alignment.Center) {
             com.applemusicktv.ui.components.Icon(
                 glyph, size = 18.dp,
-                color = if (active) Color(0xFFFA233B) else Color.White,
+                color = if (active) com.applemusicktv.data.AccentStore.currentColor() else Color.White,
             )
         }
     }
