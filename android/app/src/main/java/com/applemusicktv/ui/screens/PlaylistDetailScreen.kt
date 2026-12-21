@@ -212,7 +212,6 @@ fun PlaylistDetailScreen(
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth()
-                                .background(Color(0xFF0A0A0A))
                                 .padding(horizontal = 24.dp, vertical = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,

@@ -234,9 +234,17 @@ fun ArtistDetailScreenV2(
             .onPreviewKeyEvent { ev ->
                 if (ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) {
                     userInteracted = true
+                    // lastKeyDirection must reflect the LAST arrow pressed, not just the last
+                    // vertical one — otherwise a stale Down/Up value lingers across Left/Right
+                    // presses, and if the hero's onFocusChanged snap (below) fires from a
+                    // horizontal focus-subtree crossing, it replays the old vertical snap
+                    // (animateScrollToItem) even though the user only pressed Left/Right —
+                    // the reported "left or right does the same jumping vertically".
                     when (ev.key) {
                         androidx.compose.ui.input.key.Key.DirectionDown -> lastKeyDirection = 1
                         androidx.compose.ui.input.key.Key.DirectionUp -> lastKeyDirection = -1
+                        androidx.compose.ui.input.key.Key.DirectionLeft,
+                        androidx.compose.ui.input.key.Key.DirectionRight -> lastKeyDirection = 0
                     }
                 }
                 false
