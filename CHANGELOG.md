@@ -3,6 +3,36 @@
 All notable user-facing changes, newest first. Versions match the
 [GitHub releases](https://github.com/JObersi10/apple-music-tv/releases).
 
+## [Unreleased]
+
+### Added
+- **Native lossless/Atmos decrypt, on-device, no PC needed** — a from-scratch Kotlin port of the
+  FairPlay provisioning + key-exchange + CBCS segment decrypt chain (no mitm, no third-party
+  server), with a cold-start speedup (the FPS certificate fetch and the first audio segment
+  download now happen *during* the key exchange instead of after it).
+- **Account manager** — multiple Apple Music accounts, switch without restarting the app; expired
+  sessions surface as a notification + an "(expired)" label instead of failing silently.
+- **In-app language override** (Settings → System) for previewing a community translation without
+  digging through Fire TV's own system settings — now a proper dropdown, and the same dropdown
+  component is reusable for any future closed-set setting (a theme picker, etc).
+- **Loudness Cap** (Settings → Audio) — a flat trim on non-Atmos playback so a format fallback
+  away from Atmos (a native-acquire miss, a DRM retry) doesn't suddenly play louder.
+- Album pages now theme their backdrop from Apple's own editorial hero colour when available
+  (falls back to the existing artwork-palette extraction); playlist pages, which had **no**
+  colour backdrop at all, got the same treatment.
+
+### Fixed
+- A skip-triggered AutoMix crossfade could silently **skip the next track entirely**: a format
+  fallback's extra decrypt time ran the beat-match prep past the song's natural end, the prep
+  aborted, and the hard "song ended" advance landed past the track instead of on it. AutoMix now
+  skips its own prep (BPM probe + tempo-lock) under 5s of remaining runtime and does a plain
+  crossfade instead.
+- Now Playing's seek bar occasionally lost its duration row mid chrome-fade-out (a size-shrinking
+  layout and its fade animation shared one render layer, which clipped to the shrunk size).
+- The Atmos/Lossless/Hi-Res quality badge now sits lower and fades/slides with the rest of the
+  chrome instead of a separate scale-pop.
+- Tapping the already-active account no longer force-restarts the app.
+
 ## [2.0] — 2026-12-13
 
 The big release since 1.2 — radio, a new lyrics engine, Sing, AutoMix, and a large
