@@ -442,12 +442,6 @@ fun DevMenuScreen(
                 sub = if (pstate.volumeLeveling) "Even out loudness across tracks" else "Play each track at its own level",
                 onToggle = { playerVm.toggleVolumeLeveling() },
             )
-            Toggle(
-                label = "Loudness Cap", on = pstate.loudnessCap,
-                sub = if (pstate.loudnessCap) "Non-Atmos playback trimmed toward Atmos's own loudness target, so a format fallback never jumps louder"
-                      else "Off — a fallback from Atmos to AAC/Lossless can play noticeably louder",
-                onToggle = { playerVm.toggleLoudnessCap() },
-            )
             SectionLabel("Sync, Haptics & Timing")
             // One delay drives both the beat visuals and the lyric clock. A ~200 ms display baseline is
             // built in (so this normally reads 0); Automatic adds a Bluetooth estimate on top when a BT
@@ -643,6 +637,12 @@ fun DevMenuScreen(
                 label = "Atmos passthrough", on = state.atmosPassthroughOn,
                 sub = if (state.atmosPassthroughOn) "On — bitstream to AVR (beat/tempo processing off; applies on restart)" else "Off — decode Atmos to PCM through the beat/tempo chain",
                 onToggle = { vm.toggleAtmosPassthrough() }, enabled = state.activeProfileKind == "device" || state.nativeHiroSignedIn,
+            )
+            Toggle(
+                label = "Loudness Cap", on = pstate.loudnessCap,
+                sub = if (pstate.loudnessCap) "Anything below your highest available tier (Atmos, or Lossless when Atmos is off) is trimmed toward its loudness target, so a format fallback never jumps louder"
+                      else "Off — a fallback to a lower tier can play noticeably louder",
+                onToggle = { playerVm.toggleLoudnessCap() },
             )
             Stepper(
                 label = "Accent color", value = state.accentLabel,

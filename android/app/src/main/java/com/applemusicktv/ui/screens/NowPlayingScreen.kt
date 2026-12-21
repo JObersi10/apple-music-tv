@@ -38,6 +38,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import kotlin.math.cos
+import kotlin.math.pow
 import kotlin.math.sin
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -777,32 +778,33 @@ fun NowPlayingScreen(
 
                 // Column, not Box: PlayerProgressBar emits the bar AND a time row, which a Box would
                 // overlap (the elapsed/duration text clipped over the bar).
-                // Outer Box's custom .layout{} shrinks the REPORTED height with chromeAlpha (same
-                // reason as the transport row) so idle reclaims the bar's space and the block centres
-                // lower. The fade/slide graphicsLayer must NOT sit on that same node: a graphicsLayer's
-                // render bounds follow its own LayoutNode's reported size, so sharing it with the
-                // shrinking node clipped the duration-text row off the bottom mid-fade (reported height
-                // < the bar's real height whenever chromeAlpha < 1 — "cut off at the margin during
-                // animations"). Nesting the fade on its own inner Column keeps it at full, unclipped size.
-                Box(
-                    Modifier.layout { measurable, constraints ->
-                        val p = measurable.measure(constraints)
-                        val h = (p.height * chromeAlpha).toInt().coerceAtLeast(0)
-                        layout(p.width, h) { p.place(0, 0) }
-                    },
-                ) {
-                    Column(
+                // Collapses height with chromeAlpha (same reason/pattern as the transport row above)
+                // so idle reclaims the bar's space and the block centres lower. A nested, UNclipped
+                // inner layer was tried here (to stop the duration row disappearing mid-fade) but that
+                // let the full-size content draw past the shrunk outer bounds and visibly overlap/jump
+                // against the badge below during the chrome-IN transition ("jumps up and then does the
+                // transition"). Single node again, matching the transport row's proven pattern — but
+                // the shrink curve is biased (pow 0.15, not linear) so the reported height stays near
+                // its full size through most of the fade and only collapses right at the tail end,
+                // where chromeAlpha (driving the SAME node's alpha) is already low enough that the
+                // duration row clipping there isn't visible.
+                Column(
+                    Modifier
+                        .layout { measurable, constraints ->
+                            val p = measurable.measure(constraints)
+                            val h = (p.height * chromeAlpha.coerceIn(0f, 1f).pow(0.15f)).toInt().coerceAtLeast(0)
+                            layout(p.width, h) { p.place(0, 0) }
+                        }
                         // Fade + slide DOWN as the chrome hides (was collapsing upward, which read as
                         // "fading up"). translationY is a draw transform so it won't clip at the edges.
-                        Modifier.graphicsLayer { alpha = chromeAlpha; translationY = (1f - chromeAlpha) * 20.dp.toPx() },
-                    ) {
-                        PlayerProgressBar(
-                            progressState = smoothProgress,
-                            song = song,
-                            playFocus = playFocus,
-                            player = playerVm.player,
-                        )
-                    }
+                        .graphicsLayer { alpha = chromeAlpha; translationY = (1f - chromeAlpha) * 20.dp.toPx() },
+                ) {
+                    PlayerProgressBar(
+                        progressState = smoothProgress,
+                        song = song,
+                        playFocus = playFocus,
+                        player = playerVm.player,
+                    )
                 }
                 // Detected-quality badge (Apple's own logos): sits further below the progress block,
                 // above the nav bar, auto-selected from the playing format. Same fade+slide-down

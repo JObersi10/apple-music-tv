@@ -41,10 +41,12 @@ class GainProcessor : BaseAudioProcessor() {
      *  under the INCOMING song's key. The old shared static made both decks use the outgoing
      *  song's key/caught gain during a fade and poisoned both cache entries. */
     @Volatile var assignedTrackKey: String? = null
-    /** Per-instance (this deck's current track): is it actually playing its Atmos rendition right
-     *  now? Set by the player from the same FMT/codec detection that drives the Now Playing badge.
-     *  Drives [capEnabled] below — NOT part of Volume Leveling's per-track measurement. */
-    @Volatile var atmosNow: Boolean = false
+    /** Per-instance (this deck's current track): is it actually playing the user's highest
+     *  REQUESTED quality tier right now (Atmos, or Lossless/Hi-Res when Atmos is off/unavailable)
+     *  — i.e. NOT a fallback? Set by the player from the same FMT/codec detection that drives the
+     *  Now Playing badge, compared against the requested tier. Drives [capEnabled] below — NOT
+     *  part of Volume Leveling's per-track measurement. */
+    @Volatile var referenceTierNow: Boolean = false
 
     // Integrated-loudness measurement of the RAW (pre-gain) signal for the current track.
     private var measSumSq = 0.0
@@ -97,14 +99,15 @@ class GainProcessor : BaseAudioProcessor() {
 
         val inp = inputBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
         out.order(ByteOrder.LITTLE_ENDIAN)
-        // Loudness Cap: a FLAT, universal trim on non-Atmos playback — deliberately NOT a per-track
-        // measurement like Volume Leveling above. Dolby Atmos masters on Apple Music target roughly
-        // -18 LUFS; a normalized stereo master commonly runs -16 (Apple) to -14 (Tidal/Amazon) LUFS
-        // (+2 to +4 dB), and an un-normalized master can run -8 to -11 LUFS (+7 to +10 dB) — so a
-        // format fallback away from Atmos (a native-acquire miss, a DRM retry, an unavailable Atmos
-        // mix) can otherwise jump noticeably louder mid-queue. CAP_GAIN is a fixed middle-ground cut,
-        // not an attempt to match any specific track's real loudness.
-        val capGain = if (capEnabled && !atmosNow) CAP_GAIN else 1f
+        // Loudness Cap: a FLAT, universal trim on anything that ISN'T the requested reference tier
+        // — deliberately NOT a per-track measurement like Volume Leveling above. Dolby Atmos masters
+        // on Apple Music target roughly -18 LUFS; a normalized stereo master commonly runs -16
+        // (Apple) to -14 (Tidal/Amazon) LUFS (+2 to +4 dB), and an un-normalized master can run -8
+        // to -11 LUFS (+7 to +10 dB) — so a fallback away from the tier you asked for (a
+        // native-acquire miss, a DRM retry, an unavailable Atmos mix, Atmos falling to Lossless,
+        // Lossless falling to AAC) can otherwise jump noticeably louder mid-queue. CAP_GAIN is a
+        // fixed middle-ground cut, not an attempt to match any specific track's real loudness.
+        val capGain = if (capEnabled && !referenceTierNow) CAP_GAIN else 1f
         val g = (if (enabled) appliedGain else 1f) * capGain
         var sumSq = 0.0
         var count = 0

@@ -1196,7 +1196,7 @@ class PlayerViewModel @Inject constructor(
                     else -> ""
                 }
                 _state.update { it.copy(servedCodec = served) }
-                mainGain?.atmosNow = served == "Atmos"
+                mainGain?.referenceTierNow = isReferenceTier(served)
                 if (served.isNotEmpty()) {
                     val ext = if (f?.sampleMimeType == "audio/eac3" || f?.sampleMimeType == "audio/eac3-joc") "m4a" else "flac"
                     viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
@@ -2220,14 +2220,26 @@ class PlayerViewModel @Inject constructor(
         prefs.edit { putBoolean("volume_leveling", next) }
     }
 
-    /** Loudness Cap — a flat, universal trim on non-Atmos playback (NOT a per-track measurement,
-     *  unlike Volume Leveling above): keeps a format fallback from Atmos from suddenly jumping
-     *  louder. See the LUFS note on [com.applemusicktv.media.GainProcessor]. */
+    /** Loudness Cap — a flat, universal trim on anything that isn't the REQUESTED tier (NOT a
+     *  per-track measurement, unlike Volume Leveling above): keeps a fallback (Atmos → Lossless →
+     *  AAC) from suddenly jumping louder. See the LUFS note on [com.applemusicktv.media.GainProcessor]. */
     fun toggleLoudnessCap() {
         val next = !_state.value.loudnessCap
         com.applemusicktv.media.GainProcessor.capEnabled = next
         _state.update { it.copy(loudnessCap = next) }
         prefs.edit { putBoolean("loudness_cap", next) }
+    }
+
+    /** Is `served` (the detected FMT codec label) the tier the user actually asked for — Atmos,
+     *  or whichever of Hi-Res/Lossless is the top one they enabled when Atmos is off — rather than
+     *  a fallback to something lower? Drives [com.applemusicktv.media.GainProcessor.referenceTierNow]
+     *  for Loudness Cap. No quality tier requested at all (plain AAC) → nothing to fall back FROM,
+     *  so always "reference" (never capped). */
+    private fun isReferenceTier(served: String): Boolean = when (standalonePrefs.requestedQuality()) {
+        "atmos"  -> served == "Atmos"
+        "hi-res" -> served == "Hi-Res"
+        "alac"   -> served == "Lossless"
+        else     -> true
     }
 
     fun toggleScreensaverKeepBackground() {
@@ -2295,7 +2307,7 @@ class PlayerViewModel @Inject constructor(
         applySing()                   // re-apply Sing enable against current Low Power state
         catalogRetriedSongId = null   // fresh selection → allow a new catalog on-device retry
         _state.update { it.copy(servedCodec = "") }   // stale quality badge must not outlive its track
-        mainGain?.atmosNow = false
+        mainGain?.referenceTierNow = false
         lastFormatLoggedFor = ""
         proxyFailedSongId = null; standaloneFailedSongId = null   // fresh selection → allow a new fallback attempt
         // Cancel any in-progress crossfade — AND tear down the incoming crossfade player.
@@ -4557,7 +4569,7 @@ class PlayerViewModel @Inject constructor(
                                         else -> ""
                                     }
                                     if (served.isNotEmpty()) _state.update { it.copy(servedCodec = served) }
-                                    mainGain?.atmosNow = served == "Atmos"
+                                    mainGain?.referenceTierNow = isReferenceTier(served)
                                     val cleanId = nextSong.id.replace(Regex("[^A-Za-z0-9._-]"), "_")
                                     val isNativeLocal = listOf("flac", "m4a").any { ext ->
                                         java.io.File(context.cacheDir, "lossless2/$cleanId.$ext").let { it.exists() && it.length() > 1_000_000 }

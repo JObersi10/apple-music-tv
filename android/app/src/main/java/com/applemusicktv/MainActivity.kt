@@ -112,6 +112,11 @@ class MainActivity : ComponentActivity() {
         if (raw.isEmpty()) return null
         if (raw.startsWith("ra.")) return "station" to raw
         if (raw.startsWith("pl.") || raw.startsWith("p.")) return "playlist" to raw
+        // Bare library song id (i.xxx) — a gap found testing via the intent control: only
+        // ra./pl./p., URLs, and all-digit catalog ids were recognized, so `--es play i.xxx`
+        // silently failed ("unparsed target"). Library song ids are never swapped for catalog
+        // ids elsewhere in the app; route it straight to "song".
+        if (raw.startsWith("i.")) return "song" to raw
         if (raw.contains("://") || raw.contains("/")) {
             val uri = runCatching { android.net.Uri.parse(raw) }.getOrNull() ?: return null
             val segs = uri.pathSegments.filter { it.isNotBlank() }
