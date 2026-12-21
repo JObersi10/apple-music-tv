@@ -41,6 +41,10 @@ class GainProcessor : BaseAudioProcessor() {
      *  under the INCOMING song's key. The old shared static made both decks use the outgoing
      *  song's key/caught gain during a fade and poisoned both cache entries. */
     @Volatile var assignedTrackKey: String? = null
+    /** Per-instance (this deck's current track): is it actually playing its Atmos rendition right
+     *  now? Set by the player from the same FMT/codec detection that drives the Now Playing badge.
+     *  Drives [capEnabled] below — NOT part of Volume Leveling's per-track measurement. */
+    @Volatile var atmosNow: Boolean = false
 
     // Integrated-loudness measurement of the RAW (pre-gain) signal for the current track.
     private var measSumSq = 0.0
@@ -87,13 +91,21 @@ class GainProcessor : BaseAudioProcessor() {
         if (size == 0) return
         val out = replaceOutputBuffer(size)
 
-        if (!enabled) { out.put(inputBuffer); out.flip(); return }  // pass-through
+        if (!enabled && !capEnabled) { out.put(inputBuffer); out.flip(); return }  // pass-through
 
-        if (assignedTrackKey != trackKey) onTrackChanged(assignedTrackKey)
+        if (enabled && assignedTrackKey != trackKey) onTrackChanged(assignedTrackKey)
 
         val inp = inputBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
         out.order(ByteOrder.LITTLE_ENDIAN)
-        val g = appliedGain
+        // Loudness Cap: a FLAT, universal trim on non-Atmos playback — deliberately NOT a per-track
+        // measurement like Volume Leveling above. Dolby Atmos masters on Apple Music target roughly
+        // -18 LUFS; a normalized stereo master commonly runs -16 (Apple) to -14 (Tidal/Amazon) LUFS
+        // (+2 to +4 dB), and an un-normalized master can run -8 to -11 LUFS (+7 to +10 dB) — so a
+        // format fallback away from Atmos (a native-acquire miss, a DRM retry, an unavailable Atmos
+        // mix) can otherwise jump noticeably louder mid-queue. CAP_GAIN is a fixed middle-ground cut,
+        // not an attempt to match any specific track's real loudness.
+        val capGain = if (capEnabled && !atmosNow) CAP_GAIN else 1f
+        val g = (if (enabled) appliedGain else 1f) * capGain
         var sumSq = 0.0
         var count = 0
         if (isFloat) {
@@ -120,7 +132,9 @@ class GainProcessor : BaseAudioProcessor() {
 
         // Accumulate the RAW signal's loudness (pre-gain) for this track. Skip near-silence so lead-in /
         // lead-out / a crossfade partner feeding quiet doesn't drag the integrated figure down.
-        if (count > 0) {
+        // Gated on `enabled` only — Loudness Cap running alone (Volume Leveling off) must never feed
+        // this analyzer, per its own design: a flat universal trim, not a measurement.
+        if (enabled && count > 0) {
             val bufRms = sqrt(sumSq / count).toFloat()
             if (bufRms >= SILENCE_RMS) {
                 measSumSq += sumSq
@@ -153,6 +167,8 @@ class GainProcessor : BaseAudioProcessor() {
     companion object {
         /** App-wide toggle, set from the Volume-leveling setting. */
         @Volatile var enabled: Boolean = false
+        /** App-wide toggle for Loudness Cap — independent of [enabled]; see the LUFS note above. */
+        @Volatile var capEnabled: Boolean = false
         /** Live-log sink (tag, msg). Wired to NetworkLog by the player. */
         @Volatile var logger: ((String, String) -> Unit)? = null
         /** Per-track MEASURED-gain memory, backed by a tiny prefs store the player wires in. */
@@ -173,5 +189,8 @@ class GainProcessor : BaseAudioProcessor() {
         // a gain measured off a quiet intro cut/boosted the whole track wrongly (user: Death by
         // Glamour dropping "like a lot" from an intro-only measurement).
         private const val MIN_MEASURE_SAMPLES = 30L * 48000 * 2
+        // ~-4 dB (10^(-4/20)): splits the difference between Apple's normalized-lossless target
+        // (+2 dB over Atmos) and Tidal/Amazon's (+4 dB) per the LUFS table in the comment above.
+        private const val CAP_GAIN = 0.631f
     }
 }

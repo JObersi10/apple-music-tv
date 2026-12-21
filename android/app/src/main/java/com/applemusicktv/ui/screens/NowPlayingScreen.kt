@@ -777,29 +777,37 @@ fun NowPlayingScreen(
 
                 // Column, not Box: PlayerProgressBar emits the bar AND a time row, which a Box would
                 // overlap (the elapsed/duration text clipped over the bar).
-                // Collapses height with chromeAlpha too (same reason as the transport row) so idle
-                // reclaims the bar's space and the block centres lower.
-                Column(
-                    Modifier
-                        .layout { measurable, constraints ->
-                            val p = measurable.measure(constraints)
-                            val h = (p.height * chromeAlpha).toInt().coerceAtLeast(0)
-                            layout(p.width, h) { p.place(0, 0) }
-                        }
+                // Outer Box's custom .layout{} shrinks the REPORTED height with chromeAlpha (same
+                // reason as the transport row) so idle reclaims the bar's space and the block centres
+                // lower. The fade/slide graphicsLayer must NOT sit on that same node: a graphicsLayer's
+                // render bounds follow its own LayoutNode's reported size, so sharing it with the
+                // shrinking node clipped the duration-text row off the bottom mid-fade (reported height
+                // < the bar's real height whenever chromeAlpha < 1 — "cut off at the margin during
+                // animations"). Nesting the fade on its own inner Column keeps it at full, unclipped size.
+                Box(
+                    Modifier.layout { measurable, constraints ->
+                        val p = measurable.measure(constraints)
+                        val h = (p.height * chromeAlpha).toInt().coerceAtLeast(0)
+                        layout(p.width, h) { p.place(0, 0) }
+                    },
+                ) {
+                    Column(
                         // Fade + slide DOWN as the chrome hides (was collapsing upward, which read as
                         // "fading up"). translationY is a draw transform so it won't clip at the edges.
-                        .graphicsLayer { alpha = chromeAlpha; translationY = (1f - chromeAlpha) * 20.dp.toPx() },
-                ) {
-                    PlayerProgressBar(
-                        progressState = smoothProgress,
-                        song = song,
-                        playFocus = playFocus,
-                        player = playerVm.player,
-                    )
+                        Modifier.graphicsLayer { alpha = chromeAlpha; translationY = (1f - chromeAlpha) * 20.dp.toPx() },
+                    ) {
+                        PlayerProgressBar(
+                            progressState = smoothProgress,
+                            song = song,
+                            playFocus = playFocus,
+                            player = playerVm.player,
+                        )
+                    }
                 }
-                // Detected-quality badge (Apple's own logos): centred between the progress
-                // block and the nav bar, auto-selected from the playing format. Kept OUTSIDE
-                // the collapsing column above so chrome animations can't scale it.
+                // Detected-quality badge (Apple's own logos): sits further below the progress block,
+                // above the nav bar, auto-selected from the playing format. Same fade+slide-down
+                // treatment as the progress block above (own layer, not nested inside a size-shrinking
+                // node) instead of the old scale-pop, so it animates in step with the rest of the chrome.
                 val badgeGlyph = when (state.servedCodec) {
                     "Atmos", "Dolby" -> Glyph.DOLBY_ATMOS
                     "Lossless" -> Glyph.LOSSLESS_LOGO
@@ -811,12 +819,9 @@ fun NowPlayingScreen(
                         Modifier.fillMaxWidth()
                             .graphicsLayer {
                                 alpha = chromeAlpha
-                                // Pop like the transport buttons: ride the same chrome spring
-                                // (scale tracks chromeAlpha incl. its overshoot, clamped sane).
-                                val s = (0.85f + 0.15f * chromeAlpha).coerceIn(0.85f, 1.15f)
-                                scaleX = s; scaleY = s
+                                translationY = (1f - chromeAlpha) * 14.dp.toPx()
                             }
-                            .padding(top = 3.dp),
+                            .padding(top = 10.dp),
                         Arrangement.Center,
                     ) {
                         BadgeImage(badgeGlyph, height = 15.dp, color = Color.White.copy(alpha = 0.92f))

@@ -539,6 +539,92 @@ fun CardContextMenu(
 }
 
 /**
+ * Settings-row trigger that opens [AmDropdownDialog] — same card look/sizing as a Settings Stepper
+ * row, but for a closed set of named options (shows the current value + a ▾ affordance, opens a
+ * focus-trapped picker list on click instead of inc/dec buttons). One native dropdown for the whole
+ * app: language today, anything else with a fixed option list later (e.g. a future theme picker)
+ * drops in here instead of a bespoke dialog per setting.
+ */
+@Composable
+fun AmDropdownRow(label: String, value: String, sub: String, onClick: () -> Unit) {
+    AmClickBox(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        containerColor = Color(0xFF161618),
+        focusedColor = Color(0xFF232325),
+        focusedScale = 1.02f,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(label, fontSize = 15.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                Text(sub, fontSize = 10.sp, color = Color(0xFF777777), modifier = Modifier.padding(top = 2.dp))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(value, fontSize = 15.sp, color = com.applemusicktv.data.AccentStore.currentColor(), fontWeight = FontWeight.SemiBold)
+                Text("▾", fontSize = 13.sp, color = Color(0xFF777777))
+            }
+        }
+    }
+}
+
+/**
+ * The picker list [AmDropdownRow] opens: a focus-trapped Dialog, title + one row per option with a
+ * checkmark on the current value. Mirrors [AmContextMenu]'s card styling so it reads as the same
+ * design language, not a one-off. `options` is (value, display label); selecting one calls [onPick]
+ * with the value and dismisses.
+ */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+fun AmDropdownDialog(
+    title: String,
+    options: List<Pair<String, String>>,
+    selected: String,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val firstFocus = remember { FocusRequester() }
+    val selectedIdx = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
+    LaunchedEffect(title) { runCatching { firstFocus.requestFocus() } }
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) {
+            Column(
+                Modifier.widthIn(min = 260.dp, max = 400.dp).clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF1C1C1E)).padding(vertical = 18.dp),
+            ) {
+                Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                    modifier = Modifier.padding(start = 22.dp, end = 22.dp, bottom = 10.dp))
+                options.forEachIndexed { i, (value, display) ->
+                    AmClickBox(
+                        onClick = { onPick(value); onDismiss() },
+                        shape = RoundedCornerShape(8.dp),
+                        containerColor = Color.Transparent, focusedColor = Color(0xFF2C2C2E),
+                        modifier = (if (i == selectedIdx) Modifier.focusRequester(firstFocus) else Modifier)
+                            .fillMaxWidth().padding(horizontal = 12.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(display, fontSize = 14.sp, color = Color.White,
+                                fontWeight = if (value == selected) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.weight(1f))
+                            if (value == selected) Text("✓", fontSize = 15.sp, color = com.applemusicktv.data.AccentStore.currentColor())
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
  * Translucent glass surface — the material Apple layers over the ambient wash. Real blur is a no-op
  * below API 31 on Fire TV (a hard-won perf lesson), so this is a tinted scrim, not `Modifier.blur`.
  */

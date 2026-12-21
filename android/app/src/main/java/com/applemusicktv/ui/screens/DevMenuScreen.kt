@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.*
 import com.applemusicktv.ui.components.AmClickBox
+import com.applemusicktv.ui.components.AmDropdownRow
+import com.applemusicktv.ui.components.AmDropdownDialog
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -391,22 +393,35 @@ fun DevMenuScreen(
                 onToggle = { vm.toggleStandalone() },
             )
             // Lets a translator preview a new values-<lang>/strings.xml without hunting through
-            // Fire TV / Android TV's own (often buried) system language settings.
+            // Fire TV / Android TV's own (often buried) system language settings. A dropdown (not a
+            // Stepper) — a named-option picker reads better as a list than as inc/dec, and it's the
+            // first user of the shared AmDropdownRow/AmDropdownDialog (see AmComponents.kt) so any
+            // future closed-set setting (a theme picker, say) can reuse the same picker instead of a
+            // bespoke dialog. Note: this only retints strings already wired to stringResource() — the
+            // exit-confirmation dialog today — the rest of the app's text isn't migrated off hardcoded
+            // English yet (mechanical follow-up per docs/CONTRIBUTING-i18n.md).
             var langCode by remember { mutableStateOf(vm.languageOverride()) }
+            var showLangPicker by remember { mutableStateOf(false) }
             val languages = com.applemusicktv.data.LanguagePreferences.AVAILABLE
-            fun stepLanguage(dir: Int) {
-                val i = (languages.indexOfFirst { it.first == langCode }.coerceAtLeast(0) + dir + languages.size) % languages.size
-                langCode = languages[i].first
-                vm.setLanguageOverride(langCode)
-                (ctx as? android.app.Activity)?.recreate()
-            }
-            Stepper(
+            AmDropdownRow(
                 label = "Language",
                 value = languages.firstOrNull { it.first == langCode }?.second ?: "Automatic (System)",
                 sub = "App interface only — see docs/CONTRIBUTING-i18n.md to add one",
-                onDec = { stepLanguage(-1) },
-                onInc = { stepLanguage(1) },
+                onClick = { showLangPicker = true },
             )
+            if (showLangPicker) {
+                AmDropdownDialog(
+                    title = "Language",
+                    options = languages,
+                    selected = langCode,
+                    onPick = { picked ->
+                        langCode = picked
+                        vm.setLanguageOverride(picked)
+                        (ctx as? android.app.Activity)?.recreate()
+                    },
+                    onDismiss = { showLangPicker = false },
+                )
+            }
           }
 
           if (cat == "Audio") {
@@ -426,6 +441,12 @@ fun DevMenuScreen(
                 label = "Volume leveling", on = pstate.volumeLeveling,
                 sub = if (pstate.volumeLeveling) "Even out loudness across tracks" else "Play each track at its own level",
                 onToggle = { playerVm.toggleVolumeLeveling() },
+            )
+            Toggle(
+                label = "Loudness Cap", on = pstate.loudnessCap,
+                sub = if (pstate.loudnessCap) "Non-Atmos playback trimmed toward Atmos's own loudness target, so a format fallback never jumps louder"
+                      else "Off — a fallback from Atmos to AAC/Lossless can play noticeably louder",
+                onToggle = { playerVm.toggleLoudnessCap() },
             )
             SectionLabel("Sync, Haptics & Timing")
             // One delay drives both the beat visuals and the lyric clock. A ~200 ms display baseline is

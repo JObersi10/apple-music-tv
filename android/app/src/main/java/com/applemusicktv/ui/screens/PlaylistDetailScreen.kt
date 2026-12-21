@@ -21,6 +21,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -123,6 +124,46 @@ fun PlaylistDetailScreen(
     val narrow = maxWidth < 560.dp
     val leftW = if (narrow) 160.dp else 300.dp
     val leftHPad = if (narrow) 16.dp else 28.dp
+    // Playlist-coloured backdrop — the album page has this (palette off the cover art, top-anchored
+    // colour wash + projector pool), the playlist page never did ("playlists don't have backdrops").
+    // Same recipe, palette-only (no editorial hero colour — Apple has no editorialArtwork for
+    // playlists), keyed by playlist id so it re-extracts per playlist.
+    val pal = rememberArtworkPalette(state.artworkUrl, seed = playlistId).firstOrNull()
+    fun tintAt(value: Float, satCap: Float = 0.62f) = pal?.let { c ->
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(
+            android.graphics.Color.rgb((c.red * 255).toInt(), (c.green * 255).toInt(), (c.blue * 255).toInt()), hsv)
+        hsv[1] = hsv[1].coerceAtMost(satCap)
+        hsv[2] = value
+        Color(android.graphics.Color.HSVToColor(hsv))
+    }
+    val glowTintRaw = tintAt(0.34f)
+    val deepTintRaw = tintAt(0.16f)
+    val tintFade by androidx.compose.animation.core.animateFloatAsState(
+        if (glowTintRaw != null) 1f else 0f, androidx.compose.animation.core.tween(600), label = "playlistTintFade")
+    val glowTint by androidx.compose.animation.animateColorAsState(
+        glowTintRaw ?: Color.Transparent, androidx.compose.animation.core.tween(450), label = "playlistGlowColor")
+    val deepTint by androidx.compose.animation.animateColorAsState(
+        deepTintRaw ?: Color.Transparent, androidx.compose.animation.core.tween(450), label = "playlistDeepColor")
+    if (glowTintRaw != null && deepTintRaw != null) {
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = tintFade }) {
+            Box(
+                Modifier.fillMaxWidth().fillMaxHeight(0.62f).align(Alignment.TopStart)
+                    .background(Brush.verticalGradient(
+                        0.0f to glowTint.copy(alpha = 0.78f),
+                        0.28f to glowTint.copy(alpha = 0.42f),
+                        1.0f to Color.Transparent,
+                    ))
+            )
+            Box(
+                Modifier.fillMaxWidth().fillMaxHeight(0.32f).align(Alignment.BottomStart)
+                    .background(Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        1.0f to deepTint.copy(alpha = 0.6f),
+                    ))
+            )
+        }
+    }
     Row(modifier = Modifier.fillMaxSize()) {
         // Left panel — artwork + info, same familiar layout as an album (album cover
         // is a touch bigger; here the "year" slot becomes the song count and the

@@ -117,11 +117,20 @@ fun AlbumDetailScreen(
         hsv[2] = value
         Color(android.graphics.Color.HSVToColor(hsv))
     }
-    val glowTint = tintAt(0.34f, base = heroColor ?: pal)   // brighter — the colour that reads up top
-    val deepTint = tintAt(0.16f, base = heroColor ?: pal)   // dark base for the lower fade
+    val glowTintRaw = tintAt(0.34f, base = heroColor ?: pal)   // brighter — the colour that reads up top
+    val deepTintRaw = tintAt(0.16f, base = heroColor ?: pal)   // dark base for the lower fade
     val tintFade by androidx.compose.animation.core.animateFloatAsState(
-        if (glowTint != null) 1f else 0f, androidx.compose.animation.core.tween(600), label = "albumTintFade")
-    if (glowTint != null && deepTint != null) {
+        if (glowTintRaw != null) 1f else 0f, androidx.compose.animation.core.tween(600), label = "albumTintFade")
+    // heroColor comes from a SEPARATE, later editorialArtwork fetch than the palette — so the
+    // backdrop often shows the palette guess first, then visibly SNAPS to Apple's hero colour
+    // ~0.5s later once that call lands ("takes a second for the backdrop to switch after
+    // opening another album"). Animate the colour itself so that correction crossfades instead
+    // of popping; the appear/disappear fade above is unaffected.
+    val glowTint by androidx.compose.animation.animateColorAsState(
+        glowTintRaw ?: Color.Transparent, androidx.compose.animation.core.tween(450), label = "albumGlowColor")
+    val deepTint by androidx.compose.animation.animateColorAsState(
+        deepTintRaw ?: Color.Transparent, androidx.compose.animation.core.tween(450), label = "albumDeepColor")
+    if (glowTintRaw != null && deepTintRaw != null) {
         val density = androidx.compose.ui.platform.LocalDensity.current
         val screenW = maxWidth; val screenH = maxHeight
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = tintFade }) {

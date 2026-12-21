@@ -237,6 +237,7 @@ data class PlayerState(
     val lyricsActualSource: String = "",
     /** Volume leveling (loudness AGC) on the audio path. */
     val volumeLeveling: Boolean = false,
+    val loudnessCap: Boolean = false,
     /** Decrypt/buffer in flight — a cold track takes 15-20s, so the UI must say so. */
     val isLoading:        Boolean         = false,
     /** True while the current track is playing via on-device Widevine. */
@@ -1195,6 +1196,7 @@ class PlayerViewModel @Inject constructor(
                     else -> ""
                 }
                 _state.update { it.copy(servedCodec = served) }
+                mainGain?.atmosNow = served == "Atmos"
                 if (served.isNotEmpty()) {
                     val ext = if (f?.sampleMimeType == "audio/eac3" || f?.sampleMimeType == "audio/eac3-joc") "m4a" else "flac"
                     viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
@@ -1516,6 +1518,7 @@ class PlayerViewModel @Inject constructor(
         // no track to restore (restoreState, which reads the rest, only runs when a song was saved).
         val initBg = NowPlayingBackground.fromName(prefs.getString("np_background", null))
         com.applemusicktv.media.GainProcessor.enabled = prefs.getBoolean("volume_leveling", false)
+        com.applemusicktv.media.GainProcessor.capEnabled = prefs.getBoolean("loudness_cap", false)
         com.applemusicktv.media.VocalAttenuationProcessor.enabled =
             prefs.getBoolean("sing_enabled", false) && !prefs.getBoolean("low_power", false)
         com.applemusicktv.media.VocalAttenuationProcessor.mix = prefs.getFloat("sing_mix", 0.85f)
@@ -1902,8 +1905,9 @@ class PlayerViewModel @Inject constructor(
             val npInfo = prefs.getBoolean("np_info", true)
             val motionArt = prefs.getBoolean("motion_art", false)
             com.applemusicktv.media.GainProcessor.enabled = prefs.getBoolean("volume_leveling", false)
+            com.applemusicktv.media.GainProcessor.capEnabled = prefs.getBoolean("loudness_cap", false)
             _state.update { it.copy(currentSong = song, song = song, queue = queue, userQueue = userQueue, queueIndex = idx, isFullStream = full, beatIntensity = beat, crossfadeEnabled = crossfade, screensaverTimeoutMin = screensaverMin, backgroundPlayEnabled = bgPlay, nowPlayingBackground = npBg, screensaverKeepBackground = keepBg, showNowPlayingInfo = npInfo, motionArtworkEnabled = motionArt, singEnabled = prefs.getBoolean("sing_enabled", false), singMix = prefs.getFloat("sing_mix", 0.85f), singLyricGated = prefs.getBoolean("sing_lyric_gated", false),
-                orbSpeed = prefs.getFloat("orb_speed", 1.0f), lyricsScale = prefs.getFloat("lyrics_scale", 1.0f), artworkRounded = prefs.getBoolean("artwork_rounded", true), reduceMotion = prefs.getBoolean("reduce_motion", false), lowPowerMode = prefs.getBoolean("low_power", false), quitOnExit = prefs.getBoolean("quit_on_exit", false), volumeLeveling = prefs.getBoolean("volume_leveling", false), isShuffled = prefs.getBoolean("shuffle_on", false), repeatMode = repeatFromPrefs(), translateLyrics = prefs.getBoolean("translate_lyrics", false), translateLang = translateLang, translateNonLatinOnly = prefs.getBoolean("translate_non_latin", false), showLyricsCredits = prefs.getBoolean("lyrics_credits_shown", true), lyricsRomanize = prefs.getBoolean("lyrics_romanize", false), autoScrollUnsynced = prefs.getBoolean("auto_scroll_unsynced", true), autoplayEnabled = prefs.getBoolean("autoplay_enabled", true), smoothLyricScroll = prefs.getBoolean("smooth_lyric_scroll", true), earlyScrollMs = prefs.getInt("early_scroll_ms", 0), seekFadeComp = prefs.getBoolean("seek_fade_comp", false), progressMs = posMs) }
+                orbSpeed = prefs.getFloat("orb_speed", 1.0f), lyricsScale = prefs.getFloat("lyrics_scale", 1.0f), artworkRounded = prefs.getBoolean("artwork_rounded", true), reduceMotion = prefs.getBoolean("reduce_motion", false), lowPowerMode = prefs.getBoolean("low_power", false), quitOnExit = prefs.getBoolean("quit_on_exit", false), volumeLeveling = prefs.getBoolean("volume_leveling", false), loudnessCap = prefs.getBoolean("loudness_cap", false), isShuffled = prefs.getBoolean("shuffle_on", false), repeatMode = repeatFromPrefs(), translateLyrics = prefs.getBoolean("translate_lyrics", false), translateLang = translateLang, translateNonLatinOnly = prefs.getBoolean("translate_non_latin", false), showLyricsCredits = prefs.getBoolean("lyrics_credits_shown", true), lyricsRomanize = prefs.getBoolean("lyrics_romanize", false), autoScrollUnsynced = prefs.getBoolean("auto_scroll_unsynced", true), autoplayEnabled = prefs.getBoolean("autoplay_enabled", true), smoothLyricScroll = prefs.getBoolean("smooth_lyric_scroll", true), earlyScrollMs = prefs.getInt("early_scroll_ms", 0), seekFadeComp = prefs.getBoolean("seek_fade_comp", false), progressMs = posMs) }
             _state.update { it.copy(prefetchEnabled = prefs.getBoolean("prefetch_enabled", true)) }
             // A restored music video must go to the video player, NOT the audio stream — otherwise
             // it hits /api/stream, 404s ("No playable asset"), and gets skipped as if unavailable.
@@ -2216,6 +2220,16 @@ class PlayerViewModel @Inject constructor(
         prefs.edit { putBoolean("volume_leveling", next) }
     }
 
+    /** Loudness Cap — a flat, universal trim on non-Atmos playback (NOT a per-track measurement,
+     *  unlike Volume Leveling above): keeps a format fallback from Atmos from suddenly jumping
+     *  louder. See the LUFS note on [com.applemusicktv.media.GainProcessor]. */
+    fun toggleLoudnessCap() {
+        val next = !_state.value.loudnessCap
+        com.applemusicktv.media.GainProcessor.capEnabled = next
+        _state.update { it.copy(loudnessCap = next) }
+        prefs.edit { putBoolean("loudness_cap", next) }
+    }
+
     fun toggleScreensaverKeepBackground() {
         val next = !_state.value.screensaverKeepBackground
         _state.update { it.copy(screensaverKeepBackground = next) }
@@ -2281,6 +2295,7 @@ class PlayerViewModel @Inject constructor(
         applySing()                   // re-apply Sing enable against current Low Power state
         catalogRetriedSongId = null   // fresh selection → allow a new catalog on-device retry
         _state.update { it.copy(servedCodec = "") }   // stale quality badge must not outlive its track
+        mainGain?.atmosNow = false
         lastFormatLoggedFor = ""
         proxyFailedSongId = null; standaloneFailedSongId = null   // fresh selection → allow a new fallback attempt
         // Cancel any in-progress crossfade — AND tear down the incoming crossfade player.
@@ -4117,6 +4132,14 @@ class PlayerViewModel @Inject constructor(
                     }
                     val abortPairNow = "${s.queue.getOrNull(s.queueIndex)?.id}>${nextSong?.id}"
                     val plainFallback = nextSong != null && crossfadePlainFallbackPair == abortPairNow && !crossfadePlainAttempted
+                    // Under ~5s left, AutoMix's own prep (BPM probe + tempo-lock + the pre-wait for a
+                    // cold decrypt) doesn't reliably fit before the song just ends on its own — that's
+                    // what ate EVERLASTING: its fallback-to-AAC decrypt + pre-wait ran past the natural
+                    // end of the outgoing track, the pre-wait aborted the mix, and the hard "song ended"
+                    // advance then skipped straight to the next-next queue slot instead of ever playing
+                    // it. Below this budget, skip AutoMix's extra work entirely and just do the plain
+                    // equal-power crossfade — same as `plainFallback` elsewhere in this block.
+                    val amAllowed = autoMixEnabled && !plainFallback && remaining > 5_000L
                     if (nextSong != null && s.isFullStream && !gapless && (nextSong.id != crossfadeSkipSongId || plainFallback) &&
                         (crossfadeLastAbortMs == 0L || System.currentTimeMillis() - crossfadeLastAbortMs >= 8_000L)) {
                         if (plainFallback) {
@@ -4128,7 +4151,7 @@ class PlayerViewModel @Inject constructor(
                         // Planner-lite (natural fires only; skip/wand mix-now keeps today's
                         // instant behaviour): entry offset / fade cap / duck / stretch cap
                         // scored from sung spans + Spotify keys. Fail-open defaults.
-                        val mixPlan = if (autoMixEnabled && !mixNow && !plainFallback) {
+                        val mixPlan = if (amAllowed && !mixNow) {
                             planMixLite(
                                 posMs = pos, fadeMs = amFadeMs,
                                 outLines = s.lyrics,
@@ -4157,7 +4180,7 @@ class PlayerViewModel @Inject constructor(
                             cfGain?.assignedTrackKey = nextSong.id   // incoming deck levels/measures under ITS key
                             // AutoMix: let the incoming player's beat proc run (onset-only) during the
                             // vol-0 lead so we have its BPM to tempo-match. buildCrossfadeExo just set cfProc.
-                            if (autoMixEnabled && !plainFallback) cfProc?.probe = true
+                            if (amAllowed) cfProc?.probe = true
                             if (!cfStandalone) {
                                 e.setMediaItem(buildMediaItem(nextSong, repo.streamUrl(nextSong.id)))
                                 if (mixPlan.entryOffsetMs > 0) e.seekTo(mixPlan.entryOffsetMs)
@@ -4275,7 +4298,7 @@ class PlayerViewModel @Inject constructor(
                         // Cap by the user's transition setting itself (NOT +beat-arm: the arm only
                         // shifts WHEN we fire, it must not lengthen the fade — with the pre-wait and
                         // settle on top, +2.5s made a 6s setting run ~13.5s end-to-end).
-                        val fadeDurationMs = if (autoMixEnabled && !plainFallback) remaining.coerceIn(300L, mixPlan.fadeCapMs ?: amFadeMs)
+                        val fadeDurationMs = if (amAllowed) remaining.coerceIn(300L, mixPlan.fadeCapMs ?: amFadeMs)
                                              else remaining.coerceIn(300L, crossfadeDurationMs)
                         // Mid-song fire (skip / Dynamic / Later-Half mix-now): the incoming track
                         // may not be decoded yet, so the fade job pre-waits for cfExo READY below
@@ -4291,7 +4314,7 @@ class PlayerViewModel @Inject constructor(
                         // the fade loop reads a stable snapshot. outProc = the player we're fading OUT
                         // (currently the active beat proc); cfProc = the incoming one, measuring its BPM
                         // during this lead because we set probe=true above. Nothing below runs when off.
-                        val amOn = autoMixEnabled && !plainFallback
+                        val amOn = amAllowed
                         val outProc = mainProc
                         val inProc = cfProc
                         val outVocal = mainVocal   // duck THIS player's vocals first (the outgoing song)
@@ -4534,6 +4557,7 @@ class PlayerViewModel @Inject constructor(
                                         else -> ""
                                     }
                                     if (served.isNotEmpty()) _state.update { it.copy(servedCodec = served) }
+                                    mainGain?.atmosNow = served == "Atmos"
                                     val cleanId = nextSong.id.replace(Regex("[^A-Za-z0-9._-]"), "_")
                                     val isNativeLocal = listOf("flac", "m4a").any { ext ->
                                         java.io.File(context.cacheDir, "lossless2/$cleanId.$ext").let { it.exists() && it.length() > 1_000_000 }
