@@ -22,7 +22,9 @@ object MediaPipeline {
         }
     }
 
-    private fun fetchRange(
+    // No longer private: LiveAcquire prefetches segment 0's raw bytes with this while the CKC
+    // key exchange is in flight (see acquireToFile), instead of only fetching it afterward.
+    fun fetchRange(
         http: HiroHttp,
         url: String,
         headers: Map<String, String>?,
@@ -74,6 +76,11 @@ object MediaPipeline {
         headers: Map<String, String>? = null,
         keysByUri: Map<String, KeyMaterial>? = null,
         overwrite: Boolean = true,
+        /** Segment index -> already-downloaded raw (still-encrypted) bytes, fetched ahead of
+         *  time while the CKC key exchange was in flight (see LiveAcquire.acquireToFile). A
+         *  miss just falls back to the normal fetch below — purely a head start, never
+         *  required. */
+        prefetched: Map<Int, ByteArray> = emptyMap(),
         log: (String) -> Unit = {},
     ): File {
         if (!overwrite && outPath.exists()) {
@@ -110,9 +117,10 @@ object MediaPipeline {
                             async(Dispatchers.IO) {
                                 sema.acquire()
                                 try {
-                                    val byteRange = if (part.ranged) part.offset to part.length else null
-                                    val segment = fetchRange(
-                                        http, joinMediaUrl(baseUrl, part.uri), headers, byteRange, "segment $index")
+                                    val segment = prefetched[index] ?: run {
+                                        val byteRange = if (part.ranged) part.offset to part.length else null
+                                        fetchRange(http, joinMediaUrl(baseUrl, part.uri), headers, byteRange, "segment $index")
+                                    }
                                     val entry = part.key?.uri?.let { keysByUri?.get(it) }
                                     val segKey = entry?.key ?: key
                                     val segIv = entry?.iv ?: iv

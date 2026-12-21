@@ -2,6 +2,10 @@ package com.applemusicktv.hiro
 
 import java.io.File
 import java.util.Base64
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 
 /** Minimal native acquire: dispatch -> variant -> CKC -> segment decrypt. Port of live.py/runtime.py run flow (auth+lossless scope). */
 object LiveAcquire {
@@ -191,7 +195,13 @@ object LiveAcquire {
         overwrite: Boolean = true,
         allowAlac: Boolean = true,
         log: (String) -> Unit = {},
-    ): AcquireResult {
+    ): AcquireResult = runBlocking {
+        // The FairPlay certificate depends on nothing below — a static, unrelated download —
+        // so start it now and overlap it with dispatch + variant selection + media playlist
+        // fetch, instead of paying for it afterward, sequentially, right before CKC key exchange.
+        val certDeferred = certificateDer?.let { CompletableDeferred(it) }
+            ?: async(Dispatchers.IO) { fetchFpsCertificate(http, headers) }
+
         log("dispatch adam=$adamId q=$quality")
         val document = Subplayback.dispatchDocument(storeClient, session, profile, adamId)
         val masterUrl = Subplayback.dispatchPlaylistUrl(document)
@@ -244,7 +254,21 @@ object LiveAcquire {
         }
         if (uniqueUris.isEmpty() && !media.key?.uri.isNullOrEmpty()) uniqueUris.add(media.key!!.uri)
         if (uniqueUris.isEmpty()) throw ConfigError("media playlist has no key URI")
-        val certificate = certificateDer ?: fetchFpsCertificate(http, headers)
+
+        // Segment 0's raw bytes need no key, only the media playlist we just fetched —
+        // prefetch it now so it's already in hand once the CKC key exchange below returns,
+        // instead of paying that download afterward on the critical path to first audio.
+        val firstPart = (media.parts.ifEmpty { media.segments.map { M3u8.MediaPart(uri = it) } }).firstOrNull()
+        val seg0Deferred = firstPart?.let { part ->
+            async(Dispatchers.IO) {
+                runCatching {
+                    val byteRange = if (part.ranged) part.offset to part.length else null
+                    MediaPipeline.fetchRange(http, MediaPipeline.joinMediaUrl(variantUrl, part.uri), headers, byteRange, "segment 0 (prefetch)")
+                }.getOrNull()
+            }
+        }
+
+        val certificate = certDeferred.await()
         val effectiveGuid = profile.guid.ifEmpty { session.guid }.ifEmpty { profile.storeId }
         val keysByUri = LinkedHashMap<String, MediaPipeline.KeyMaterial>()
         for (uri in uniqueUris) {
@@ -254,10 +278,13 @@ object LiveAcquire {
         }
         val primary = keysByUri.getValue(uniqueUris.last())
         log("keys: ${uniqueUris.size} key uri(s), segments=${media.parts.size.coerceAtLeast(media.segments.size)}")
+        val seg0Bytes = seg0Deferred?.await()
+        val prefetched = if (seg0Bytes != null) mapOf(0 to seg0Bytes) else emptyMap()
+        if (seg0Bytes != null) log("segment 0 prefetched during key exchange (${seg0Bytes.size}B)")
         MediaPipeline.downloadAndDecryptSegments(
             http, media, primary.key, primary.iv, variantUrl, outFile,
-            headers = headers, keysByUri = keysByUri, overwrite = overwrite, log = log)
-        return AcquireResult(
+            headers = headers, keysByUri = keysByUri, overwrite = overwrite, prefetched = prefetched, log = log)
+        return@runBlocking AcquireResult(
             output = outFile, variantUri = variant.uri, quality = M3u8.validateQuality(quality),
             keyUri = primary.keyUri, keyUris = uniqueUris,
             bytes = outFile.length(), inlineCkc = dispCkc != null && uniqueUris.size == 1)
