@@ -1962,6 +1962,15 @@ class PlayerViewModel @Inject constructor(
                     kotlinx.coroutines.delay(1500)
                 }
             }
+            // Warm THIS song's decrypt (native lossless/Atmos acquire + standalone AAC fallback)
+            // while we're still paused here, not only once the user presses Play. Without this,
+            // the restored (first) song pays its acquire+decrypt cost fully foreground/blocking —
+            // every OTHER song in the queue hides that same cost behind prefetchSong firing a
+            // track ahead of time, but the first song after a restore has no earlier track to
+            // hide behind it, so it alone showed the full ~15s (failed Atmos attempt + AAC
+            // decrypt) as a dead wait right after pressing Play. Doesn't touch player/MediaSession
+            // — can't trigger the auto-resume bug the deferred-load above exists to avoid.
+            prefetchSong(song)
         } catch (_: Exception) {}
     }
 

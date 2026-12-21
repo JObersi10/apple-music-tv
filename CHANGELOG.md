@@ -32,6 +32,23 @@ All notable user-facing changes, newest first. Versions match the
 - The Atmos/Lossless/Hi-Res quality badge now sits lower and fades/slides with the rest of the
   chrome instead of a separate scale-pop.
 - Tapping the already-active account no longer force-restarts the app.
+- Playlist pages: the Play/Shuffle row was painting a flat background over the new colour
+  backdrop, blotting it out.
+- Artist page: Left/Right could trigger the same vertical "snap back to the hero" the page does
+  when you leave it going Up/Down, because the last-pressed-direction tracking didn't reset on a
+  horizontal press. Fixed.
+- Now Playing: the play button no longer visibly "sinks" into place for a beat after returning
+  from idle — the controls' own fade and the block's reflow were on two different timings.
+- Synced lyrics (and the 3-dot wait indicator) no longer micro-jitter once a second during long
+  holds or gaps — the smoothed playback clock was re-snapping to the exact server position every
+  tick instead of blending it in.
+- Lyrics now render uncapped on phones/tablets and stronger TV boxes (the ~31fps throttle built
+  for this generation of Fire TV now only applies to Fire TV / low-RAM devices).
+- The Settings accent-colour picker now actually reaches every screen live — it was a plain
+  `StateFlow` read inside Compose UI, which doesn't trigger recomposition on its own, so most
+  screens only picked up a new colour after an unrelated recompose (e.g. leaving and re-entering).
+  Also fixed `AmTokens.Color.Accent`, used across every v2 screen, which was a frozen literal
+  (ignored the picker entirely).
 
 ## [2.0] — 2026-12-13
 

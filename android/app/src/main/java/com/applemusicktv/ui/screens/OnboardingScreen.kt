@@ -161,7 +161,7 @@ fun OnboardingScreen(vm: OnboardingViewModel, onDone: () -> Unit, modifier: Modi
 @Composable
 @OptIn(ExperimentalTvMaterial3Api::class)
 private fun StepAccount(vm: OnboardingViewModel, s: com.applemusicktv.ui.viewmodel.OnboardingState, narrow: Boolean = false) {
-    StepHeader("Sign in", "Scan with your phone — it gets two ways to connect and nothing needs typing on this TV.")
+    StepHeader("Sign in", "Scan with your phone — it gets three ways to connect and nothing needs typing on this TV.")
 
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
@@ -188,9 +188,12 @@ private fun StepAccount(vm: OnboardingViewModel, s: com.applemusicktv.ui.viewmod
             Spacer(Modifier.height(18.dp))
             Text(
                 "On that page, pick one:\n" +
-                    "1. Paste a Music-User-Token (from the AM MUT Extractor app), or\n" +
-                    "2. Type your Apple ID on the phone — Apple’s sign-in opens right here on the TV and fills in as you type, and the TV grabs the token itself, or\n" +
-                    "3. Sign in natively (below) — lossless directly on this TV, no web login and no PC.",
+                    "1. Native sign-in (recommended, below) — type your Apple ID on the phone, nothing opens on " +
+                    "the TV, and it unlocks Lossless/Hi-Res/Dolby Atmos.\n" +
+                    "2. Type your Apple ID on the phone another way — Apple's own sign-in opens here on the TV " +
+                    "and fills in as you type; the TV grabs the token itself.\n" +
+                    "3. Paste a Music-User-Token directly (from the AM MUT Extractor app) — for when you " +
+                    "already have one.",
                 fontSize = 14.sp, color = Color(0xFF888888), lineHeight = 19.sp,
             )
             Spacer(Modifier.height(6.dp))
@@ -212,7 +215,7 @@ private fun StepAccount(vm: OnboardingViewModel, s: com.applemusicktv.ui.viewmod
             OnbButton("Sign in on this TV instead", onClick = { showSignInWarn = true })
             Spacer(Modifier.height(18.dp))
             val nativeUrl = s.phoneUrl.trimEnd('/') + "/signin#native"
-            Text("Or sign in natively — lossless on this TV, no PC", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            Text("Native sign-in (recommended) — lossless on this TV, no PC", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
             Spacer(Modifier.height(6.dp))
             Text(
                 "Open this address on your phone and sign in there natively:\n" +

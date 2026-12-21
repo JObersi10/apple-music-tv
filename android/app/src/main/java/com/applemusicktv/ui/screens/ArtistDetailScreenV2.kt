@@ -132,6 +132,16 @@ fun ArtistDetailScreenV2(
                 withFrameNanos {}
             }
             heroFocusSettled = true
+            // userInteracted used to flip only on the user's own first key press — which raced
+            // the SAME-frame focus-search resolving the hero circles' explicit `down =
+            // topSongsFirstFocus` target (setting it triggers a recompose of everything reading
+            // it, including lockSpec, right as that first press's directional search runs).
+            // Only ever hit on the very first press after opening the page — a straight Down
+            // from Play did nothing, but any later input worked, since by then the flag was
+            // already true and there was nothing left to race. The suppression window this flag
+            // guards is already over here (the frame-gated wait above just finished), so flip it
+            // now instead of waiting on input.
+            userInteracted = true
         }
     }
 

@@ -161,7 +161,7 @@ private fun PhoneDeviceLoginInfo(vm: ProfileSwitcherViewModel) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Glyph.KEY_ICLOUD, size = 18.dp, color = Color.White)
-            Text("Sign in with Apple device", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+            Text("Native sign-in", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
         }
         Text(
             "Open this address on your phone (same Wi-Fi) and sign in there natively. " +
@@ -294,7 +294,7 @@ fun ProfileSwitcherDialog(
                 .sortedBy { if (it.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID) 0 else 1 }
             if (visibleProfiles.any { it.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID } &&
                 visibleProfiles.size > 1) {
-                Text("Native = this TV, no PC. Other profiles sync from your computer.",
+                Text("Native sign-in = this TV, no computer needed. Other profiles are synced from your computer.",
                     fontSize = 11.sp, color = Color(0xFF777777))
             }
             val firstRowFocus = remember { FocusRequester() }
@@ -357,15 +357,15 @@ fun ProfileSwitcherDialog(
             Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF2A2A2A)).padding(top = 4.dp))
             Text("Add account", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DialogButton("Apple ID device", mode == "device") { mode = "device" }
-                DialogButton("MUT token", mode == "mut") { mode = "mut" }
+                DialogButton("Native sign-in (recommended)", mode == "device") { mode = "device" }
+                DialogButton("Paste a token", mode == "mut") { mode = "mut" }
             }
             if (mode == "mut") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Paste a Music-User-Token. MUT profiles keep the classic AAC playback path.", fontSize = 12.sp, color = Color(0xFF999999))
+                    Text("For when you already have a Music-User-Token. This path plays AAC only — no Lossless/Hi-Res/Atmos.", fontSize = 12.sp, color = Color(0xFF999999))
                     DialogTextField(mutLabel, { mutLabel = it }, "Label (optional)")
                     DialogTextField(mutToken, { mutToken = it }, "Music-User-Token")
-                    DialogButton("Add MUT profile", true) {
+                    DialogButton("Add token", true) {
                         if (mutToken.length >= 20) vm.addMut(mutLabel, mutToken)
                     }
                 }
@@ -384,7 +384,7 @@ fun ProfileSwitcherDialog(
 /** Where an account actually lives — the switcher has three kinds now, say which. */
 private fun kindLabel(p: com.applemusicktv.data.ProfileMirror): String = when {
     p.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID ->
-        "Native · this TV" + if (p.expired) " (expired — sign in again)" else ""
-    p.type == "device" -> "Device · PC proxy"
-    else -> "MUT token"
+        "Native sign-in · this TV" + if (p.expired) " (expired — sign in again)" else ""
+    p.type == "device" -> "Synced from your computer"
+    else -> "Pasted token"
 }

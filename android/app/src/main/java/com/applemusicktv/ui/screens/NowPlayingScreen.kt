@@ -206,6 +206,22 @@ fun NowPlayingScreen(
             label = "coverGrow",
         )
         val chromeAlpha = 1f - idle
+        // The top spacer below (which positions the whole cover+title+transport block) was driven
+        // by coverGrow's SYMMETRIC 1000ms spec in both directions. Exiting idle, chromeAlpha/idle
+        // already snap the transport row back to full opacity/height in 240ms, so the controls
+        // looked fully "there" while the block was still sliding down into its final resting spot
+        // for up to another ~760ms — "the play button goes way too low in transitioning". Give the
+        // spacer its OWN asymmetric spec: fast exit matching chromeAlpha's snap, but keep the SAME
+        // slow entry coverGrow already uses (not idle's 1600ms) so the cover-size/position sync
+        // that was tuned to fix the earlier "motion overlay lagged the zoom-out" bug is untouched.
+        val topSpacerWeight by animateFloatAsState(
+            if (chromeVisible) 0f else 1f,
+            animationSpec = if (chromeVisible)
+                tween(240, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+            else
+                tween(1000, easing = androidx.compose.animation.core.CubicBezierEasing(0.45f, 0f, 0.55f, 1f)),
+            label = "topSpacerWeight",
+        )
         val backgroundMode = if (screensaverOn && !state.screensaverKeepBackground)
             NowPlayingBackground.BLACK else state.nowPlayingBackground
         DynamicBackground(artworkUrlTemplate = song?.artworkUrl, songKey = song?.id ?: "", appleBgColor = song?.artworkBgColor, beatAnalyzer = playerVm.beatAnalyzer, beatMultiplier = state.beatIntensity, mode = backgroundMode, playing = state.isPlaying, orbSpeed = state.orbSpeed, reduceMotion = state.reduceMotion, lowPower = state.lowPowerMode)
@@ -451,7 +467,7 @@ fun NowPlayingScreen(
                 // controls to the extreme bottom (that over-spread it). On idle the top weight eases down
                 // (3.4→2.1) so the art+title ride a bit HIGHER in screensaver mode — a pure layout move
                 // (no graphicsLayer translate), so the motion cover stays locked to the static cover.
-                Spacer(Modifier.weight(androidx.compose.ui.util.lerp(4.1f, 1.8f, coverGrow)))
+                Spacer(Modifier.weight(androidx.compose.ui.util.lerp(4.1f, 1.8f, topSpacerWeight)))
                 // Live radio: broadcast-style LIVE badge ABOVE the album art.
                 if (state.isLiveRadio) {
                     Row(
@@ -1301,7 +1317,13 @@ private fun rememberSmoothProgressMs(reportedMs: Long, isPlaying: Boolean): andr
     LaunchedEffect(reportedMs) {
         anchorPosMs.longValue  = reportedMs
         anchorRealMs.longValue = System.currentTimeMillis()
-        smoothMs.longValue = reportedMs
+        // Only hard-snap smoothMs here while PAUSED (the continuous per-frame loop below
+        // isn't running then, so this is the only thing that moves the clock). While
+        // PLAYING, just move the anchor and let that loop's next frame compute the value —
+        // snapping here too raced it by a frame, landing a tiny step-correction once a
+        // second. Fast lyric passages masked it; the 3-dot interlude wait and long held
+        // words (nothing else moving) showed it plainly as "it moves a lil bit".
+        if (!isPlaying) smoothMs.longValue = reportedMs
     }
 
     LaunchedEffect(isPlaying) {

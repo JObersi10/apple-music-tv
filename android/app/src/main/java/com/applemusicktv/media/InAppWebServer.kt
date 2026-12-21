@@ -1196,24 +1196,24 @@ function legacyCopy(text,done,b){
 
 <div class=card>
 <h2>Connect Apple Music — pick one</h2>
-<div style="font-size:13px;color:#aaa;line-height:1.55"><b style="color:#fff">Option 1 — Paste your Music-User-Token.</b>
-Get it from the AM MUT Extractor app, or from <code>music.apple.com</code> in a desktop browser (see “How to get your token” below), then paste it here:</div>
+<div style="font-size:13px;color:#aaa;line-height:1.55"><b style="color:#fff">Option 1 — Native sign-in (recommended).</b>
+Email, password and 2FA happen right here on the phone; the TV signs itself in, directly, with no web page and no computer. This is also the only path that unlocks Lossless, Hi-Res and Dolby Atmos. Leave the code box empty first — if Apple sends a code, come back and enter it.</div>
+<form method=GET action=/signin>
+<button class="btn btn-p" type=submit>Start native sign-in</button>
+</form>
+<div style="font-size:13px;color:#aaa;line-height:1.55;margin-top:16px"><b style="color:#fff">Option 2 — Type your Apple ID on this phone, the other way.</b>
+Press the button and Apple's real sign-in page opens <b>on the TV</b>; you then type your email / password / code on the next page here, and it fills in on the TV as you type, with the TV grabbing the token itself. (The login has to happen on the TV: Apple locks the token to its own site, so a phone-only sign-in isn't possible this way.) AAC only — no Lossless/Hi-Res/Atmos.</div>
+<form method=POST action=/request-signin>
+<button class="btn btn-p" type=submit>Open sign-in on the TV, then type here</button>
+</form>
+<div style="font-size:10px;color:#555;margin-top:8px">No phone handy? On the TV: Dev → Account → Sign In opens the same Apple login, typed with the remote.</div>
+<div style="font-size:13px;color:#aaa;line-height:1.55;margin-top:16px"><b style="color:#fff">Option 3 — Paste a Music-User-Token.</b>
+For when you already have one. Get it from the AM MUT Extractor app, or from <code>music.apple.com</code> in a desktop browser (see "How to get your token" below). AAC only — no Lossless/Hi-Res/Atmos.</div>
 <form method=POST action=/set-token>
 <textarea name=mut placeholder="eyJra… paste your Music-User-Token here"></textarea>
 <button class="btn btn-p" type=submit>Save Token</button>
 </form>
 ${if(has)"<form method=POST action=/clear-token><button class='btn btn-s' type=submit>Clear Token</button></form>" else ""}
-<div style="font-size:13px;color:#aaa;line-height:1.55;margin-top:16px"><b style="color:#fff">Option 2 — Type your Apple ID on this phone.</b>
-Press the button and Apple’s real sign-in opens <b>on the TV</b>. Then type your email / password / code on the next page here — it fills the TV screen, and the TV grabs the token itself. (The login has to happen on the TV: Apple locks the token to its own site, so a phone-only sign-in isn’t possible.)</div>
-<form method=POST action=/request-signin>
-<button class="btn btn-p" type=submit>Open sign-in on the TV, then type here</button>
-</form>
-<div style="font-size:10px;color:#555;margin-top:8px">No phone handy? On the TV: Dev → Account → Sign In opens the same Apple login, typed with the remote.</div>
-<div style="font-size:13px;color:#aaa;line-height:1.55;margin-top:16px"><b style="color:#fff">Option 3 — Native lossless sign-in (no web login, no PC).</b>
-Signs this TV in natively for lossless/Atmos — credentials stay on this page, the sign-in runs on the TV itself, and no Apple web page or PC proxy is involved. Leave the code empty first; if Apple sends a code, enter it on that page and tap again.</div>
-<form method=GET action=/signin>
-<button class="btn btn-p" type=submit>Native lossless sign-in page</button>
-</form>
 </div>
 
 <div class=card>
