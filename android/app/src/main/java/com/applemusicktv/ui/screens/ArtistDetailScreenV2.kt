@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -23,6 +24,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -30,6 +32,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -90,6 +93,17 @@ fun ArtistDetailScreenV2(
     // loads behind the video and, with nothing focusable, D-pad focus escaped to the nav bar (looked
     // like "focuses on Home"). Grabbing the Play button keeps focus on this page.
     val heroPlayFocus = remember { FocusRequester() }
+    // Pressing Down from the hero controls must land on the FIRST Top Song (top-left), not
+    // whichever column happens to align with the Play button's x (that was landing on column 2).
+    val topSongsFirstFocus = remember { FocusRequester() }
+    // Scroll-then-focus for Down from the hero: a plain `focusProperties { down = X }` silently
+    // did nothing ("stays on top") because X (the first Top Song) isn't composed yet — the hero
+    // fills the WHOLE viewport, so the very next LazyColumn item sits entirely below the fold and
+    // LazyColumn never composed it. Scrolling first forces it to compose; only then does
+    // requestFocus() have a real node to find. (lazyScope below is set once the LazyColumn + its
+    // CoroutineScope exist, a few lines down — the lambda just needs to be declared up here so
+    // the hero Row, which renders before that point in the same composable, can reference it.)
+    var jumpToTopSongs: () -> Unit by remember { mutableStateOf({}) }
     // Suppress bring-into-view for the hero subtree until the initial programmatic focus has
     // landed: requestFocus() on Play otherwise scrolls the LazyColumn on open (the page visibly
     // jumps/scrolls even though Play is already on screen at the hero's bottom).
@@ -106,8 +120,27 @@ fun ArtistDetailScreenV2(
     var lastKeyDirection by remember { mutableIntStateOf(0) }
     val lockSpec = remember(defaultBringIntoView) {
         object : BringIntoViewSpec {
-            override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float =
-                if (!userInteracted) 0f else defaultBringIntoView.calculateScrollDistance(offset, size, containerSize)
+            override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+                if (!userInteracted) return 0f
+                // REWRITE (was: pass the default spec's raw delta through a dead-zone — that delta
+                // comes from nested-scrollable coordinate reporting, which a Left/Right move inside
+                // Top Songs' LazyRow can hand this OUTER LazyColumn as stale/rounding noise even
+                // though no vertical scroll is actually needed; two dead-zone widenings (0.06x, then
+                // 0.22x) still wasn't reliable, because the dead-zone only ever decides whether to
+                // trust that noisy number, it never fixes the number itself). Now deterministic
+                // instead: anchor the focused item's own top edge at a fixed inset, the same
+                // "pick a rest position and decide the distance TO it" approach AmMinimalBringIntoViewSpec
+                // uses for horizontal rows (shared Home/Browse), so a horizontal-only move can report
+                // whatever stray offset it wants — it still measures as "already at rest" because the
+                // target is computed from where the item SHOULD sit, not from the handed-in delta.
+                val target = containerSize * 0.08f
+                val d = offset - target
+                return when {
+                    d < -size * 0.15f -> d   // focused item sits above its rest spot → correct up to it
+                    d < size * 0.35f -> 0f   // near rest (includes the horizontal-move noise) → leave it
+                    else -> d                // focused item is below its rest spot → scroll down to it
+                }
+            }
         }
     }
     // Only auto-grab Play on FIRST entry to this back-stack entry. On return from a child
@@ -128,11 +161,34 @@ fun ArtistDetailScreenV2(
                 withFrameNanos {}
             }
             heroFocusSettled = true
+            // userInteracted used to flip only on the user's own first key press — which raced
+            // the SAME-frame focus-search resolving the hero circles' explicit `down =
+            // topSongsFirstFocus` target (setting it triggers a recompose of everything reading
+            // it, including lockSpec, right as that first press's directional search runs).
+            // Only ever hit on the very first press after opening the page — a straight Down
+            // from Play did nothing, but any later input worked, since by then the flag was
+            // already true and there was nothing left to race. The suppression window this flag
+            // guards is already over here (the frame-gated wait above just finished), so flip it
+            // now instead of waiting on input.
+            userInteracted = true
         }
     }
 
     val scope = rememberCoroutineScope()
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    jumpToTopSongs = {
+        scope.launch {
+            // Top Songs (item 1) sits entirely below the fold behind the full-viewport hero, so
+            // this is its FIRST composition — many SongCell images composing+requesting all at
+            // once. Animating this scroll meant that burst of composition work competed with the
+            // scroll's own animation frames, which is what "chops heavily" (only going down, since
+            // going back up the row is already composed — nothing left to compose). A plain
+            // instant jump has no animation frames to drop in the first place.
+            listState.scrollToItem(1, 0)
+            withFrameNanos {}                      // let that layout pass land
+            runCatching { topSongsFirstFocus.requestFocus() }
+        }
+    }
     // Bright at the top, darker the more you scroll down. Driven by the first item's scroll offset
     // (once past item 0 it's fully dark). 0 → no dim, 1 → full dim.
     val darkFrac by remember {
@@ -199,7 +255,11 @@ fun ArtistDetailScreenV2(
                             transformOrigin = TransformOrigin(0.5f, 0f)
                         },
                 ) {
-                    MotionCover(url = videoUrl, onReady = { heroVideoReady = true }, modifier = Modifier.fillMaxSize())
+                    // The shared MotionCover's default cap (720x720, a SQUARE bound meant for the
+                    // small Now Playing cover) rejects a 1280x720 16:9 rendition outright (width
+                    // 1280 > 720), forcing a much smaller fallback variant on this full-bleed
+                    // hero — "the artist hero video is low quality". Widen it for a landscape banner.
+                    MotionCover(url = videoUrl, maxVideoWidth = 1280, maxVideoHeight = 720, maxVideoBitrate = 4_000_000, onReady = { heroVideoReady = true }, modifier = Modifier.fillMaxSize())
                 }
             }
             // Keep the top/middle of the photo bright; only the bottom fades to the page so the name +
@@ -213,8 +273,10 @@ fun ArtistDetailScreenV2(
                 ),
             ))
             // Extra dim that grows with scroll — bright at top, darker going down.
+            // drawBehind defers the darkAnim read to the draw phase only — a plain .background()
+            // with this alpha recomposed the whole Box every animation frame during scroll (perf).
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(overlayH)
-                .background(Color.Black.copy(alpha = 0.7f * darkAnim)))
+                .drawBehind { drawRect(Color.Black, alpha = 0.7f * darkAnim) })
         }
     // BringIntoViewSpec is consumed at the LazyColumn's OWN call site (not inside items), so the
     // suppression must WRAP the LazyColumn — providing it inside the hero item did nothing, which is
@@ -230,9 +292,17 @@ fun ArtistDetailScreenV2(
             .onPreviewKeyEvent { ev ->
                 if (ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) {
                     userInteracted = true
+                    // lastKeyDirection must reflect the LAST arrow pressed, not just the last
+                    // vertical one — otherwise a stale Down/Up value lingers across Left/Right
+                    // presses, and if the hero's onFocusChanged snap (below) fires from a
+                    // horizontal focus-subtree crossing, it replays the old vertical snap
+                    // (animateScrollToItem) even though the user only pressed Left/Right —
+                    // the reported "left or right does the same jumping vertically".
                     when (ev.key) {
                         androidx.compose.ui.input.key.Key.DirectionDown -> lastKeyDirection = 1
                         androidx.compose.ui.input.key.Key.DirectionUp -> lastKeyDirection = -1
+                        androidx.compose.ui.input.key.Key.DirectionLeft,
+                        androidx.compose.ui.input.key.Key.DirectionRight -> lastKeyDirection = 0
                     }
                 }
                 false
@@ -297,9 +367,9 @@ fun ArtistDetailScreenV2(
                     if (state.topSongs.isNotEmpty()) {
                         Spacer(Modifier.height(16.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                            HeroCircle(com.applemusicktv.ui.components.Glyph.SHUFFLE, size = 52, bg = Color(0x33FFFFFF)) { playerVm.playAlbum(state.topSongs.shuffled(), 0) }
-                            HeroCircle(com.applemusicktv.ui.components.Glyph.PLAY, size = 72, bg = AmTokens.Color.Accent, iconSize = 26, focusRequester = heroPlayFocus) { playerVm.playAlbum(state.topSongs, 0) }
-                            HeroCircle(com.applemusicktv.ui.components.Glyph.RADIO, size = 52, bg = Color(0x33FFFFFF)) { vm.playStation { songs -> playerVm.playAlbum(songs, 0) } }
+                            HeroCircle(com.applemusicktv.ui.components.Glyph.SHUFFLE, size = 52, bg = Color(0x33FFFFFF), onDown = jumpToTopSongs) { playerVm.playAlbum(state.topSongs.shuffled(), 0) }
+                            HeroCircle(com.applemusicktv.ui.components.Glyph.PLAY, size = 72, bg = AmTokens.Color.Accent, iconSize = 26, focusRequester = heroPlayFocus, onDown = jumpToTopSongs) { playerVm.playAlbum(state.topSongs, 0) }
+                            HeroCircle(com.applemusicktv.ui.components.Glyph.RADIO, size = 52, bg = Color(0x33FFFFFF), onDown = jumpToTopSongs) { vm.playStation { songs -> playerVm.playAlbum(songs, 0) } }
                         }
                     }
                 }
@@ -323,6 +393,7 @@ fun ArtistDetailScreenV2(
                     artUrl = { it.artworkUrl(96) },
                     onClick = { idx -> playerVm.playAlbum(state.topSongs, idx) },
                     onLongClick = { idx -> menuSong = state.topSongs.getOrNull(idx) },
+                    firstItemFocus = topSongsFirstFocus,
                 )
             }
         }
@@ -557,12 +628,22 @@ private fun AboutFact(label: String, value: String) {
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
+/** Darker shade of the user's chosen accent for a focused accent-coloured control — was a
+ *  hardcoded red regardless of the Settings accent picker. */
+private fun darkerAccent(): Color {
+    val c = com.applemusicktv.data.AccentStore.currentColor()
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(android.graphics.Color.rgb((c.red * 255).toInt(), (c.green * 255).toInt(), (c.blue * 255).toInt()), hsv)
+    hsv[2] *= 0.78f
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+
 @Composable
 private fun HeroPill(glyph: com.applemusicktv.ui.components.Glyph, label: String, bg: Color, onClick: () -> Unit) {
     com.applemusicktv.ui.components.AmClickBox(
         onClick = onClick,
         shape = RoundedCornerShape(50),
-        containerColor = bg, focusedColor = if (bg == AmTokens.Color.Accent) Color(0xFFFF3B54) else Color(0x55FFFFFF),
+        containerColor = bg, focusedColor = if (bg == AmTokens.Color.Accent) darkerAccent() else Color(0x55FFFFFF),
         focusedScale = 1.06f,
     ) {
         Row(Modifier.padding(horizontal = 18.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -575,14 +656,28 @@ private fun HeroPill(glyph: com.applemusicktv.ui.components.Glyph, label: String
 /** Circular hero transport button (Apple iPad artist layout: Shuffle · Play · Station). */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun HeroCircle(glyph: com.applemusicktv.ui.components.Glyph, size: Int, bg: Color, iconSize: Int = 18, focusRequester: FocusRequester? = null, onClick: () -> Unit) {
+private fun HeroCircle(glyph: com.applemusicktv.ui.components.Glyph, size: Int, bg: Color, iconSize: Int = 18, focusRequester: FocusRequester? = null, onDown: (() -> Unit)? = null, onClick: () -> Unit) {
     com.applemusicktv.ui.components.AmClickBox(
         onClick = onClick,
         shape = CircleShape,
         containerColor = bg,
-        focusedColor = if (bg == AmTokens.Color.Accent) Color(0xFFFF3B54) else Color(0x66FFFFFF),
+        focusedColor = if (bg == AmTokens.Color.Accent) darkerAccent() else Color(0x66FFFFFF),
         focusedScale = 1.12f,
-        modifier = (if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier).size(size.dp),
+        modifier = (if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            // REWRITE: a plain `focusProperties { down = target }` silently does nothing when the
+            // target isn't composed yet — and it never is here, because the hero fills the WHOLE
+            // viewport, so Top Songs (the very next LazyColumn item) is entirely below the fold
+            // and LazyColumn hasn't composed it. That's why Down from the hero did nothing at all
+            // ("stays on top") — the jump target never existed for requestFocus() to find. Fix:
+            // scroll FIRST (forces Top Songs to compose), THEN request focus on it next frame.
+            .then(
+                if (onDown != null) Modifier.onPreviewKeyEvent { ev ->
+                    if (ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown &&
+                        ev.key == androidx.compose.ui.input.key.Key.DirectionDown
+                    ) { onDown(); true } else false
+                } else Modifier,
+            )
+            .size(size.dp),
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             com.applemusicktv.ui.components.Icon(glyph, size = iconSize.dp, color = Color.White)
@@ -592,13 +687,14 @@ private fun HeroCircle(glyph: com.applemusicktv.ui.components.Glyph, size: Int, 
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun AlbumRowV2(albums: List<Album>, onAlbumClick: (String) -> Unit) {
+private fun AlbumRowV2(albums: List<Album>, onAlbumClick: (String) -> Unit, firstItemFocus: FocusRequester? = null) {
     // end=24 + roomier vertical padding so the focused card's scale + glow isn't hard-cut at the
     // screen edge (Featured/Albums rows). LazyRow clips to its bounds, so the padding IS the margin.
     LazyRow(contentPadding = PaddingValues(start = 24.dp, top = 10.dp, end = 24.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(AmTokens.Space.md)) {
-        items(albums, key = { it.id }) { album ->
+        itemsIndexed(albums, key = { _, it -> it.id }) { i, album ->
             AmCard(title = album.title, subtitle = album.artistName.ifBlank { null },
-                artworkUrl = album.artworkUrl(312), width = 156, onClick = { onAlbumClick(album.id) })
+                artworkUrl = album.artworkUrl(312), width = 156, onClick = { onAlbumClick(album.id) },
+                modifier = if (i == 0 && firstItemFocus != null) Modifier.focusRequester(firstItemFocus) else Modifier)
         }
     }
 }

@@ -48,6 +48,9 @@ class MusicRepository @Inject constructor(
     private val directBrowse: com.applemusicktv.data.datasource.DirectBrowseSource,
     private val standalonePrefs: com.applemusicktv.data.StandalonePreferences,
     private val directClient: com.applemusicktv.media.AppleDirectClient,
+    private val qualityPrefs: com.applemusicktv.data.AudioQualityPreferences,
+    private val profilePrefs: com.applemusicktv.data.ProfilePreferences,
+    private val nativeHiroProvider: com.applemusicktv.data.NativeHiroProvider,
 ) {
     /**
      * Standalone means *everything* on device — browse, library, search, artwork and
@@ -55,13 +58,33 @@ class MusicRepository @Inject constructor(
      * reachable and standalone is off; the server-down case falls through to the same
      * direct path, which is why it doubles as the offline fallback.
      */
-    private val useProxy get() = serverPrefs.serverReachable && !standalonePrefs.isEnabled()
+    // Data routing follows the raw standalone toggle, not the quality override:
+    // Lossless/Atmos/Hi-Res changes only the audio source (native Hiro -> MUT AAC),
+    // never whether browse/library/search/lyrics talk directly to Apple via MUT.
+    private val useProxy get() = serverPrefs.serverReachable && !standalonePrefs.rawEnabled()
 
-    /** Love (1) / Dislike (-1) / clear (0) a song (or album/playlist). Proxy path for now; a
-     *  standalone (direct amp-api) mirror is a TODO. Returns false if it couldn't reach the server. */
+    /** Love (1) / Dislike (-1) / clear (0) a song (or album/playlist). Returns false if neither
+     *  the direct nor (on a 404/400) the catalog-copy retry worked. */
     suspend fun setRating(id: String, type: String, value: Int): Boolean {
         // Standalone / server-down → rate directly on amp-api so love/dislike still works.
-        if (!useProxy) return direct.setRating(id, type, value)
+        if (!useProxy) {
+            if (direct.setRating(id, type, value)) return true
+            // server/routes/ratings.ts has a catalog<->library fallback retry for exactly this
+            // (its own comment: "this is what fixed loving a library track"), but the standalone
+            // mirror never got it — a library row whose library-* rating Apple rejects (matched/
+            // uploaded rows where only the catalog copy is a valid rating target) just failed
+            // outright on-device, with no retry, which is very likely the actual "ratings keeps
+            // on 404" case here (Fire TV defaults to standalone, so most ratings take this path).
+            if (type.startsWith("library-")) {
+                val mut = mutPrefs.getMUT()
+                val catId = runCatching { directClient.resolveCatalogFor(id, mut) }.getOrNull()
+                if (catId != null && catId != id) {
+                    val catType = type.removePrefix("library-")
+                    return direct.setRating(catId, catType, value)
+                }
+            }
+            return false
+        }
         return runCatching { api.setRating(type, id, com.applemusicktv.data.network.RatingBody(value)); true }
             .getOrDefault(false)
     }
@@ -192,18 +215,33 @@ class MusicRepository @Inject constructor(
         containerGlobalId: String? = null, containerLibraryId: String? = null,
         containerType: Int? = null, featureName: String? = null, albumAdamId: String? = null,
     ) {
-        // NOT gated on useProxy: reporting needs the proxy (it injects bearer+MUT), but in
-        // standalone mode useProxy is false even when the proxy is up on the LAN — which made
-        // play reporting silently never fire on standalone devices (user: "does not report
-        // which playlists I play" — in fact it reported nothing at all). Attempt always;
-        // runCatching swallows proxy-down failures (background, no UX impact). The USER
-        // toggle (PlayReportingPreferences, default off) still gates at the call site.
+        // Standalone-primary devices have no PC proxy to route through, so reporting must POST
+        // straight to Apple from here — the proxy path was the only one that ever existed,
+        // which is why Recently Played stayed empty here even after it was un-gated from
+        // useProxy (there was simply nothing on the other end of that call). Device already
+        // holds bearer+MUT for DRM/webPlayback, so no proxy is needed for this either.
+        val utcOffset = (java.util.TimeZone.getDefault().rawOffset / 1000).toInt()
+        if (!useProxy) {
+            runCatching {
+                val bearer = directClient.getBearer()
+                val mut = mutPrefs.getMUT()
+                if (bearer.isEmpty() || mut.isEmpty()) return@runCatching
+                directClient.reportPlay(
+                    songId = songId, event = event, durationMs = durationMs, endPositionMs = endPositionMs,
+                    bearer = bearer, mut = mut, storefront = direct.storefront,
+                    containerGlobalId = containerGlobalId, containerLibraryId = containerLibraryId,
+                    containerType = containerType, featureName = featureName, albumAdamId = albumAdamId,
+                    utcOffsetSeconds = utcOffset,
+                )
+            }
+            return
+        }
         runCatching {
             api.reportPlay(
                 com.applemusicktv.data.network.ReportPlayBody(
                     songId = songId, event = event, durationMs = durationMs,
                     endPositionMs = endPositionMs,
-                    utcOffsetSeconds = (java.util.TimeZone.getDefault().rawOffset / 1000).toInt(),
+                    utcOffsetSeconds = utcOffset,
                     containerGlobalId = containerGlobalId,
                     containerLibraryId = containerLibraryId,
                     containerType = containerType,
@@ -293,6 +331,16 @@ class MusicRepository @Inject constructor(
     private fun CategorySectionDto.toGroup() =
         CategoryGroup(title, items.map { Curator(it.id, it.name, it.kind, it.isApple, it.artworkUrl) })
 
+    /** Search screen's "Browse Categories" grid — a distinct hand-curated Apple feed
+     *  (recommendations?name=search-landing), not the Genres/Moods/Decades rooms above. */
+    suspend fun getSearchLandingCategories(): Result<List<CategoryGroup>> =
+        if (!useProxy) runCatching { direct.getSearchLandingCategories().map { it.toGroup() } }
+        else runCatching {
+            api.getSearchLandingCategories().sections.map { s ->
+                CategoryGroup(s.title, s.items.map { Curator(it.id, it.name, it.kind, it.isApple, it.artworkUrl) })
+            }
+        }
+
     suspend fun getGenres() =
         if (!useProxy) direct.genres().map { g -> g.filter { it.name.isNotEmpty() && it.id != "34" } }
         else runCatching { api.getGenres().genres }
@@ -316,7 +364,7 @@ class MusicRepository @Inject constructor(
             val fx = directLyrics.footerFor(songId)
             // Standalone has no single "none" signal; treat a completed empty fetch as confirmed-none.
             com.applemusicktv.data.network.LyricsResult(lines, directLyrics.creditsFor(songId),
-                fx?.origin, fx?.maker, fx?.uploader, source = if (lines.isEmpty()) "none" else null)
+                fx?.origin, fx?.maker, fx?.uploader, source = if (lines.isEmpty()) "none" else directLyrics.sourceFor(songId))
         } else runCatching {
             val r = api.getLyrics(songId, only)
             com.applemusicktv.data.network.LyricsResult(r.lines, r.writtenBy, r.origin, r.maker, r.uploader, r.source)
@@ -366,11 +414,24 @@ class MusicRepository @Inject constructor(
     }
 
     // ── Full song stream URL ───────────────────────────────────────────────
+    /**
+     * Quality suffix for proxy song streams: only sent when a
+     * quality toggle is on AND the active profile is a device
+     * profile. MUT profiles (and quality-off) keep the stock
+     * URL, so the legacy AAC path is byte-identical.
+     */
+    private fun qualitySuffix(): String {
+        val q = qualityPrefs.requestedQuality() ?: return ""
+        if (!profilePrefs.isDeviceActive()) return ""
+        val pid = profilePrefs.activeIdValue() ?: return ""
+        return "?q=$q&profile=$pid"
+    }
+
     fun streamUrl(songId: String): String =
-        "${serverPrefs.effectiveBaseUrl()}api/stream/$songId"
+        "${serverPrefs.effectiveBaseUrl()}api/stream/$songId${qualitySuffix()}"
 
     fun prefetchUrl(songId: String): String =
-        "${serverPrefs.effectiveBaseUrl()}api/stream/prefetch/$songId"
+        "${serverPrefs.effectiveBaseUrl()}api/stream/prefetch/$songId${qualitySuffix()}"
 
     fun serverBaseUrl(): String = serverPrefs.effectiveBaseUrl().trimEnd('/')
 
@@ -392,6 +453,29 @@ class MusicRepository @Inject constructor(
         if (!useProxy) direct.libraryPlaylists().map { it.playlists }
         else apiCall { api.getLibraryPlaylists(limit).playlists }
 
+    /** The user's real Apple Music "Pins" (the official app's own Library > Pins folder) — proxy
+     *  only for now, same as music videos above; there's no standalone/direct mirror yet. Read-only:
+     *  no confirmed write endpoint, so this app's own pin/unpin still goes through PinsPreferences. */
+    suspend fun getApplePins(): Result<List<com.applemusicktv.data.PinItem>> =
+        if (!useProxy) direct.libraryPins()
+        else apiCall {
+            api.getLibraryPins().pins.mapNotNull { p ->
+                val title = when (p.kind) {
+                    "artist" -> p.name
+                    "playlist" -> p.title ?: p.name
+                    else -> p.title ?: p.name
+                } ?: return@mapNotNull null
+                val subtitle = when (p.kind) {
+                    "playlist" -> p.curatorName.orEmpty()
+                    "artist" -> ""
+                    else -> p.artistName.orEmpty()
+                }
+                com.applemusicktv.data.PinItem(
+                    type = p.kind, id = p.id, title = title, subtitle = subtitle, artworkUrl = p.artworkUrl,
+                )
+            }
+        }
+
     // ── Library writes ──────────────────────────────────────────────────
     /** Add a song (or album/video) to the user's library. A song's catalog id is what Apple wants;
      *  a library id (starts with "i.") is already in the library, so it's a no-op success. */
@@ -409,7 +493,7 @@ class MusicRepository @Inject constructor(
         // searching the catalog for its title + artist, then add THAT.
         var song = song
         if (song.id.startsWith("ra.")) {
-            val catId = directClient.searchCatalogSongId(song.title, song.artistName, mutPrefs.getMUT())
+            val catId = directClient.searchCatalogSongId(song.title, song.artistName, mutPrefs.getMUT(), song.durationMs)
                 ?: return Result.failure(IllegalStateException("Couldn't find \"${song.title}\" in the catalog to add"))
             song = song.copy(id = catId)
         }
@@ -496,6 +580,92 @@ class MusicRepository @Inject constructor(
         api.clearMUT()
     }
 
+    // ── Profiles (MUT fallback + device/Hiro playback) ───────
+    suspend fun refreshProfiles(): ProfilesResponse {
+        val r = api.getProfiles()
+        val serverList = r.profiles.map {
+            com.applemusicktv.data.ProfileMirror(
+                id = it.id, label = it.label, type = it.type,
+                email = it.email, storefront = it.storefront, hasMut = it.hasMut,
+            )
+        }
+        // Merge the on-device native account back in: the proxy list knows nothing about
+        // it, and store() would otherwise wipe it on every sync. A server device profile
+        // for the same email wins (dedupe); no native session drops the synthetic entry.
+        val hiro = nativeHiroProvider.hiro
+        val nativeEmail = hiro.loadAccountEmail()
+        val hasNative = hiro.hasSessionCached()
+        val serverHasSameDevice = serverList.any {
+            it.type == "device" && nativeEmail != null && it.email.equals(nativeEmail, ignoreCase = true)
+        }
+        val merged = when {
+            hasNative && !serverHasSameDevice -> serverList.filter { it.id != com.applemusicktv.data.ProfilePreferences.NATIVE_ID } +
+                com.applemusicktv.data.ProfileMirror(
+                    id = com.applemusicktv.data.ProfilePreferences.NATIVE_ID,
+                    label = nativeEmail ?: "Native device",
+                    type = "device",
+                    email = nativeEmail,
+                    storefront = hiro.loadSession()?.storefront,
+                    hasMut = false,
+                )
+            else -> serverList.filter { it.id != com.applemusicktv.data.ProfilePreferences.NATIVE_ID }
+        }
+        // The server has no concept of the native profile at all, so its own activeId can
+        // never be NATIVE_ID — if the user just activated the native account locally
+        // (ProfileSwitcherViewModel.activate -> repo.activateProfile sets it via
+        // setActiveLocal, then restarts the app), a later refreshProfiles() on the very
+        // next boot must not let the server's stale activeId silently clobber that choice
+        // back to whatever was last active server-side. Trust the local pick only when it's
+        // the native row and it still exists; otherwise the server stays authoritative.
+        val localActive = profilePrefs.activeIdValue()
+        val active = when {
+            localActive == com.applemusicktv.data.ProfilePreferences.NATIVE_ID &&
+                merged.any { it.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID } -> localActive
+            r.activeId != null -> r.activeId
+            else -> merged.firstOrNull { it.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID }?.id
+                ?: localActive?.takeIf { id -> merged.any { it.id == id } }
+        }
+        profilePrefs.store(merged, active)
+        return r
+    }
+
+    suspend fun addMutProfile(label: String, mut: String) {
+        mutPrefs.setMUT(mut)
+        api.addMutProfile(CreateMutProfileBody(label = label, mut = mut))
+        refreshProfiles()
+    }
+
+    suspend fun activateProfile(id: String) {
+        // Native profile is local-only — no server row to activate.
+        if (id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID) {
+            profilePrefs.setActiveLocal(id)
+            return
+        }
+        val r = api.activateProfile(id)
+        val mut = (r["mut"] as? String)?.takeIf { it.isNotBlank() }
+        if (mut != null) mutPrefs.setMUT(mut)
+        refreshProfiles()
+    }
+
+    suspend fun deleteProfile(id: String) {
+        // Deleting the native profile drops the on-device session too, locally only.
+        if (id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID) {
+            nativeHiroProvider.hiro.logout()
+            profilePrefs.removeNativeProfile()
+            return
+        }
+        api.deleteProfile(id)
+        refreshProfiles()
+    }
+
+    suspend fun startDeviceLogin(email: String, password: String, label: String = "") =
+        api.startDeviceLogin(DeviceLoginStartBody(email = email, password = password, label = label))
+
+    suspend fun deviceLoginStatus(jobId: String) = api.deviceLoginStatus(jobId)
+
+    suspend fun submitDeviceLoginCode(jobId: String, code: String) =
+        api.submitDeviceLoginCode(jobId, DeviceLoginCodeBody(code = code))
+
     // ── Mappers ───────────────────────────────────────────────────────────
     fun songFromDto(dto: SongDto) = Song(
         id             = dto.id,
@@ -532,6 +702,9 @@ class MusicRepository @Inject constructor(
         motionUrl      = dto.motionUrl,
         tagline        = dto.tagline,
         wideArtworkUrl = dto.wideArtworkUrl,
+        heroUrl        = dto.heroUrl,
+        heroBgColor    = dto.heroBgColor,
+        heroTextColor  = dto.heroTextColor,
     )
 
     /** Search playlists render as album-style cards; the "pl.*" id routes to the playlist screen. */

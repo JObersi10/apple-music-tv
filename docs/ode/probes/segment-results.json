@@ -1,0 +1,80 @@
+[
+  {
+    "title": "Hotel California",
+    "adamId": "635770202",
+    "flavors": {
+      "28:ctrp256": {
+        "present": true,
+        "key_method": "ISO-23001-7",
+        "key_uri_scheme": "data:",
+        "target_duration": "10",
+        "segment_count": 40,
+        "segment_ext": "c.wa.mp4",
+        "segment_bytes": 13415713,
+        "segment_magic_hex": "0000001c6674797069736f3500000001",
+        "ffprobe_tail": "_brand     : iso5     minor_version   : 1     compatible_brands: isomiso5hlsf     creation_time   : 2026-12-04T04:20:43.000000Z   Duration: 00:06:31.40, start: 0.000000, bitrate: 274 kb/s   Stream #0:0[0x1](und): Audio: aac (LC) (mp4a / 0x6134706D), 44100 Hz, stereo, fltp, 267 kb/s (default)     Metadata:       creation_time   : 2026-12-04T04:20:43.000000Z       handler_name    : Core Media Audio "
+      },
+      "30:cbcp256": {
+        "present": true,
+        "key_method": "SAMPLE-AES",
+        "key_uri_scheme": "skd:",
+        "target_duration": "10",
+        "segment_count": 40,
+        "segment_ext": "c.wa.mp4",
+        "segment_bytes": 13143849,
+        "segment_magic_hex": "0000001c6674797069736f3500000001",
+        "ffprobe_tail": "_brand     : iso5     minor_version   : 1     compatible_brands: isomiso5hlsf     creation_time   : 2026-12-04T04:20:42.000000Z   Duration: 00:06:31.40, start: 0.000000, bitrate: 268 kb/s   Stream #0:0[0x1](und): Audio: aac (LC) (mp4a / 0x6134706D), 44100 Hz, stereo, fltp, 267 kb/s (default)     Metadata:       creation_time   : 2026-12-04T04:20:42.000000Z       handler_name    : Core Media Audio "
+      },
+      "37:ibhp256": {
+        "present": true,
+        "key_method": "SAMPLE-AES",
+        "key_uri_scheme": "https:",
+        "target_duration": "10",
+        "segment_count": 40,
+        "segment_ext": "c.wa.mp4",
+        "segment_bytes": 13143849,
+        "segment_magic_hex": "0000001c6674797069736f3500000001",
+        "ffprobe_tail": "_brand     : iso5     minor_version   : 1     compatible_brands: isomiso5hlsf     creation_time   : 2026-12-04T04:20:42.000000Z   Duration: 00:06:31.40, start: 0.000000, bitrate: 268 kb/s   Stream #0:0[0x1](und): Audio: aac (LC) (mp4a / 0x6134706D), 44100 Hz, stereo, fltp, 267 kb/s (default)     Metadata:       creation_time   : 2026-12-04T04:20:42.000000Z       handler_name    : Core Media Audio "
+      }
+    }
+  },
+  {
+    "title": "Time",
+    "adamId": "1065973706",
+    "flavors": {
+      "28:ctrp256": {
+        "present": true,
+        "key_method": "ISO-23001-7",
+        "key_uri_scheme": "data:",
+        "target_duration": "10",
+        "segment_count": 43,
+        "segment_ext": "c.wa.mp4",
+        "segment_bytes": 15373073,
+        "segment_magic_hex": "0000001c6674797069736f3500000001",
+        "ffprobe_tail": "_brand     : iso5     minor_version   : 1     compatible_brands: isomiso5hlsf     creation_time   : 2026-08-27T19:33:24.000000Z   Duration: 00:07:02.90, start: 0.000000, bitrate: 290 kb/s   Stream #0:0[0x1](und): Audio: aac (LC) (mp4a / 0x6134706D), 44100 Hz, stereo, fltp, 283 kb/s (default)     Metadata:       creation_time   : 2026-08-27T19:33:24.000000Z       handler_name    : Core Media Audio "
+      },
+      "30:cbcp256": {
+        "present": true,
+        "key_method": "SAMPLE-AES",
+        "key_uri_scheme": "skd:",
+        "target_duration": "10",
+        "segment_count": 43,
+        "segment_ext": "c.wa.mp4",
+        "segment_bytes": 15079354,
+        "segment_magic_hex": "0000001c6674797069736f3500000001",
+        "ffprobe_tail": "_brand     : iso5     minor_version   : 1     compatible_brands: isomiso5hlsf     creation_time   : 2026-08-27T19:33:23.000000Z   Duration: 00:07:02.90, start: 0.000000, bitrate: 285 kb/s   Stream #0:0[0x1](und): Audio: aac (LC) (mp4a / 0x6134706D), 44100 Hz, stereo, fltp, 283 kb/s (default)     Metadata:       creation_time   : 2026-08-27T19:33:23.000000Z       handler_name    : Core Media Audio "
+      },
+      "37:ibhp256": {
+        "present": true,
+        "key_method": "SAMPLE-AES",
+        "key_uri_scheme": "https:",
+        "target_duration": "10",
+        "segment_count": 43,
+        "segment_ext": "c.wa.mp4",
+        "segment_bytes": 15079354,
+        "segment_magic_hex": "0000001c6674797069736f3500000001",
+        "ffprobe_tail": "_brand     : iso5     minor_version   : 1     compatible_brands: isomiso5hlsf     creation_time   : 2026-08-27T19:33:23.000000Z   Duration: 00:07:02.90, start: 0.000000, bitrate: 285 kb/s   Stream #0:0[0x1](und): Audio: aac (LC) (mp4a / 0x6134706D), 44100 Hz, stereo, fltp, 283 kb/s (default)     Metadata:       creation_time   : 2026-08-27T19:33:23.000000Z       handler_name    : Core Media Audio "
+      }
+    }
+  }
+]

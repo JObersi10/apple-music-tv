@@ -36,6 +36,7 @@ import androidx.compose.foundation.clickable
 import com.applemusicktv.ui.viewmodel.LibraryViewModel
 import com.applemusicktv.ui.viewmodel.PlayerViewModel
 import com.applemusicktv.ui.viewmodel.SortField
+import com.applemusicktv.data.AccentStore
 
 private enum class LibrarySection(val label: String) {
     Pins("Pins"), Playlists("Playlists"), Albums("Albums"), Artists("Artists"), Songs("Songs"), Videos("Videos"),
@@ -71,7 +72,7 @@ fun LibraryScreen(
                 // If cached/previous data exists, keep showing it while refreshing
                 // so focus stays in the content and doesn't jump to the top bar.
                 state.isLoading && !hasAnyData -> Box(Modifier.fillMaxSize(), Alignment.Center) {
-                    CircularProgressIndicator(color = Color(0xFFFA233B))
+                    CircularProgressIndicator(color = AccentStore.currentColor())
                 }
                 state.error != null -> Box(Modifier.fillMaxSize(), Alignment.Center) {
                     Text("Error: ${state.error}", color = Color(0xFFFF3B30), fontSize = 14.sp)
@@ -87,7 +88,16 @@ fun LibraryScreen(
                                 onAlbumClick = onAlbumClick,
                                 onPlaylistClick = onPlaylistClick,
                                 onArtistClick = onArtistClick,
-                                onUnpin = { vm.togglePinItem(it) },
+                                isLocalPin = { type, id -> vm.isLocalPin(type, id) },
+                                onUnpin = { p ->
+                                    // Apple-sourced pins (real account pins, no confirmed write
+                                    // endpoint) aren't in the local store at all — toggling one
+                                    // would silently ADD a local duplicate instead of visibly
+                                    // removing anything, since it's deduped back out on display.
+                                    // Only act on an actual local pin.
+                                    if (vm.isLocalPin(p.type, p.id)) vm.togglePinItem(p)
+                                    else playerVm.toast("That pin is from your Apple Music account — manage it there")
+                                },
                             )
                             LibrarySection.Playlists -> {
                                 val pinnedIds by vm.pinnedIds.collectAsState()
@@ -144,8 +154,8 @@ private fun SectionSidebar(selected: LibrarySection, onSelect: (LibrarySection) 
             AmClickBox(
                 onClick = { onSelect(s) },
                 shape = RoundedCornerShape(12.dp),
-                containerColor = if (isSel) Color(0x33FA233B) else Color.Transparent,
-                focusedColor = if (isSel) Color(0x4DFA233B) else Color(0xFF232325),
+                containerColor = if (isSel) AccentStore.currentColor().copy(alpha = 0x33 / 255f) else Color.Transparent,
+                focusedColor = if (isSel) AccentStore.currentColor().copy(alpha = 0x4D / 255f) else Color(0xFF232325),
                 focusedScale = 1.03f,
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -156,7 +166,7 @@ private fun SectionSidebar(selected: LibrarySection, onSelect: (LibrarySection) 
                 ) {
                     Box(
                         Modifier.width(3.dp).height(18.dp).clip(RoundedCornerShape(2.dp))
-                            .background(if (isSel) Color(0xFFFA233B) else Color.Transparent)
+                            .background(if (isSel) AccentStore.currentColor() else Color.Transparent)
                     )
                     Text(
                         text = s.label,
@@ -199,7 +209,9 @@ private fun SortBar(
         AmClickBox(
             onClick = { showDialog = true },
             shape  = RoundedCornerShape(50),
-            containerColor = Color(0xFF2A2A2C), focusedColor = Color.White,
+            // Same fix as PlaylistDetailScreen's SortCircleButton: flat white focus made the
+            // whole circle (and its white glyph) disappear into itself on focus.
+            containerColor = Color(0xFF2A2A2C), focusedColor = com.applemusicktv.data.AccentStore.currentColor(),
             focusedScale = 1.08f,
         ) {
             Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
@@ -280,7 +292,7 @@ private fun SortRow(
             Text(label, fontSize = 14.sp, color = Color.White,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 modifier = Modifier.weight(1f))
-            if (selected) Text("✓", fontSize = 15.sp, color = Color(0xFFFA233B))
+            if (selected) Text("✓", fontSize = 15.sp, color = AccentStore.currentColor())
         }
     }
 }
@@ -377,7 +389,7 @@ private fun PlaylistCard(
                     onClick = onPlay,
                     shape  = RoundedCornerShape(50),
                     containerColor = Color(0xFF2A2A2A),
-                    focusedColor = Color(0xFFFA233B),
+                    focusedColor = AccentStore.currentColor(),
                     focusedScale = 1.1f,
                     modifier = Modifier.size(28.dp),
                 ) {
@@ -607,6 +619,7 @@ private fun PinsSection(
     onAlbumClick: (String) -> Unit,
     onPlaylistClick: (id: String, name: String, artworkUrl: String?) -> Unit,
     onArtistClick: (String) -> Unit,
+    isLocalPin: (type: String, id: String) -> Boolean = { _, _ -> false },
     onUnpin: (com.applemusicktv.data.PinItem) -> Unit,
 ) {
     if (pins.isEmpty()) {
@@ -674,6 +687,24 @@ private fun PinsSection(
                                 com.applemusicktv.ui.components.Icon(com.applemusicktv.ui.components.Glyph.MUSIC_NOTE, size = 32.dp, color = Color(0xFF444444))
                             }
                         }
+                        // Marks items WE pinned here (PinsPreferences), as opposed to a real
+                        // Apple Music account pin mirrored in read-only — same shelf, different
+                        // origin, otherwise indistinguishable.
+                        if (isLocalPin(pin.type, pin.id)) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(22.dp)
+                                    .clip(androidx.compose.foundation.shape.CircleShape)
+                                    .background(Color(0xCC000000)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                com.applemusicktv.ui.components.Icon(
+                                    com.applemusicktv.ui.components.Glyph.PIN, size = 13.dp, color = Color.White,
+                                )
+                            }
+                        }
                     }
                     Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
                         Text(title, fontSize = 12.sp, color = Color.White, maxLines = 1, fontWeight = FontWeight.Medium)
@@ -702,7 +733,7 @@ private fun NoMutPlaceholder() {
 @Composable
 private fun SidebarItem(label: String, isSelected: Boolean, onClick: () -> Unit) {
     val bg     by animateColorAsState(if (isSelected) Color(0xFF1A1A1A) else Color.Transparent, tween(150))
-    val accent by animateColorAsState(if (isSelected) Color(0xFFFA233B) else Color.Transparent, tween(150))
+    val accent by animateColorAsState(if (isSelected) AccentStore.currentColor() else Color.Transparent, tween(150))
     val text   by animateColorAsState(if (isSelected) Color.White else Color(0xFF999999), tween(150))
     AmClickBox(onClick = onClick, modifier = Modifier.fillMaxWidth().padding(end = 12.dp),
         shape = RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp),
@@ -738,7 +769,7 @@ private fun PlaylistPickerDialog(
             val pls = playlists
             when {
                 pls == null -> Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) {
-                    androidx.compose.material3.CircularProgressIndicator(color = Color(0xFFFA233B))
+                    androidx.compose.material3.CircularProgressIndicator(color = AccentStore.currentColor())
                 }
                 pls.isEmpty() -> Text("No editable playlists", color = Color(0xFF888888), fontSize = 13.sp,
                     modifier = Modifier.padding(16.dp))

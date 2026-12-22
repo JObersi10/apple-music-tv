@@ -26,7 +26,14 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
                   else api.setRating(type, id,
                       com.applemusicktv.data.network.AmpRatingBody(
                           com.applemusicktv.data.network.AmpRatingAttrs(value)))
-        if (!res.isSuccessful) { android.util.Log.e("AMRATE", "direct rating HTTP ${res.code()} $type/$id"); error("HTTP ${res.code()}") }
+        if (!res.isSuccessful) {
+            // Apple's JSON:API error body (errors[].detail) says WHY — e.g. a plain "wrong
+            // type for this id" vs. "ratings aren't supported for this item" vs. an auth
+            // problem all show up as a bare 404/403 otherwise, with nothing to tell them apart.
+            val detail = runCatching { res.errorBody()?.string()?.take(300) }.getOrNull()
+            android.util.Log.e("AMRATE", "direct rating HTTP ${res.code()} $type/$id${if (!detail.isNullOrBlank()) " — $detail" else ""}")
+            error("HTTP ${res.code()}")
+        }
         true
     }.getOrDefault(false)
 
@@ -70,8 +77,10 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
     }
 
     // ── Editorial categories (curators + multirooms) — standalone parity ──────
+    // Some editorialArtwork (brandLogo/subscriptionCover) templates carry a literal "{c}" crop-mode
+    // placeholder instead of a baked-in one — left unresolved it 404s. "bb" is Apple's default crop.
     private fun resolveArt(url: String?, size: Int = 400): String? = url
-        ?.replace("{w}", "$size")?.replace("{h}", "$size")?.replace("{f}", "jpg")
+        ?.replace("{w}", "$size")?.replace("{h}", "$size")?.replace("{c}", "bb")?.replace("{f}", "jpg")
 
     private fun edItemToAlbumDto(it: EdItem): AlbumDto? {
         val a = it.attributes ?: return null
@@ -161,6 +170,67 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
             if (items.isEmpty()) null else CategorySectionDto(title, items)
         }
     }
+
+    // Search screen's "Browse Categories" grid — a distinct named recommendations feed
+    // (recommendations?name=search-landing), NOT the Genres/Moods/Decades rooms above. Apple's own
+    // page splits it into a short "Holiday"-only shelf plus a long unlabeled continuation shelf;
+    // concatenating every shelf's contents in data[] order reconstructs the single flat grid.
+    suspend fun getSearchLandingCategories(): List<CategorySectionDto> = runCatching {
+        val body = api.recommendations(storefront, name = "search-landing", types = "activities,apple-curators,editorial-items").string()
+        val root = org.json.JSONObject(body)
+        val top = root.optJSONArray("data") ?: org.json.JSONArray()
+        val resources = root.optJSONObject("resources") ?: org.json.JSONObject()
+        val curators = resources.optJSONObject("apple-curators") ?: org.json.JSONObject()
+        val edits = resources.optJSONObject("editorial-items") ?: org.json.JSONObject()
+        val shelves = resources.optJSONObject("personal-recommendation") ?: org.json.JSONObject()
+        val items = mutableListOf<CuratorDto>()
+        for (i in 0 until top.length()) {
+            val shelfId = top.getJSONObject(i).optString("id")
+            val shelf = shelves.optJSONObject(shelfId) ?: continue
+            val contents = shelf.optJSONObject("relationships")?.optJSONObject("contents")?.optJSONArray("data") ?: continue
+            for (j in 0 until contents.length()) {
+                val it = contents.getJSONObject(j)
+                val type = it.optString("type")
+                val id = it.optString("id")
+                if (type == "apple-curators") {
+                    val a = curators.optJSONObject(id)?.optJSONObject("attributes") ?: continue
+                    val ea = a.optJSONObject("editorialArtwork")
+                    val url = resolveArt(
+                        ea?.optJSONObject("subscriptionCover")?.optString("url")
+                            ?: ea?.optJSONObject("brandLogo")?.optString("url")
+                            ?: a.optJSONObject("artwork")?.optString("url"), 600,
+                    ) ?: continue
+                    val name = a.optString("name", "Unknown")
+                        .replace(Regex("^Apple Music (?=\\S)"), "").replace(Regex("^Apple (?=\\S)"), "")
+                    items += CuratorDto(id = id, name = name, kind = "apple-curator", isApple = true, artworkUrl = url)
+                } else if (type == "editorial-items") {
+                    val a = edits.optJSONObject(id)?.optJSONObject("attributes") ?: continue
+                    val link = a.optJSONObject("link")
+                    val feature = link?.optString("feature") ?: ""
+                    val name = a.optJSONObject("editorialNotes")?.optString("name") ?: ""
+                    val ea = a.optJSONObject("editorialArtwork")
+                    val url = resolveArt(
+                        ea?.optJSONObject("subscriptionCover")?.optString("url")
+                            ?: ea?.optJSONObject("brandLogo")?.optString("url")
+                            ?: a.optJSONObject("artwork")?.optString("url"), 600,
+                    ) ?: continue
+                    if (feature == "multirooms") {
+                        val linkUrl = link?.optString("url") ?: a.optString("url", "")
+                        Regex("multi-?room[s]?/(\\d+)").find(linkUrl)?.let { m ->
+                            items += CuratorDto(id = m.groupValues[1], name = name, kind = "multiroom", isApple = false, artworkUrl = url)
+                        }
+                    } else if (Regex("top-charts|charts", RegexOption.IGNORE_CASE).containsMatchIn(feature) ||
+                        name.equals("Charts", ignoreCase = true)) {
+                        // "Charts" links to an old iTunes WebObjects URL we can't open — route to
+                        // our own in-app Charts room instead (same room "More to Explore" uses).
+                        items += CuratorDto(id = "6503108310", name = "Charts", kind = "room", isApple = false, artworkUrl = url)
+                    }
+                    // feature == "external" (e.g. "Concerts") has no in-app destination — skip.
+                }
+            }
+        }
+        if (items.isEmpty()) emptyList() else listOf(CategorySectionDto("Browse Categories", items))
+    }.getOrDefault(emptyList())
 
     suspend fun getCurator(id: String, isApple: Boolean): MultiRoomDto {
         val kind = if (isApple) "apple-curators" else "curators"
@@ -303,6 +373,49 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
     suspend fun libraryPlaylists(): Result<LibraryPlaylistsResponse> = runCatching {
         val page = api.libraryPlaylists(limit = 100)
         LibraryPlaylistsResponse(playlists = page.data.map { it.toPlaylistDto() })
+    }
+
+    /** Real Apple Music "Pins" — standalone mirror of `server/src/routes/library.ts` GET /pins
+     *  (previously proxy-only: standalone users never saw Apple-sourced pins at all, only local
+     *  ones). Same defensive included[]/resources-map handling as the server route — a stub's
+     *  real object can live in either shape depending on the exact amp-api build that answers. */
+    suspend fun libraryPins(): Result<List<com.applemusicktv.data.PinItem>> = runCatching {
+        @Suppress("UNCHECKED_CAST")
+        val body = api.libraryPins()
+        val stubs = (body["data"] as? List<Map<String, Any>>) ?: emptyList()
+        val byId = mutableMapOf<String, Map<String, Any>>()
+        fun index(r: Any?) {
+            val m = r as? Map<String, Any> ?: return
+            val id = m["id"] as? String ?: return
+            val type = m["type"] as? String ?: return
+            byId["$type:$id"] = m
+        }
+        (body["included"] as? List<Any>)?.forEach(::index)
+        (body["resources"] as? Map<String, Any>)?.values?.forEach { byType ->
+            (byType as? Map<String, Any>)?.forEach { (id, r) ->
+                val m = r as? Map<String, Any> ?: return@forEach
+                index(m + mapOf("id" to (m["id"] ?: id), "type" to (m["type"] ?: "")))
+            }
+        }
+        stubs.mapNotNull { stub ->
+            val type = stub["type"] as? String ?: return@mapNotNull null
+            val id = stub["id"] as? String ?: return@mapNotNull null
+            val resolved = byId["$type:$id"] ?: stub
+            val attrs = resolved["attributes"] as? Map<String, Any>
+            if (attrs == null && resolved["relationships"] == null) return@mapNotNull null
+            val resolvedType = resolved["type"] as? String ?: type
+            val name = attrs?.get("name") as? String ?: return@mapNotNull null
+            val artworkUrl = (attrs["artwork"] as? Map<String, Any>)?.get("url") as? String
+            val (kind, subtitle) = when (resolvedType) {
+                "library-songs"        -> "song" to (attrs["artistName"] as? String).orEmpty()
+                "library-albums"       -> "album" to (attrs["artistName"] as? String).orEmpty()
+                "library-playlists"    -> "playlist" to (attrs["curatorName"] as? String).orEmpty()
+                "library-artists"      -> "artist" to ""
+                "library-music-videos" -> "song" to (attrs["artistName"] as? String).orEmpty()
+                else -> return@mapNotNull null
+            }
+            com.applemusicktv.data.PinItem(type = kind, id = id, title = name, subtitle = subtitle, artworkUrl = artworkUrl)
+        }
     }
 
     suspend fun recommendations(): Result<List<Pair<String, List<AlbumDto>>>> = runCatching {

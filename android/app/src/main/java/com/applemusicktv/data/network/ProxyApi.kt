@@ -89,6 +89,11 @@ data class AlbumDto(
     val tagline:        String?      = null,
     /** Pre-filled landscape editorial image URL (superHeroWide/subscriptionHero/storeFlowcase). */
     val wideArtworkUrl: String?      = null,
+    /** Apple editorial hero colour (editorialArtwork), same recipe as the artist page — themes
+     *  AlbumDetail's backdrop when present; null for most albums (no editorial art). */
+    val heroUrl:        String?      = null,
+    val heroBgColor:    String?      = null,
+    val heroTextColor:  String?      = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -204,6 +209,23 @@ data class LibraryAlbumsResponse(val albums: List<AlbumDto> = emptyList())
 @JsonClass(generateAdapter = true)
 data class LibraryPlaylistsResponse(val playlists: List<PlaylistDto> = emptyList())
 
+/** One item from the real Apple Music "Pins" folder. Every field is nullable/defaulted because
+ *  the server sends the union of song/album/playlist/artist shapes and only [kind] says which
+ *  subset is actually populated for a given row — see server/src/routes/library.ts GET /pins. */
+@JsonClass(generateAdapter = true)
+data class ApplePinDto(
+    val kind:           String, // "song" | "album" | "playlist" | "artist"
+    val id:              String  = "",
+    val title:           String? = null,
+    val name:            String? = null,
+    val curatorName:     String? = null,
+    val artistName:      String? = null,
+    val artworkUrl:      String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class LibraryPinsResponse(val pins: List<ApplePinDto> = emptyList())
+
 @JsonClass(generateAdapter = true)
 data class LibraryArtistsResponse(val artists: List<ArtistDto> = emptyList())
 
@@ -307,6 +329,39 @@ data class AuthStatus(
     val hasBearer:  Boolean,
 )
 
+/** Server-side account profile (sanitized: never carries tokens). */
+data class ProfileDto(
+    val id: String,
+    val label: String,
+    val type: String, // "mut" | "device"
+    val email: String? = null,
+    val storefront: String? = null,
+    val hasMut: Boolean = false,
+    val createdAt: Long = 0,
+)
+
+data class ProfilesResponse(
+    val profiles: List<ProfileDto> = emptyList(),
+    val activeId: String? = null,
+)
+
+data class CreateMutProfileBody(val label: String = "", val mut: String)
+
+data class CreateDeviceProfileBody(val label: String = "", val email: String)
+
+data class DeviceLoginStartBody(val email: String, val password: String, val label: String = "")
+
+data class DeviceLoginStartResponse(val jobId: String = "", val state: String = "")
+
+data class DeviceLoginStatusResponse(
+    val jobId: String = "",
+    val state: String = "", // starting|waiting_code|done|failed
+    val exitCode: Int? = null,
+    val outputTail: String = "",
+)
+
+data class DeviceLoginCodeBody(val code: String)
+
 interface ProxyApi {
     // ── Catalog ───────────────────────────────────────────────────────────
     @GET("api/search")
@@ -399,6 +454,11 @@ interface ProxyApi {
     @GET("api/browse/categories")
     suspend fun getCategories(): CategoriesResponse
 
+    /** The Search screen's "Browse Categories" grid — a different, hand-curated Apple feed
+     *  (recommendations?name=search-landing), not the Genres/Moods/Decades rooms above. */
+    @GET("api/browse/search-landing")
+    suspend fun getSearchLandingCategories(): CategoriesResponse
+
     @GET("api/browse/genres")
     suspend fun getGenres(): GenresResponse
 
@@ -439,6 +499,13 @@ interface ProxyApi {
     @GET("api/library/artists")
     suspend fun getLibraryArtists(@Query("limit") limit: Int = 25): LibraryArtistsResponse
 
+    // The official app's own "Pins" folder (confirmed real via a live music.apple.com network
+    // capture — GET /v1/me/library/pins). Read-only here: no confirmed write endpoint, so pin/
+    // unpin from this app still goes through the local-only PinsPreferences as before; this is
+    // additive, for showing what's already pinned in the real Apple Music app.
+    @GET("api/library/pins")
+    suspend fun getLibraryPins(): LibraryPinsResponse
+
     @GET("api/library/playlists/{id}/tracks")
     suspend fun getPlaylistTracks(@Path("id") id: String): LibrarySongsResponse
 
@@ -471,6 +538,34 @@ interface ProxyApi {
     // Developer token for on-TV MusicKit sign-in ("Connect to Apple Music").
     @GET("auth/developer-token")
     suspend fun getDeveloperToken(): Map<String, String>
+
+    // ── Profiles (MUT fallback + device/Hiro playback) ───────
+    @GET("api/profiles")
+    suspend fun getProfiles(): ProfilesResponse
+
+    @POST("api/profiles/mut")
+    suspend fun addMutProfile(@Body body: CreateMutProfileBody): Map<String, Any>
+
+    @POST("api/profiles/device")
+    suspend fun addDeviceProfile(@Body body: CreateDeviceProfileBody): Map<String, Any>
+
+    @POST("api/profiles/device/login")
+    suspend fun startDeviceLogin(@Body body: DeviceLoginStartBody): DeviceLoginStartResponse
+
+    @GET("api/profiles/device/login/{jobId}")
+    suspend fun deviceLoginStatus(@Path("jobId") jobId: String): DeviceLoginStatusResponse
+
+    @POST("api/profiles/device/login/{jobId}/code")
+    suspend fun submitDeviceLoginCode(
+        @Path("jobId") jobId: String,
+        @Body body: DeviceLoginCodeBody,
+    ): Map<String, Any>
+
+    @POST("api/profiles/{id}/activate")
+    suspend fun activateProfile(@Path("id") id: String): Map<String, Any>
+
+    @DELETE("api/profiles/{id}")
+    suspend fun deleteProfile(@Path("id") id: String): Map<String, Any>
 
     @GET("health")
     suspend fun health(): Map<String, Boolean>

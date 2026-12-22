@@ -38,6 +38,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import kotlin.math.cos
+import kotlin.math.pow
 import kotlin.math.sin
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -103,6 +104,7 @@ import com.applemusicktv.ui.viewmodel.NowPlayingBackground
 import com.applemusicktv.ui.viewmodel.PlayerViewModel
 import com.applemusicktv.data.GuestLevel
 import com.applemusicktv.ui.components.Glyph
+import com.applemusicktv.ui.components.BadgeImage
 import com.applemusicktv.util.QrCode
 import com.applemusicktv.ui.components.AmClickBox
 import androidx.compose.foundation.clickable
@@ -178,16 +180,26 @@ fun NowPlayingScreen(
             }
         }
         // Asymmetric transition: dropping INTO idle is a slow ~1.6 s eased settle (chrome fades, art
-        // eases into place) so it reads as one deliberate move; coming BACK is a fast ~240 ms punch so
-        // the controls snap to attention the instant you touch the D-pad — no waiting for a fade.
+        // eases into place) so it reads as one deliberate move; coming BACK was a ~240ms near-instant
+        // punch intended to feel responsive, but that read as an abrupt snap rather than a fade-in —
+        // user asked for a visible fade back from idle, so this is now long enough to actually see.
         val idle by animateFloatAsState(
             if (chromeVisible) 0f else 1f,
             animationSpec = if (chromeVisible)
-                tween(240, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                tween(380, easing = androidx.compose.animation.core.FastOutSlowInEasing)
             else
                 tween(1600, easing = androidx.compose.animation.core.FastOutSlowInEasing),
             label = "idle",
         )
+        // This screen's steady-state draw (lyrics Canvas renderer + Lava Lamp + DynamicBackground)
+        // already measures ~15-20fps on this device (gfxinfo: 98.87% janky, many 150-1800ms
+        // stalls) — fine when nothing else is moving, but during the idle<->active transition it
+        // means the chrome/cover animation above only gets 2-3 real frames instead of ~20-90,
+        // which LOOKS like a single jarring jump rather than a slide (confirmed via two
+        // screenshots one frame apart showing a large single-step size change). Dropping the
+        // lyrics renderer's richMotion (glow/blur) for just this transition window gives the
+        // chrome animation a clean frame budget without touching the steady-state renderer at all.
+        val isIdleTransitioning = idle > 0.001f && idle < 0.999f
         // Cover grow is DECOUPLED from idle: idle's asymmetric spec (240ms back-in vs 1600ms
         // into idle, tuned for the chrome snap) made the artwork shrink ~7x faster than it
         // grew. coverGrow eases symmetrically (800ms both ways); MotionCover receives this
@@ -204,6 +216,16 @@ fun NowPlayingScreen(
             label = "coverGrow",
         )
         val chromeAlpha = 1f - idle
+        // This USED to be its own animateFloatAsState ("topSpacerWeight"), hand-tuned to always
+        // match idle's own spec exactly, because this spacer positions the SAME block idle's alpha
+        // fades — two independent animations standing in for one value. Every time idle's spec was
+        // retuned (e.g. lengthening its return-from-idle duration for a visible fade), this one had
+        // to be remembered and retuned to match, and twice it wasn't, which is exactly what read as
+        // "the controls and the layout clipping with each other" / "animations all over the place".
+        // There is no good reason for these to ever differ — it's the SAME transition, so it is now
+        // the SAME value. If the spacer's travel ever needs a different number from idle's alpha,
+        // give `idle` an explicit two-value animation (Animatable<Offset> or similar) that drives
+        // both outputs from one driver, not a second independent animateFloatAsState tuned by hand.
         val backgroundMode = if (screensaverOn && !state.screensaverKeepBackground)
             NowPlayingBackground.BLACK else state.nowPlayingBackground
         DynamicBackground(artworkUrlTemplate = song?.artworkUrl, songKey = song?.id ?: "", appleBgColor = song?.artworkBgColor, beatAnalyzer = playerVm.beatAnalyzer, beatMultiplier = state.beatIntensity, mode = backgroundMode, playing = state.isPlaying, orbSpeed = state.orbSpeed, reduceMotion = state.reduceMotion, lowPower = state.lowPowerMode)
@@ -270,7 +292,7 @@ fun NowPlayingScreen(
             animationSpec = tween(600), label = "guestQrAlpha",
         )
         if ((guestOn || qrAlpha > 0.01f) && guestToken.isNotBlank()) {
-            val accent = rememberArtworkPalette(song.artworkUrl(256), seed = song.id).firstOrNull() ?: Color(0xFFFA233B)
+            val accent = rememberArtworkPalette(song.artworkUrl(256), seed = song.id).firstOrNull() ?: com.applemusicktv.data.AccentStore.currentColor()
             GuestCornerQr(
                     url = "${playerVm.guestServerUrl()}/guest?t=$guestToken",
                     accent = accent,
@@ -449,13 +471,13 @@ fun NowPlayingScreen(
                 // controls to the extreme bottom (that over-spread it). On idle the top weight eases down
                 // (3.4→2.1) so the art+title ride a bit HIGHER in screensaver mode — a pure layout move
                 // (no graphicsLayer translate), so the motion cover stays locked to the static cover.
-                Spacer(Modifier.weight(androidx.compose.ui.util.lerp(4.1f, 1.8f, coverGrow)))
+                Spacer(Modifier.weight(androidx.compose.ui.util.lerp(4.1f, 1.8f, idle)))
                 // Live radio: broadcast-style LIVE badge ABOVE the album art.
                 if (state.isLiveRadio) {
                     Row(
                         modifier = Modifier.padding(bottom = 10.dp)
                             .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFFFA233B))
+                            .background(com.applemusicktv.data.AccentStore.currentColor())
                             .padding(horizontal = 9.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -464,6 +486,12 @@ fun NowPlayingScreen(
                         Text("LIVE", color = Color.White, fontSize = 11.sp,
                             fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                     }
+                        if (state.servedCodec.isNotEmpty()) {
+                            Text(state.servedCodec.uppercase(), color = Color.White, fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp,
+                                modifier = Modifier.padding(bottom = 10.dp).clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0xFF2C2C2E)).padding(horizontal = 9.dp, vertical = 3.dp))
+                        }
                 }
                 Box {
                 Box(
@@ -546,7 +574,8 @@ fun NowPlayingScreen(
                         // SurfaceView and static artwork at identical layout bounds; a separate
                         // 1% view/graphics transform left thin black strips on the right and bottom
                         // on Fire TV even though both were nominally scaled by the same factor.
-                        MotionCover(url = motion, idle = 0f, targetSizePx = 0f, fixedBufferDp = npCoverIdleSz, cornerRadius = if (state.artworkRounded) 18.dp else 0.dp, modifier = Modifier.align(Alignment.Center).size(coverSz))
+                        val mq = com.applemusicktv.data.MotionQualityPreferences.pxFor(LocalContext.current)
+                        MotionCover(url = motion, idle = 0f, targetSizePx = 0f, fixedBufferDp = npCoverIdleSz, cornerRadius = if (state.artworkRounded) 18.dp else 0.dp, maxVideoWidth = mq.width, maxVideoHeight = mq.height, maxVideoBitrate = mq.bitrate, modifier = Modifier.align(Alignment.Center).size(coverSz))
                     }
                 }
                 // Apple Music Sing intensity: VERTICAL slider immediately right of the cover
@@ -617,7 +646,7 @@ fun NowPlayingScreen(
                 // collapse against the idle chrome fade. Artist sits directly under the title.
                 // Artist name is display-only (UNSELECTABLE) — no focus, no click. "Go to Artist"
                 // lives in the ⋯ menu, so the name doesn't need to be a D-pad target.
-                MarqueeText(shownNpSong.artistName, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color(0xFFFA233B),
+                MarqueeText(shownNpSong.artistName, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = com.applemusicktv.data.AccentStore.currentColor(),
                     scroll = false,
                     modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = npContentFade.value })
                 LaunchedEffect(song.id) {
@@ -770,15 +799,18 @@ fun NowPlayingScreen(
 
                 // Column, not Box: PlayerProgressBar emits the bar AND a time row, which a Box would
                 // overlap (the elapsed/duration text clipped over the bar).
-                // Collapses height with chromeAlpha too (same reason as the transport row) so idle
-                // reclaims the bar's space and the block centres lower.
+                // PREVIOUSLY also shrank this node's reported layout height toward 0 as chromeAlpha
+                // dropped (biased pow(0.15) curve), on the assumption the shrink would only bite once
+                // alpha was already near-zero and therefore invisible. Confirmed on-device (user
+                // screenshot + repro) that this was wrong: the duration-row text clipped out well
+                // before the bar's own opacity dropped noticeably, mid-fade, not just at the tail end.
+                // Report the FULL height unconditionally now — alpha + translationY alone do the fade,
+                // so nothing this node draws can ever be measured out of existence. Trade-off: the
+                // "idle reclaims the bar's space, block re-centres lower" motion this shrink drove is
+                // gone for this node specifically; a correctness bug (content vanishing) outranks that
+                // cosmetic reclaim.
                 Column(
                     Modifier
-                        .layout { measurable, constraints ->
-                            val p = measurable.measure(constraints)
-                            val h = (p.height * chromeAlpha).toInt().coerceAtLeast(0)
-                            layout(p.width, h) { p.place(0, 0) }
-                        }
                         // Fade + slide DOWN as the chrome hides (was collapsing upward, which read as
                         // "fading up"). translationY is a draw transform so it won't clip at the edges.
                         .graphicsLayer { alpha = chromeAlpha; translationY = (1f - chromeAlpha) * 20.dp.toPx() },
@@ -789,6 +821,29 @@ fun NowPlayingScreen(
                         playFocus = playFocus,
                         player = playerVm.player,
                     )
+                }
+                // Detected-quality badge (Apple's own logos): sits further below the progress block,
+                // above the nav bar, auto-selected from the playing format. Same fade+slide-down
+                // treatment as the progress block above (own layer, not nested inside a size-shrinking
+                // node) instead of the old scale-pop, so it animates in step with the rest of the chrome.
+                val badgeGlyph = when (state.servedCodec) {
+                    "Atmos", "Dolby" -> Glyph.DOLBY_ATMOS
+                    "Lossless" -> Glyph.LOSSLESS_LOGO
+                    "Hi-Res" -> Glyph.HIRES_BADGE
+                    else -> null
+                }
+                if (badgeGlyph != null && chromeAlpha > 0.05f) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .graphicsLayer {
+                                alpha = chromeAlpha
+                                translationY = (1f - chromeAlpha) * 14.dp.toPx()
+                            }
+                            .padding(top = 10.dp),
+                        Arrangement.Center,
+                    ) {
+                        BadgeImage(badgeGlyph, height = 15.dp, color = Color.White.copy(alpha = 0.92f))
+                    }
                 }
                 // Smaller bottom spacer than the top one → the whole block sits just below centre.
                 Spacer(Modifier.weight(1f))
@@ -829,6 +884,12 @@ fun NowPlayingScreen(
                 var shownOrigin by remember { mutableStateOf(state.lyricsOrigin) }
                 var shownMaker by remember { mutableStateOf(state.lyricsMaker) }
                 var shownUploader by remember { mutableStateOf(state.lyricsUploader) }
+                // Spicy Lyrics' Terms of Service (Attribution) make displaying the provider a
+                // binding condition of using their API — "It cannot be absent" — and for a
+                // community sync, the uploader/maker must additionally be linked. Track which
+                // source actually answered so the credits-off toggle below can never suppress
+                // THIS, even though it's free to hide it for sources that don't require it.
+                var shownActualSource by remember { mutableStateOf(state.lyricsActualSource) }
                 var shownTranslation by remember { mutableStateOf(state.lyricsTranslation) }
                 var shownTranslationBg by remember { mutableStateOf(state.lyricsTranslationBg) }
                 // Freeze the OLD lyrics' time while transitioning: once the song flips, progressMs resets
@@ -871,7 +932,7 @@ fun NowPlayingScreen(
                     lyricFade.snapTo(0f)
                     shownSongId = state.currentSong?.id
                     shownLyr = emptyList(); shownTranslation = emptyList(); shownTranslationBg = emptyList()
-                    shownCredits = emptyList(); shownOrigin = null; shownMaker = null; shownUploader = null
+                    shownCredits = emptyList(); shownOrigin = null; shownMaker = null; shownUploader = null; shownActualSource = ""
                     // Hold the panel BLANK for ~0.5s before bringing the new lyrics in. The new track is
                     // still settling (position snapping to 0, first lines not yet "active") right after a
                     // skip, so showing lyrics immediately looked like a hang. The deliberate blank beat
@@ -886,6 +947,7 @@ fun NowPlayingScreen(
                         shownLyr = state.lyrics; shownCredits = state.lyricsCredits
                         shownOrigin = state.lyricsOrigin; shownMaker = state.lyricsMaker
                         shownUploader = state.lyricsUploader; shownTranslation = state.lyricsTranslation; shownTranslationBg = state.lyricsTranslationBg
+                        shownActualSource = state.lyricsActualSource
                         lyricFade.animateTo(1f, tween(320))
                     }
                 }
@@ -901,6 +963,7 @@ fun NowPlayingScreen(
                         shownLyr = state.lyrics; shownCredits = state.lyricsCredits
                         shownOrigin = state.lyricsOrigin; shownMaker = state.lyricsMaker
                         shownUploader = state.lyricsUploader; shownTranslation = state.lyricsTranslation; shownTranslationBg = state.lyricsTranslationBg
+                        shownActualSource = state.lyricsActualSource
                         if (lyricFade.value < 1f) lyricFade.animateTo(1f, tween(450))
                     }
                 }
@@ -911,6 +974,7 @@ fun NowPlayingScreen(
                     if (state.currentSong?.id == shownSongId) {
                         shownCredits = state.lyricsCredits; shownOrigin = state.lyricsOrigin
                         shownMaker = state.lyricsMaker; shownUploader = state.lyricsUploader
+                        shownActualSource = state.lyricsActualSource
                     }
                 }
                 // Translation lands ~1s AFTER the lyrics (its own async update that doesn't touch
@@ -941,18 +1005,25 @@ fun NowPlayingScreen(
                     } else if (shownLyr.isNotEmpty()) {
                         Box(Modifier.fillMaxSize().graphicsLayer { alpha = lyricFade.value }) {
             val creditsOn = state.showLyricsCredits
+            // Spicy Lyrics' ToS make the provider line (and, for a community sync, the
+            // uploader/maker links) a BINDING condition of using their API — "it cannot be
+            // absent" — so the credits-off toggle must never suppress it when Spicy is who
+            // actually answered for what's on screen right now, even though the toggle is free
+            // to hide this for sources (Apple native, lrclib) that carry no such requirement.
+            val spicyRequiresCredits = shownActualSource == "spicy"
+            val showCredits = creditsOn || spicyRequiresCredits
                             SpicyLyricsPanel(
                                 lyrics = shownLyr,
-                                credits = if (creditsOn) shownCredits else emptyList(),
+                                credits = if (showCredits) shownCredits else emptyList(),
                                 progressState = lyricProgress,
                                 offsetMs = state.avLyricsMs,
                                 onSeek = { ms -> playerVm.seekToMs(ms) },
                                 fontScale = state.lyricsScale,
                                 isPlaying = state.isPlaying,
-                                richMotion = !state.lowPowerMode && !state.reduceMotion,
-                                origin = if (creditsOn) shownOrigin else null,
-                                maker = if (creditsOn) shownMaker else null,
-                                uploader = if (creditsOn) shownUploader else null,
+                                richMotion = !state.lowPowerMode && !state.reduceMotion && !isIdleTransitioning,
+                                origin = if (showCredits) shownOrigin else null,
+                                maker = if (showCredits) shownMaker else null,
+                                uploader = if (showCredits) shownUploader else null,
                                 dpadFocus = lyricsFocus,
                                 escapeFocus = playFocus,
                                 romanize = state.lyricsRomanize,
@@ -1073,7 +1144,7 @@ private fun BoxScope.NextUpToast(progressState: androidx.compose.runtime.State<L
             .background(Color(0xE6161616), RoundedCornerShape(10.dp))
             .padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
-        Text("NEXT", style = TextStyle(fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFA233B), letterSpacing = 1.5.sp))
+        Text("NEXT", style = TextStyle(fontSize = 9.sp, fontWeight = FontWeight.Bold, color = com.applemusicktv.data.AccentStore.currentColor(), letterSpacing = 1.5.sp))
         Text(title, maxLines = 1, style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White))
     }
 }
@@ -1262,7 +1333,13 @@ private fun rememberSmoothProgressMs(reportedMs: Long, isPlaying: Boolean): andr
     LaunchedEffect(reportedMs) {
         anchorPosMs.longValue  = reportedMs
         anchorRealMs.longValue = System.currentTimeMillis()
-        smoothMs.longValue = reportedMs
+        // Only hard-snap smoothMs here while PAUSED (the continuous per-frame loop below
+        // isn't running then, so this is the only thing that moves the clock). While
+        // PLAYING, just move the anchor and let that loop's next frame compute the value —
+        // snapping here too raced it by a frame, landing a tiny step-correction once a
+        // second. Fast lyric passages masked it; the 3-dot interlude wait and long held
+        // words (nothing else moving) showed it plainly as "it moves a lil bit".
+        if (!isPlaying) smoothMs.longValue = reportedMs
     }
 
     LaunchedEffect(isPlaying) {
@@ -1356,7 +1433,7 @@ private fun SingAmountSlider(
             .clip(RoundedCornerShape(18.dp))
             // Resting base is DARK (like the other transport controls); the focus highlight is an
             // OVERLAY drawn LAST so it reads over the fill at any level.
-            .background(if (editing) Color(0x66FA233B) else Color(0x40000000))
+            .background(if (editing) com.applemusicktv.data.AccentStore.currentColor().copy(alpha=0.40f) else Color(0x40000000))
             .onSizeChanged { boxH = it.height.coerceAtLeast(1) }
             // Touch: tap or drag anywhere on the pill sets the amount by vertical position
             // (top = 100%, bottom = 0%). Lets phones/touch devices use it at all.
@@ -1375,7 +1452,7 @@ private fun SingAmountSlider(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .fillMaxHeight((value * 100).toInt().coerceIn(0, 100) / 100f)
                 .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 18.dp, bottomEnd = 18.dp))
-                .background(if (editing) Color(0xFFFF5C6E) else if (highlighted) Color(0xFFFF5269) else Color(0xFFFA233B)),
+                .background(if (editing) Color(0xFFFF5C6E) else if (highlighted) Color(0xFFFF5269) else com.applemusicktv.data.AccentStore.currentColor()),
         )
         // Mic glyph (top) + percent (bottom) drawn ON TOP of the fill.
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1391,8 +1468,8 @@ private fun SingAmountSlider(
         if (highlighted || editing) {
             Box(Modifier.matchParentSize().clip(RoundedCornerShape(18.dp))
                 // Match the seek bar's gentle white wash so focus is visible without bleaching the pill.
-                .background(if (editing) Color(0x40FA233B) else Color.White.copy(alpha = 0.22f))
-                .border(1.dp, if (editing) Color(0xFFFA233B) else Color.White.copy(alpha = 0.72f), RoundedCornerShape(18.dp)))
+                .background(if (editing) com.applemusicktv.data.AccentStore.currentColor().copy(alpha=0.25f) else Color.White.copy(alpha = 0.22f))
+                .border(1.dp, if (editing) com.applemusicktv.data.AccentStore.currentColor() else Color.White.copy(alpha = 0.72f), RoundedCornerShape(18.dp)))
         }
     }
 }
@@ -1427,8 +1504,11 @@ private fun PlayerProgressBar(
     // 4->6dp jump) gives the same tactile "lift" the play button has.
     val barHeight by androidx.compose.animation.core.animateDpAsState(
         targetValue = if (seekBarFocused) 7.dp else 4.dp,
+        // dampingRatio 0.5 (underdamped) overshot past 7dp every focus, then settled back — the
+        // "bounce" complaint, which at the rounded-corner clip read as a jarring glitch rather than
+        // a lift. Critically damped (1f): same spring feel, no overshoot past the target height.
         animationSpec = androidx.compose.animation.core.spring(
-            dampingRatio = 0.5f,
+            dampingRatio = 1f,
             stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
         ),
         label = "seekBarPop",
@@ -1464,7 +1544,7 @@ private fun PlayerProgressBar(
     ) {
         Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
             Box(modifier = Modifier.fillMaxWidth().height(barHeight).clip(RoundedCornerShape(3.dp)).background(Color(0x44FFFFFF))) {
-                Box(modifier = Modifier.fillMaxWidth(progress).fillMaxHeight().background(Color(0xFFFA233B)))
+                Box(modifier = Modifier.fillMaxWidth(progress).fillMaxHeight().background(com.applemusicktv.data.AccentStore.currentColor()))
                 if (seekBarFocused) {
                     Box(modifier = Modifier.fillMaxWidth(scrubProgress).fillMaxHeight().background(Color.White.copy(alpha = 0.35f)))
                 }
@@ -1483,7 +1563,7 @@ private fun PlayerProgressBar(
 /** Looping, muted motion album-art video layered over the static cover. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f, fixedBufferDp: Dp = 0.dp, onTop: Boolean = false, cornerRadius: Dp = 0.dp, onReady: () -> Unit = {}, modifier: Modifier = Modifier) {
+internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f, fixedBufferDp: Dp = 0.dp, onTop: Boolean = false, cornerRadius: Dp = 0.dp, maxVideoWidth: Int = 720, maxVideoHeight: Int = 720, maxVideoBitrate: Int = 2_500_000, onReady: () -> Unit = {}, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val radiusPx = with(density) { cornerRadius.toPx() }
@@ -1508,9 +1588,12 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
         // handled by fading it out as idle rises; the static cover does the breathing. Proven path.)
         val selector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
-                .setMaxVideoSize(720, 720)
-                .setMaxVideoBitrate(2_500_000)
+                .setMaxVideoSize(maxVideoWidth, maxVideoHeight)
+                .setMaxVideoBitrate(maxVideoBitrate)
                 .setMaxVideoFrameRate(30)
+                // These loops are already muted (volume=0f below) — skip decoding the audio
+                // track entirely rather than just silencing it, one less renderer running.
+                .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO, true)
                 .build()
         }
         androidx.media3.exoplayer.ExoPlayer.Builder(context).setTrackSelector(selector)
@@ -3058,7 +3141,7 @@ private fun QueuePanel(
             // below the whole main queue. Main-queue rows follow below.
             if (userQueue.isNotEmpty()) {
                 item {
-                    Text("Guest Queue", fontSize = 10.sp, color = Color(0xFFFA233B), fontWeight = FontWeight.SemiBold,
+                    Text("Guest Queue", fontSize = 10.sp, color = com.applemusicktv.data.AccentStore.currentColor(), fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                 }
                 items(userQueue.size, key = { "uq_${userQueue[it].id}_$it" }) { idx ->
@@ -3066,7 +3149,7 @@ private fun QueuePanel(
                     com.applemusicktv.ui.components.AmClickBox(
                         onClick = { onSelectUserQueue(idx) },
                         shape = RoundedCornerShape(6.dp),
-                        containerColor = Color(0x15FA233B), focusedColor = Color(0x25FA233B),
+                        containerColor = com.applemusicktv.data.AccentStore.currentColor().copy(alpha=0.08f), focusedColor = com.applemusicktv.data.AccentStore.currentColor().copy(alpha=0.15f),
                         focusedScale = 1.02f,
                         modifier = Modifier.fillMaxWidth().let { m ->
                             if (leftFocus != null) m.focusProperties { left = leftFocus } else m
@@ -3151,8 +3234,8 @@ private fun QueuePanel(
                     },
                     onLongClick = { pickupHeld = true; movingIndex = idx },
                     shape = RoundedCornerShape(6.dp),
-                    containerColor = when { isMoving -> Color(0x44FA233B); isCurrent -> Color(0x26FFFFFF); else -> Color.Transparent },
-                    focusedColor = if (isMoving) Color(0x55FA233B) else Color(0x33FFFFFF),
+                    containerColor = when { isMoving -> com.applemusicktv.data.AccentStore.currentColor().copy(alpha=0.27f); isCurrent -> Color(0x26FFFFFF); else -> Color.Transparent },
+                    focusedColor = if (isMoving) com.applemusicktv.data.AccentStore.currentColor().copy(alpha=0.33f) else Color(0x33FFFFFF),
                     focusedScale = 1.02f,
                     modifier = Modifier.fillMaxWidth().then(movingMod).let { m ->
                         if (leftFocus != null) m.focusProperties { left = leftFocus } else m
@@ -3179,11 +3262,11 @@ private fun QueueRow(song: com.applemusicktv.data.model.Song, trailing: String, 
     ) {
         Box(
             Modifier.size(46.dp).clip(RoundedCornerShape(8.dp))
-                .background(if (moving) Color(0x33FA233B) else Color(0x1AFFFFFF)),
+                .background(if (moving) com.applemusicktv.data.AccentStore.currentColor().copy(alpha=0.20f) else Color(0x1AFFFFFF)),
             contentAlignment = Alignment.Center,
         ) {
             if (moving) {
-                Text("⠿", fontSize = 18.sp, color = Color(0xFFFA233B))
+                Text("⠿", fontSize = 18.sp, color = com.applemusicktv.data.AccentStore.currentColor())
             } else {
                 AsyncImage(
                     model = song.artworkUrl(96),
@@ -3193,7 +3276,7 @@ private fun QueueRow(song: com.applemusicktv.data.model.Song, trailing: String, 
                 )
                 if (guest) Box(
                     Modifier.align(Alignment.TopStart).padding(3.dp).size(7.dp)
-                        .clip(RoundedCornerShape(4.dp)).background(Color(0xFFFA233B)),
+                        .clip(RoundedCornerShape(4.dp)).background(com.applemusicktv.data.AccentStore.currentColor()),
                 )
             }
         }
@@ -3319,7 +3402,7 @@ private fun NpMenuItem(
             }
             Text(label, fontSize = 13.5.sp, color = Color.White, modifier = Modifier.weight(1f))
             if (checked) com.applemusicktv.ui.components.Icon(
-                com.applemusicktv.ui.components.Glyph.CHECK, size = 14.dp, color = Color(0xFFFA233B))
+                com.applemusicktv.ui.components.Glyph.CHECK, size = 14.dp, color = com.applemusicktv.data.AccentStore.currentColor())
         }
     }
 }
@@ -3356,6 +3439,10 @@ internal fun GetInfoDialog(
     // Spotify audio features (real analysed BPM/key/time signature) — proxy-mode only.
     val audioFeats = produceState<com.applemusicktv.data.network.AudioFeaturesDto?>(initialValue = null, song.id) {
         value = runCatching { playerVm.audioFeatures(song.id) }.getOrNull()
+    }.value
+    // Every rendition Apple offers for this track (native dispatch) — Atmos/Hi-Res/ALAC/AAC.
+    val codecLabels = produceState(emptyList<String>(), song.id) {
+        value = runCatching { playerVm.availableCodecLabels(song) }.getOrDefault(emptyList())
     }.value
     // Songwriters come free from the lyrics credits when THIS is the playing song.
     val writtenBy = if (isActiveSong) npState.lyricsCredits.filter { it.isNotBlank() } else emptyList()
@@ -3406,7 +3493,7 @@ internal fun GetInfoDialog(
                 )
                 Column(Modifier.weight(1f)) {
                     Text(song.title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(song.artistName, fontSize = 12.sp, color = Color(0xFFFA233B), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(song.artistName, fontSize = 12.sp, color = com.applemusicktv.data.AccentStore.currentColor(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (song.albumName.isNotBlank()) Text(song.albumName, fontSize = 11.sp, color = Color(0xFF9A9A9E), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -3420,13 +3507,38 @@ internal fun GetInfoDialog(
                     fmt?.sampleMimeType != null -> fmt.sampleMimeType!!.substringAfter('/').uppercase()
                     else -> "—"
                 }
-                GetInfoRow("Source", if (standalone) "On-device (direct)" else "Server (proxy)")
+                // playQueueItem doesn't reset standaloneActive at selection time — it's only
+                // flipped once buildStandaloneSource() resolves, which for a cold on-device/
+                // native-lossless decrypt can take several seconds (up to 60s with "load
+                // highest quality first" on). Until then this still held whatever the PREVIOUS
+                // track's source was, which for most people defaults false → "Server (proxy)"
+                // shown on every track open, even ones that end up playing on-device. Show an
+                // honest "Resolving…" during that window instead of guessing.
+                GetInfoRow("Source", when {
+                    npState.isLoading -> "Resolving…"
+                    // standaloneActive alone doesn't mean native lossless/Atmos — a failed
+                    // native acquire falls back to on-device Widevine/MUT AAC decrypt, which
+                    // is ALSO "standalone". servedCodec is only ever non-empty for a real
+                    // lossless/Atmos audio track (set from the same eac3/eac3-joc/flac/alac
+                    // format check that drives the quality badge), so it's the actual signal
+                    // for which of the two this track landed on.
+                    standalone && npState.servedCodec.isNotEmpty() -> "On-device (Lossless/Atmos)"
+                    standalone -> "On-device (MUT Fallback)"
+                    else -> "Server (proxy)"
+                })
                 GetInfoRow("Codec", codec)
                 if ((fmt?.bitrate ?: -1) > 0) GetInfoRow("Bitrate", "${fmt!!.bitrate / 1000} kbps")
                 if ((fmt?.sampleRate ?: -1) > 0) GetInfoRow("Sample rate", "${fmt!!.sampleRate} Hz")
                 if ((fmt?.channelCount ?: -1) > 0) GetInfoRow("Channels", if (fmt!!.channelCount == 2) "Stereo" else "${fmt.channelCount}")
                 Spacer(Modifier.height(14.dp))
             }
+            GetInfoSection("AVAILABLE QUALITIES")
+            if (codecLabels.isEmpty()) {
+                GetInfoRow("Renditions", "—")
+            } else {
+                codecLabels.forEach { GetInfoRow("•", it) }
+            }
+            Spacer(Modifier.height(14.dp))
             GetInfoSection("TRACK")
             GetInfoRow("Duration", song.durationFormatted)
             audioFeats?.let { f ->
@@ -3441,7 +3553,20 @@ internal fun GetInfoDialog(
             song.trackNumber?.let { GetInfoRow("Track", "$it") }
             info?.releaseDate?.takeIf { it.isNotBlank() }?.let { GetInfoRow("Released", it) }
             info?.contentRating?.takeIf { it == "explicit" }?.let { GetInfoRow("Rating", "Explicit") }
-            GetInfoRow("Lyrics", if (song.hasLyrics) "Available" else "—")
+            // Lyrics provenance: which source actually produced the loaded lines, plus the
+            // Spicy footer properties (origin/maker/uploader) when present.
+            val lyricsLabel = when (npState.lyricsActualSource) {
+                "spicy" -> "Spicy Lyrics"
+                "apple" -> "Apple Music"
+                "lrclib" -> "lrclib"
+                "lrclib-plain" -> "lrclib (plain)"
+                "machine" -> "Machine translation"
+                else -> if (song.hasLyrics) "Available" else "—"
+            }
+            GetInfoRow("Lyrics", if (song.hasLyrics || npState.lyrics.isNotEmpty()) lyricsLabel else "—")
+            npState.lyricsOrigin?.takeIf { it.isNotBlank() }?.let { GetInfoRow("Lyrics origin", it) }
+            npState.lyricsMaker?.name?.takeIf { it.isNotBlank() }?.let { GetInfoRow("Lyrics maker", it) }
+            npState.lyricsUploader?.name?.takeIf { it.isNotBlank() }?.let { GetInfoRow("Lyrics uploader", it) }
             Spacer(Modifier.height(14.dp))
             // Songwriters / composer / label / copyright — the credits the user asked for.
             val composer = info?.composer?.takeIf { it.isNotBlank() }
@@ -3592,16 +3717,16 @@ private fun NpToggleIcon(
         // row evenly (wider tiles) instead of sitting as small squares with dead space.
         modifier = modifier.height(44.dp),
         shape = RoundedCornerShape(10.dp),
-        containerColor = if (active) Color(0x33FA233B) else Color(0xFF2A2A2C),
+        containerColor = if (active) com.applemusicktv.data.AccentStore.currentColor().copy(alpha=0.20f) else Color(0xFF2A2A2C),
         // Highlight must READ when focused (user: the Sing toggle looked unchanged when
         // highlighted vs the other buttons) — brighter step up from containerColor both states.
-        focusedColor = if (active) Color(0xA8FA233B) else Color(0xFF5E5E6B),
+        focusedColor = if (active) com.applemusicktv.data.AccentStore.currentColor().copy(alpha=0.66f) else Color(0xFF5E5E6B),
         focusedScale = 1.06f,
     ) {
         Box(Modifier.fillMaxSize(), Alignment.Center) {
             com.applemusicktv.ui.components.Icon(
                 glyph, size = 18.dp,
-                color = if (active) Color(0xFFFA233B) else Color.White,
+                color = if (active) com.applemusicktv.data.AccentStore.currentColor() else Color.White,
             )
         }
     }

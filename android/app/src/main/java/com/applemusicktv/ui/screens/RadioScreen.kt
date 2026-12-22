@@ -35,6 +35,7 @@ import com.applemusicktv.data.model.Album
 import com.applemusicktv.ui.theme.AmTokens
 import com.applemusicktv.ui.viewmodel.PlayerViewModel
 import com.applemusicktv.ui.viewmodel.RadioViewModel
+import com.applemusicktv.data.AccentStore
 
 /**
  * Radio tab. Top = Apple Music Radio (grouping 168577: live stations, shows, DJ mixes, broadcasters,
@@ -94,7 +95,7 @@ fun RadioScreen(
                     BasicTextField(
                         value = state.query, onValueChange = vm::onQueryChange, singleLine = true,
                         textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
-                        cursorBrush = SolidColor(Color(0xFFFA233B)),
+                        cursorBrush = SolidColor(AccentStore.currentColor()),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { vm.search() }),
                         modifier = Modifier.weight(1f),
@@ -118,7 +119,7 @@ fun RadioScreen(
                             BasicTextField(
                                 value = addDraft, onValueChange = { addDraft = it }, singleLine = true,
                                 textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
-                                cursorBrush = SolidColor(Color(0xFFFA233B)),
+                                cursorBrush = SolidColor(AccentStore.currentColor()),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                 keyboardActions = KeyboardActions(onDone = { vm.addCountry(addDraft); addDraft = ""; adding = false }),
                                 modifier = Modifier.width(120.dp).focusRequester(addFocus),
@@ -132,12 +133,12 @@ fun RadioScreen(
                 }
                 state.correctionNote?.let {
                     Spacer(Modifier.height(6.dp))
-                    Text("Showing $it", fontSize = 11.sp, color = Color(0xFFFA233B))
+                    Text("Showing $it", fontSize = 11.sp, color = AccentStore.currentColor())
                 }
             }
         }
         if (state.loading && state.stations.isEmpty()) {
-            item { Box(Modifier.fillMaxWidth().height(120.dp), Alignment.Center) { CircularProgressIndicator(color = Color(0xFFFA233B)) } }
+            item { Box(Modifier.fillMaxWidth().height(120.dp), Alignment.Center) { CircularProgressIndicator(color = AccentStore.currentColor()) } }
         } else if (state.stations.isEmpty()) {
             item { Box(Modifier.fillMaxWidth().height(80.dp), Alignment.Center) { Text("No stations found", color = Color(0xFF666666), fontSize = 14.sp) } }
         } else {
@@ -249,7 +250,7 @@ private fun StationRow(st: RadioStation, onClick: () -> Unit) {
                 ).joinToString(" · ")
                 if (sub.isNotEmpty()) Text(sub, fontSize = 10.sp, color = Color(0xFF777777), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
             }
-            com.applemusicktv.ui.components.Icon(com.applemusicktv.ui.components.Glyph.PLAY, size = 13.dp, color = Color(0xFFFA233B))
+            com.applemusicktv.ui.components.Icon(com.applemusicktv.ui.components.Glyph.PLAY, size = 13.dp, color = AccentStore.currentColor())
         }
     }
 }
@@ -260,7 +261,7 @@ private fun Chip(label: String, onClick: () -> Unit) {
     com.applemusicktv.ui.components.AmClickBox(
         onClick = onClick,
         shape = RoundedCornerShape(50),
-        containerColor = Color(0xFF2A2A2C), focusedColor = Color(0xFFFA233B),
+        containerColor = Color(0xFF2A2A2C), focusedColor = AccentStore.currentColor(),
         focusedScale = 1.06f,
     ) {
         Text(label, fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp))
@@ -273,7 +274,7 @@ private fun SelChip(label: String, selected: Boolean, onClick: () -> Unit) {
     com.applemusicktv.ui.components.AmClickBox(
         onClick = onClick,
         shape = RoundedCornerShape(50),
-        containerColor = if (selected) Color(0xFFFA233B) else Color(0xFF2A2A2C),
+        containerColor = if (selected) AccentStore.currentColor() else Color(0xFF2A2A2C),
         focusedColor = if (selected) Color(0xFFE01F33) else Color(0xFF3A3A3C),
         focusedScale = 1.06f,
     ) {

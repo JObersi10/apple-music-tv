@@ -233,12 +233,18 @@ data class PlayerState(
     val quitOnExit: Boolean = false,
     /** Lyrics-source override for the CURRENT song (#11 picker): "" = Auto, else spicy|apple|lrclib. */
     val lyricsSource: String = "",
+    /** Source that actually produced the current lyrics (spicy|apple|lrclib|…), for Get Info. */
+    val lyricsActualSource: String = "",
     /** Volume leveling (loudness AGC) on the audio path. */
     val volumeLeveling: Boolean = false,
+    val loudnessCap: Boolean = false,
     /** Decrypt/buffer in flight — a cold track takes 15-20s, so the UI must say so. */
     val isLoading:        Boolean         = false,
     /** True while the current track is playing via on-device Widevine. */
     val standaloneActive: Boolean         = false,
+    /** Codec actually decoded for the current track (from the audio
+     *  track format): "Atmos" / "Dolby" / "Hi-Res" / "Lossless" / "". */
+    val servedCodec: String               = "",
     /** Live radio: continuous DRM stream. Drives the LIVE badge, hides Up Next, disables skip. */
     val isLiveRadio: Boolean              = false,
     /** Station cover, shown on the Now Playing art when a live station is paused. */
@@ -280,9 +286,12 @@ class PlayerViewModel @Inject constructor(
     private val standalonePrefs: com.applemusicktv.data.StandalonePreferences,
     private val playReportingPrefs: com.applemusicktv.data.PlayReportingPreferences,
     private val cachePrefs: com.applemusicktv.data.CachePreferences,
-    private val webServer: InAppWebServer,
+    private val motionQualityPrefs: com.applemusicktv.data.MotionQualityPreferences,
+    val webServer: InAppWebServer,
     private val guestPrefs: com.applemusicktv.data.GuestQueuePreferences,
     val beatAnalyzer: BeatAnalyzer,
+    private val nativeHiroProvider: com.applemusicktv.data.NativeHiroProvider,
+    private val profilePrefs: com.applemusicktv.data.ProfilePreferences,
 ) : ViewModel() {
 
     // mDNS auto-discovery of the PC proxy when the server goes unreachable (built from context).
@@ -401,6 +410,11 @@ class PlayerViewModel @Inject constructor(
     val toasts: SharedFlow<String> = _toasts
     fun toast(msg: String) { _toasts.tryEmit(msg) }
 
+    init {
+        viewModelScope.launch { runCatching { repo.refreshProfiles() } }
+        enforceMediaCacheLimits()
+    }
+
     private var lastErrorKey: String? = null
     private var hasPlayedSomething = false
     var nowPlayingVisible = false
@@ -410,6 +424,12 @@ class PlayerViewModel @Inject constructor(
     // instantly (from the N+1 prefetch) instead of blanking to empty and re-fetching — which, in
     // full-screen lyrics, flashed the view back to the player for a beat.
     private val lyricsCache = java.util.concurrent.ConcurrentHashMap<String, List<LyricLine>>()
+    /** N+1 motion-art URL resolve, warmed in [prefetchSong] — the motion fetch itself has a
+     *  cold-start retry loop (below) that costs a real network round-trip before the video even
+     *  starts loading; resolving the URL ahead of time (not the video bytes themselves, those
+     *  stay in MotionCover's own path) removes that round-trip from the critical path on the
+     *  song that's actually about to play. Square/tall pair, same shape [repo.getMotion] returns. */
+    private val motionUrlCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String?, String?>>()
     /** Last fetch's `source` per song: "none" = all 3 sources confirmed-missed; null = failed fetch. */
     private val lyricsSourceCache = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val creditsCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
@@ -460,6 +480,12 @@ class PlayerViewModel @Inject constructor(
     private var crossfadeAbortPair: String? = null
     private var crossfadeAbortCount = 0
     private var crossfadeLastAbortMs = 0L
+    /** After the AutoMix/standalone deck aborts at cap for a pair, ONE plain-crossfade attempt
+     *  (proxy deck, no tempo-lock) is armed for that pair — revert-and-continue with the outgoing
+     *  song + its lyrics, retry later as a simple crossfade, and only hard-cut if that also fails.
+     *  Cleared on any fresh selection (playQueueItem) so the next transition retries AutoMix. */
+    private var crossfadePlainFallbackPair: String? = null
+    private var crossfadePlainAttempted = false
     /** Song whose crossfade-window decision has already been logged (see pollProgress). */
     private var cfWindowLoggedForSongId: String? = null
     private var amSkipLoggedForSongId: String? = null
@@ -486,6 +512,55 @@ class PlayerViewModel @Inject constructor(
     /** Songs whose standalone encode stutters — permanently routed via the proxy. */
     private val proxyOnlySongIds = mutableSetOf<String>()
     private var standaloneFailures = 0
+    /** Song ids with a native-lossless acquire in flight (prefetch dedupe). */
+    // In-flight native acquires by song id — awaitable so "load highest quality first"
+    // can give the file a short window to land before the track starts in AAC.
+    private val nativeInFlightDeferreds = mutableMapOf<String, kotlinx.coroutines.Deferred<Boolean>>()
+    // Does this device have an ALAC decoder? No Fire TV ships a MediaCodec one, so this used to
+    // be a dead end (the bundled libffmpegJNI.so was AAC-only — FfmpegLibrary.isAvailable()==true
+    // just means the .so loaded, NOT that the alac decoder was compiled into it, which is why a
+    // prior attempt saw ALAC files end instantly). Rebuilt that .so with --enable-decoder=alac
+    // (2026-12-21) — FfmpegLibrary.supportsFormat() is the real check: it calls into the native
+    // lib and asks whether THIS decoder is actually linked, not just whether the library loaded.
+    private val alacSupported: Boolean by lazy {
+        val mediaCodecAlac = runCatching {
+            android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+                !info.isEncoder && info.supportedTypes.any { it.equals("audio/alac", ignoreCase = true) }
+            }
+        }.getOrDefault(false)
+        val ffmpegAvailable = runCatching { androidx.media3.decoder.ffmpeg.FfmpegLibrary.isAvailable() }.getOrDefault(false)
+        val ffmpegAlac = runCatching {
+            androidx.media3.decoder.ffmpeg.FfmpegLibrary.supportsFormat(androidx.media3.common.MimeTypes.AUDIO_ALAC)
+        }.getOrDefault(false)
+        val supported = mediaCodecAlac || ffmpegAlac
+        webServer.addLog(
+            "CODEC",
+            "alacSupported=$supported (mediacodec=$mediaCodecAlac ffmpegAvailable=$ffmpegAvailable ffmpegAlacDecoder=$ffmpegAlac)",
+        )
+        supported
+    }
+    // Enforce the USER's media-cache cap (Dev → Storage, CachePreferences) — the single
+    // setting governs clear_*.mp4, standalone_*.m3u8, MV cache AND lossless2/. Called after
+    // acquires/decrypts and at boot; lowering the cap in settings trims immediately too.
+    private fun enforceMediaCacheLimits() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val cap = cachePrefs.getCap()
+                com.applemusicktv.util.MediaCacheManager.trim(context, cap)
+                val nowBytes = com.applemusicktv.util.MediaCacheManager.currentBytes(context)
+                webServer.addLog(
+                    "CACHE",
+                    "media cache enforced: cap=${cap / (1024 * 1024)}MB now=${nowBytes / (1024 * 1024)}MB",
+                )
+            }
+        }
+    }
+    // MUT/library song ids (i.…/l.…) → numeric adamId, resolved once per song: subPlaybackDispatch
+    // only answers for numeric adamIds, so i.-id tracks silently fell back to AAC without this.
+    private val adamIdCache = mutableMapOf<String, String>()
+    // Recent native-acquire failures by song id (1h cooldown): a device whose dispatch
+    // always comes back empty shouldn't re-dispatch (and best-first-wait) on every attempt.
+    private val acquireFailures = mutableMapOf<String, Long>()
     /** Pending N+1 prefetch, cancelled whenever a new song starts loading. */
     private var prefetchJob: kotlinx.coroutines.Job? = null
     /** Bumped on every playQueueItem — a slow async standalone build checks it before
@@ -557,7 +632,7 @@ class PlayerViewModel @Inject constructor(
             .setRenderersFactory(
                 BeatAwareRenderersFactory(context, beatAnalyzer.newProcessor().also { p ->
                     mainProc = p; beatAnalyzer.activate(p)
-                }, com.applemusicktv.media.GapConcealProcessor())
+                }, com.applemusicktv.media.GapConcealProcessor(), bypassProcessors = standalonePrefs.atmosPassthrough())
                     .also { mainVocal = it.vocal; mainGain = it.gainProcessor }
                     .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
                     .setEnableDecoderFallback(true)
@@ -614,7 +689,7 @@ class PlayerViewModel @Inject constructor(
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
             .setLoadControl(loadControl)
             .setRenderersFactory(
-                BeatAwareRenderersFactory(context, beatAnalyzer.newProcessor().also { cfProc = it }, com.applemusicktv.media.GapConcealProcessor())
+                BeatAwareRenderersFactory(context, beatAnalyzer.newProcessor().also { cfProc = it }, com.applemusicktv.media.GapConcealProcessor(), bypassProcessors = standalonePrefs.atmosPassthrough())
                     .also { cfVocal = it.vocal; cfGain = it.gainProcessor }
                     .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
                     .setEnableDecoderFallback(true)
@@ -816,8 +891,7 @@ class PlayerViewModel @Inject constructor(
         if (!autoMixEnabled) autoMixPrefs.setEnabled(true)
         val s = _state.value
         val hasNext = s.repeatMode != RepeatMode.One &&
-            (s.userQueue.isNotEmpty() || s.queueIndex + 1 < s.queue.size ||
-             (s.repeatMode == RepeatMode.All && s.queue.size > 1))
+            (s.userQueue.isNotEmpty() || s.queue.size > 1)
         if (!hasNext) { logAction("autoMix mix-now: no next track"); return }
         logAction("autoMix mix-now: arming immediate transition")
         webServer.addLog("AMIX", "mix-now armed")
@@ -825,7 +899,7 @@ class PlayerViewModel @Inject constructor(
         // ready and cfExo instant instead of locking late via onset after a cold decrypt.
         val armNext = s.userQueue.firstOrNull()
             ?: s.queue.getOrNull(s.queueIndex + 1)
-            ?: s.queue.firstOrNull().takeIf { s.repeatMode == RepeatMode.All && s.queue.size > 1 }
+            ?: s.queue.firstOrNull().takeIf { s.queue.size > 1 }
         if (armNext != null) { prefetchAudioFeatures(armNext); prefetchSong(armNext) }
         forceMixNow = true   // pollProgress opens the crossfade window on its next tick
     }
@@ -862,7 +936,11 @@ class PlayerViewModel @Inject constructor(
             val ok = repo.setRating(song.id, type, value)
             webServer.addLog("RATE", "${song.title} type=$type value=$value ok=$ok")
             toast(when {
-                !ok        -> "Couldn't rate — need the server"
+                // "need the server" was wrong whenever this ran on the direct/standalone path
+                // (useProxy=false) — the request never involved the PC server at all, so a
+                // real 404/403 from Apple (see logcat AMRATE for the actual detail) looked like
+                // a connectivity complaint instead of the real cause.
+                !ok        -> "Couldn't rate \u201c${song.title}\u201d — see logs for why"
                 value > 0  -> "Loved “${song.title}”"
                 value < 0  -> "Disliked “${song.title}”"
                 else       -> "Rating cleared"
@@ -1126,6 +1204,33 @@ class PlayerViewModel @Inject constructor(
             if (state == Player.STATE_READY && lastFormatLoggedFor != song) {
                 lastFormatLoggedFor = song
                 val f = player.audioFormat
+                val served = when {
+                    f?.sampleMimeType == "audio/eac3" ||
+                        f?.sampleMimeType == "audio/eac3-joc" -> if ((f.channelCount ?: 2) >= 6) "Atmos" else "Dolby"
+                    f?.sampleMimeType == "audio/flac" -> if ((f.sampleRate ?: 0) > 48000) "Hi-Res" else "Lossless"
+                    f?.sampleMimeType == "audio/alac" -> if ((f.sampleRate ?: 0) > 48000) "Hi-Res" else "Lossless"
+                    else -> ""
+                }
+                _state.update { it.copy(servedCodec = served) }
+                mainGain?.referenceTierNow = isReferenceTier(served)
+                if (served.isNotEmpty()) {
+                    val ext = if (f?.sampleMimeType == "audio/eac3" || f?.sampleMimeType == "audio/eac3-joc") "m4a" else "flac"
+                    viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching {
+                            val dir = java.io.File(context.cacheDir, "lossless").apply { mkdirs() }
+                            val out = java.io.File(dir, "${song.replace(Regex("[^A-Za-z0-9._-]"), "_")}.$ext")
+                            if (!out.exists() || out.length() < 1_000_000) {
+                                val conn = (java.net.URL(repo.streamUrl(song)).openConnection() as java.net.HttpURLConnection).apply {
+                                    connectTimeout = 15000
+                                    readTimeout = 300000
+                                    val tok = mutPrefs.getMUT()
+                                    if (tok.isNotEmpty()) setRequestProperty("X-Music-User-Token", tok)
+                                }
+                                conn.inputStream.use { input -> out.outputStream().use { input.copyTo(it) } }
+                            }
+                        }
+                    }
+                }
                 webServer.addLog(
                     "FMT",
                     "codec=${f?.sampleMimeType ?: "?"} " +
@@ -1159,6 +1264,22 @@ class PlayerViewModel @Inject constructor(
                         cfExoErrListener?.let { cfExo.removeListener(it) }; cfExoErrListener = null
                         cfExo.addListener(this)
                         webServer.addLog("CFXO", "snap done cfExo.isPlaying=${cfExo.isPlaying} state=${cfExo.playbackState}")
+                        // The normal fade-complete path reports servedCodec/FMT for the arriving
+                        // track (it already passed STATE_READY on cfExo); this emergency snap path
+                        // swaps the same way but never did, leaving Get Info stuck showing "MUT
+                        // Fallback" for a track that is actually playing genuine Atmos/Lossless.
+                        run {
+                            val f = cfExo.audioFormat
+                            val served = when {
+                                f?.sampleMimeType == "audio/eac3" ||
+                                    f?.sampleMimeType == "audio/eac3-joc" -> if ((f.channelCount ?: 2) >= 6) "Atmos" else "Dolby"
+                                f?.sampleMimeType == "audio/flac" -> if ((f.sampleRate ?: 0) > 48000) "Hi-Res" else "Lossless"
+                                f?.sampleMimeType == "audio/alac" -> if ((f.sampleRate ?: 0) > 48000) "Hi-Res" else "Lossless"
+                                else -> ""
+                            }
+                            if (served.isNotEmpty()) _state.update { it.copy(servedCodec = served) }
+                            mainGain?.referenceTierNow = isReferenceTier(served)
+                        }
                         val sNow = _state.value
                         val nextUp = sNow.userQueue.firstOrNull() ?: sNow.queue.getOrNull(sNow.queueIndex + 1)
                         if (nextUp != null && preloadedForSongId != nextUp.id) {
@@ -1250,7 +1371,7 @@ class PlayerViewModel @Inject constructor(
                         // 1) linked catalog release; 2) if none, catalog search by title+artist
                         //    (uploaded/matched "internet songs" have no catalog relationship).
                         val catId = appleClient.resolveCatalogFor(cur.id, mut)
-                            ?: appleClient.searchCatalogSongId(cur.title, cur.artistName, mut)
+                            ?: appleClient.searchCatalogSongId(cur.title, cur.artistName, mut, cur.durationMs)
                         if (catId == null || catId == cur.id || myGen != playGen) {
                             webServer.addLog("PLR", "no catalog copy for ${cur.title} — falling through")
                             if (myGen == playGen) retryStandaloneOrProxy(cur, pos, wasPlaying, song)
@@ -1429,6 +1550,7 @@ class PlayerViewModel @Inject constructor(
         // no track to restore (restoreState, which reads the rest, only runs when a song was saved).
         val initBg = NowPlayingBackground.fromName(prefs.getString("np_background", null))
         com.applemusicktv.media.GainProcessor.enabled = prefs.getBoolean("volume_leveling", false)
+        com.applemusicktv.media.GainProcessor.capEnabled = prefs.getBoolean("loudness_cap", false)
         com.applemusicktv.media.VocalAttenuationProcessor.enabled =
             prefs.getBoolean("sing_enabled", false) && !prefs.getBoolean("low_power", false)
         com.applemusicktv.media.VocalAttenuationProcessor.mix = prefs.getFloat("sing_mix", 0.85f)
@@ -1520,8 +1642,27 @@ class PlayerViewModel @Inject constructor(
 
         viewModelScope.launch {
             repo.authErrorFlow.collect {
-                _state.update { it.copy(mutExpired = true) }
-                showAuthNotification()
+                // A native (Hiro) session can mint a fresh MUT on its own — try that silently
+                // before nagging the user to go re-extract one by hand. This was previously
+                // only attempted once, at boot, and only when no MUT was stored at all; an
+                // expired-but-present MUT (the actual 401 case) never retried it.
+                val refreshed = nativeHiroProvider.hiro.takeIf { it.hasSessionCached() }?.let { hiro ->
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { hiro.exchangeMediaUserToken() }.getOrNull()
+                    }
+                        ?.takeIf { it.isNotBlank() }
+                        ?.also { mut ->
+                            mutPrefs.setMUT(mut)
+                            runCatching { repo.syncMUTToServer(mut) }
+                            Log.i("PlayerVM", "MUT refreshed from native session after 401")
+                        }
+                }
+                if (refreshed == null) {
+                    _state.update { it.copy(mutExpired = true) }
+                    showAuthNotification()
+                } else {
+                    _state.update { it.copy(mutExpired = false) }
+                }
             }
         }
         pollProgress()
@@ -1611,7 +1752,10 @@ class PlayerViewModel @Inject constructor(
      * it on (it's faster: no 15-20s wait), or the server is gone and it's the only way
      * to play anything.
      */
-    private fun useStandalone() = standalonePrefs.isEnabled() || !serverPrefs.serverReachable
+    // Fallback chain (owner spec): native on-device lossless -> MUT standalone AAC.
+    // The PC proxy is only used when the standalone toggle itself is OFF.
+    private fun useStandalone() =
+        standalonePrefs.rawEnabled() || !serverPrefs.serverReachable
 
     private fun saveState() = saveState(false)
     private fun saveState(commit: Boolean) {
@@ -1793,8 +1937,9 @@ class PlayerViewModel @Inject constructor(
             val npInfo = prefs.getBoolean("np_info", true)
             val motionArt = prefs.getBoolean("motion_art", false)
             com.applemusicktv.media.GainProcessor.enabled = prefs.getBoolean("volume_leveling", false)
+            com.applemusicktv.media.GainProcessor.capEnabled = prefs.getBoolean("loudness_cap", false)
             _state.update { it.copy(currentSong = song, song = song, queue = queue, userQueue = userQueue, queueIndex = idx, isFullStream = full, beatIntensity = beat, crossfadeEnabled = crossfade, screensaverTimeoutMin = screensaverMin, backgroundPlayEnabled = bgPlay, nowPlayingBackground = npBg, screensaverKeepBackground = keepBg, showNowPlayingInfo = npInfo, motionArtworkEnabled = motionArt, singEnabled = prefs.getBoolean("sing_enabled", false), singMix = prefs.getFloat("sing_mix", 0.85f), singLyricGated = prefs.getBoolean("sing_lyric_gated", false),
-                orbSpeed = prefs.getFloat("orb_speed", 1.0f), lyricsScale = prefs.getFloat("lyrics_scale", 1.0f), artworkRounded = prefs.getBoolean("artwork_rounded", true), reduceMotion = prefs.getBoolean("reduce_motion", false), lowPowerMode = prefs.getBoolean("low_power", false), quitOnExit = prefs.getBoolean("quit_on_exit", false), volumeLeveling = prefs.getBoolean("volume_leveling", false), isShuffled = prefs.getBoolean("shuffle_on", false), repeatMode = repeatFromPrefs(), translateLyrics = prefs.getBoolean("translate_lyrics", false), translateLang = translateLang, translateNonLatinOnly = prefs.getBoolean("translate_non_latin", false), showLyricsCredits = prefs.getBoolean("lyrics_credits_shown", true), lyricsRomanize = prefs.getBoolean("lyrics_romanize", false), autoScrollUnsynced = prefs.getBoolean("auto_scroll_unsynced", true), autoplayEnabled = prefs.getBoolean("autoplay_enabled", true), smoothLyricScroll = prefs.getBoolean("smooth_lyric_scroll", true), earlyScrollMs = prefs.getInt("early_scroll_ms", 0), seekFadeComp = prefs.getBoolean("seek_fade_comp", false), progressMs = posMs) }
+                orbSpeed = prefs.getFloat("orb_speed", 1.0f), lyricsScale = prefs.getFloat("lyrics_scale", 1.0f), artworkRounded = prefs.getBoolean("artwork_rounded", true), reduceMotion = prefs.getBoolean("reduce_motion", false), lowPowerMode = prefs.getBoolean("low_power", false), quitOnExit = prefs.getBoolean("quit_on_exit", false), volumeLeveling = prefs.getBoolean("volume_leveling", false), loudnessCap = prefs.getBoolean("loudness_cap", false), isShuffled = prefs.getBoolean("shuffle_on", false), repeatMode = repeatFromPrefs(), translateLyrics = prefs.getBoolean("translate_lyrics", false), translateLang = translateLang, translateNonLatinOnly = prefs.getBoolean("translate_non_latin", false), showLyricsCredits = prefs.getBoolean("lyrics_credits_shown", true), lyricsRomanize = prefs.getBoolean("lyrics_romanize", false), autoScrollUnsynced = prefs.getBoolean("auto_scroll_unsynced", true), autoplayEnabled = prefs.getBoolean("autoplay_enabled", true), smoothLyricScroll = prefs.getBoolean("smooth_lyric_scroll", true), earlyScrollMs = prefs.getInt("early_scroll_ms", 0), seekFadeComp = prefs.getBoolean("seek_fade_comp", false), progressMs = posMs) }
             _state.update { it.copy(prefetchEnabled = prefs.getBoolean("prefetch_enabled", true)) }
             // A restored music video must go to the video player, NOT the audio stream — otherwise
             // it hits /api/stream, 404s ("No playable asset"), and gets skipped as if unavailable.
@@ -1838,6 +1983,10 @@ class PlayerViewModel @Inject constructor(
             // ready fails and never retries, so motion only appeared after skipping away and back.
             // Retry on FAILURE only (a genuine "no motion" is a success with a null url — don't loop).
             if (_state.value.motionArtworkEnabled) launch {
+                motionUrlCache.remove(song.id)?.let { (square, tall) ->
+                    _state.update { it.copy(motionUrl = square, motionUrlTall = tall) }
+                    return@launch
+                }
                 repeat(4) {
                     val res = repo.getMotion(song.id)
                     if (_state.value.currentSong?.id != song.id) return@launch
@@ -1849,6 +1998,15 @@ class PlayerViewModel @Inject constructor(
                     kotlinx.coroutines.delay(1500)
                 }
             }
+            // Warm THIS song's decrypt (native lossless/Atmos acquire + standalone AAC fallback)
+            // while we're still paused here, not only once the user presses Play. Without this,
+            // the restored (first) song pays its acquire+decrypt cost fully foreground/blocking —
+            // every OTHER song in the queue hides that same cost behind prefetchSong firing a
+            // track ahead of time, but the first song after a restore has no earlier track to
+            // hide behind it, so it alone showed the full ~15s (failed Atmos attempt + AAC
+            // decrypt) as a dead wait right after pressing Play. Doesn't touch player/MediaSession
+            // — can't trigger the auto-resume bug the deferred-load above exists to avoid.
+            prefetchSong(song)
         } catch (_: Exception) {}
     }
 
@@ -1881,6 +2039,7 @@ class PlayerViewModel @Inject constructor(
         // playQueueItem/advance bump playGen; if ours is stale when the build finishes, drop it instead
         // of clobbering the skip's in-flight load (old song was becoming audible under the new UI).
         val restoreGen = ++playGen
+        if (standalone) player.clearMediaItems() // no stale deck sounding under the restored UI while the source builds
         viewModelScope.launch {
             val src = if (standalone) buildStandaloneSource(r.song) else null
             if (restoreGen != playGen) {
@@ -1895,6 +2054,10 @@ class PlayerViewModel @Inject constructor(
             }
             if (src != null) player.setMediaSource(src, r.posMs) else player.setMediaItem(buildMediaItem(r.song, uri), r.posMs)
             player.prepare(); player.play()
+            // restoreState never went through playQueueItem's beginReport — a resumed-on-cold-start
+            // song never reported a START at all, so a session that only ever resumed never showed
+            // up in Recently Played even with reporting on and the proxy/direct report path working.
+            beginReport(r.song)
             loadMotion(r.song.id)   // restore path never loaded motion art (LA FINE: static forever)
             awaitingSongStart = null
             val nextSong = _state.value.queue.getOrNull(_state.value.queueIndex + 1)
@@ -2013,6 +2176,14 @@ class PlayerViewModel @Inject constructor(
         // Apply now so lowering the cap frees space immediately, not at the next decrypt.
         com.applemusicktv.util.MediaCacheManager.trim(context, next)
     }
+    // ── Motion artwork quality (Dev → Playback) ────────────────────────────
+    val motionQuality: kotlinx.coroutines.flow.StateFlow<String> = motionQualityPrefs.quality
+    fun stepMotionQuality(dir: Int) {
+        val opts = com.applemusicktv.data.MotionQualityPreferences.OPTIONS
+        val cur = opts.indexOf(motionQualityPrefs.getQuality()).let { if (it < 0) 1 else it }
+        motionQualityPrefs.setQuality(opts[(cur + dir).coerceIn(0, opts.lastIndex)])
+    }
+
     fun setSleepTimer(minutes: Int) { _state.update { it.copy(sleepTimerEndsAt = System.currentTimeMillis() + minutes * 60_000L, sleepAfterSong = false) } }
     fun setSleepAfterSong() { _state.update { it.copy(sleepAfterSong = true, sleepTimerEndsAt = null) } }
     fun cancelSleepTimer() { _state.update { it.copy(sleepTimerEndsAt = null, sleepAfterSong = false) } }
@@ -2106,6 +2277,28 @@ class PlayerViewModel @Inject constructor(
         prefs.edit { putBoolean("volume_leveling", next) }
     }
 
+    /** Loudness Cap — a flat, universal trim on anything that isn't the REQUESTED tier (NOT a
+     *  per-track measurement, unlike Volume Leveling above): keeps a fallback (Atmos → Lossless →
+     *  AAC) from suddenly jumping louder. See the LUFS note on [com.applemusicktv.media.GainProcessor]. */
+    fun toggleLoudnessCap() {
+        val next = !_state.value.loudnessCap
+        com.applemusicktv.media.GainProcessor.capEnabled = next
+        _state.update { it.copy(loudnessCap = next) }
+        prefs.edit { putBoolean("loudness_cap", next) }
+    }
+
+    /** Is `served` (the detected FMT codec label) the tier the user actually asked for — Atmos,
+     *  or whichever of Hi-Res/Lossless is the top one they enabled when Atmos is off — rather than
+     *  a fallback to something lower? Drives [com.applemusicktv.media.GainProcessor.referenceTierNow]
+     *  for Loudness Cap. No quality tier requested at all (plain AAC) → nothing to fall back FROM,
+     *  so always "reference" (never capped). */
+    private fun isReferenceTier(served: String): Boolean = when (standalonePrefs.requestedQuality()) {
+        "atmos"  -> served == "Atmos"
+        "hi-res" -> served == "Hi-Res"
+        "alac"   -> served == "Lossless"
+        else     -> true
+    }
+
     fun toggleScreensaverKeepBackground() {
         val next = !_state.value.screensaverKeepBackground
         _state.update { it.copy(screensaverKeepBackground = next) }
@@ -2160,15 +2353,22 @@ class PlayerViewModel @Inject constructor(
             webServer.addLog("PLR", "playQueueItem idx=$idx out of bounds (size=${q.size}) — stopping")
             return
         }
+        // This song (about to be current) and the one right after it (N+1) are the only native
+        // acquires worth running now — anything else in flight is for a song already skipped past.
+        abortStaleNativeAcquires(setOfNotNull(q[idx].id, q.getOrNull(idx + 1)?.id))
         beatAnalyzer.resetBeat(); mainProc?.resetBeat()
         crossfadeSkipSongId = null
         crossfadeAbortPair = null; crossfadeAbortCount = 0; crossfadeLastAbortMs = 0L
+        crossfadePlainFallbackPair = null; crossfadePlainAttempted = false
         songEnergyPeak = 0f           // fresh track → reset AutoMix dynamic energy tracking
         forceMixNow = false
         com.applemusicktv.media.VocalAttenuationProcessor.allowed = q.getOrNull(idx)?.isVocalAttenuationAllowed ?: true
         mainVocal?.trackAllowed = q.getOrNull(idx)?.isVocalAttenuationAllowed ?: true
         applySing()                   // re-apply Sing enable against current Low Power state
         catalogRetriedSongId = null   // fresh selection → allow a new catalog on-device retry
+        _state.update { it.copy(servedCodec = "") }   // stale quality badge must not outlive its track
+        mainGain?.referenceTierNow = false
+        lastFormatLoggedFor = ""
         proxyFailedSongId = null; standaloneFailedSongId = null   // fresh selection → allow a new fallback attempt
         // Cancel any in-progress crossfade — AND tear down the incoming crossfade player.
         // cfExo is built at volume 0 and play()ed immediately to pre-buffer, so cancelling
@@ -2327,11 +2527,31 @@ class PlayerViewModel @Inject constructor(
         com.applemusicktv.media.VocalAttenuationProcessor.allowed = song.isVocalAttenuationAllowed
         mainVocal?.trackAllowed = song.isVocalAttenuationAllowed
         _state.update { it.copy(currentSong = song, song = song, queue = listOf(song), userQueue = emptyList(), queueIndex = 0, lyrics = emptyList(), isFullStream = useFullStream, motionUrl = null) }
-        val uri = if (useFullStream) repo.streamUrl(song.id) else (song.previewUrl ?: repo.streamUrl(song.id))
         beginReport(song)
-        player.setMediaItem(buildMediaItem(song, uri))
-        player.prepare()
-        player.play()
+        if (useFullStream && useStandalone() && song.id !in proxyOnlySongIds && !song.isMusicVideo) {
+            // Single-song path (deeplink/search): standalone first, like playQueueItem.
+            // Native lossless prefetches in the background inside buildStandaloneSource;
+            // MUT AAC decrypt plays now. Proxy only if on-device build fails.
+            usingStandalone = true
+            player.pause(); player.clearMediaItems()
+            val g = ++playGen
+            viewModelScope.launch {
+                val src = buildStandaloneSource(song)
+                if (g != playGen) return@launch
+                if (src != null) {
+                    player.setMediaSource(src); player.prepare(); player.play()
+                } else {
+                    usingStandalone = false
+                    player.setMediaItem(buildMediaItem(song, repo.streamUrl(song.id)))
+                    player.prepare(); player.play()
+                }
+            }
+        } else {
+            val uri = if (useFullStream) repo.streamUrl(song.id) else (song.previewUrl ?: repo.streamUrl(song.id))
+            player.setMediaItem(buildMediaItem(song, uri))
+            player.prepare()
+            player.play()
+        }
         if (useFullStream) loadLyrics(song.id)
         loadMotion(song.id)
         _state.value.queue.getOrNull(_state.value.queueIndex + 1)?.takeIf { !it.isMusicVideo }?.let { prefetchLyrics(it) }
@@ -2608,6 +2828,35 @@ class PlayerViewModel @Inject constructor(
      */
     @OptIn(UnstableApi::class)
     private suspend fun buildStandaloneSource(song: Song): androidx.media3.exoplayer.source.MediaSource? {
+        // Offline lossless/Atmos: a cleared file fetched via the proxy earlier.
+        localLosslessFile(song)?.let { local ->
+            local.setLastModified(System.currentTimeMillis())   // LRU touch for cache enforcement
+            webServer.addLog("STANDALONE", "local lossless file ${local.name} for ${song.title}")
+            return DefaultMediaSourceFactory(context).createMediaSource(buildMediaItem(song, android.net.Uri.fromFile(local).toString()))
+        }
+        // Native lossless (Kotlin Hiro port): quality requested + on-device session →
+        // acquire ALAC/Atmos in the background. This play waits for the file before
+        // starting: toggle ON waits until it's ready (60s safety cap), OFF gives it 5s.
+        // Either way it starts from the file if it lands in time — no mid-track restart.
+        val bestDeferred = acquireNativeLosslessDeferred(song)
+        if (bestDeferred != null) {
+            val waitMs = if (standalonePrefs.loadBestFirst()) 60_000L else 5_000L
+            webServer.addLog("HIRODL", "best-first: waiting up to ${waitMs}ms for highest quality for ${song.title}…")
+            val ready = kotlinx.coroutines.withTimeoutOrNull(waitMs) { bestDeferred.await() } ?: false
+            if (ready) {
+                localLosslessFile(song)?.let { local ->
+                    webServer.addLog("STANDALONE", "local lossless file ${local.name} for ${song.title} (best-first)")
+                    return DefaultMediaSourceFactory(context).createMediaSource(buildMediaItem(song, android.net.Uri.fromFile(local).toString()))
+                }
+            } else {
+                val why = if (bestDeferred.isCompleted) "highest quality unavailable" else "not ready in ${waitMs}ms"
+                webServer.addLog("HIRODL", "best-first: ${song.title} $why — AAC this play")
+                // Not ready yet (still acquiring in the background) — don't just give up on this
+                // play. Swap AAC -> lossless in place once it lands, instead of staying on AAC for
+                // the rest of the track (what "not ready in Xms" used to mean, permanently).
+                if (!bestDeferred.isCompleted) armPostHocLosslessSwap(song, bestDeferred)
+            }
+        }
         @Suppress("ConstantConditionIf")
         if (DECRYPT_IN_APP) {
             val clear = buildDecryptedStandaloneSource(song)
@@ -2657,7 +2906,7 @@ class PlayerViewModel @Inject constructor(
             if (PROBE_INIT_SEGMENT) appleClient.probeInitSegment(wb.hlsText, wb.hlsUrl, bearer, mut)
             @Suppress("ConstantConditionIf")
             if (PROBE_CDM_KEY && wb.keyUri != null) probeCdmKey(wb.adamId, wb.keyUri, bearer, mut)
-            val drmCallback = AppleMusicDrmCallback(wb.adamId, wb.keyUri, bearer, mut)
+            val drmCallback = AppleMusicDrmCallback(wb.adamId, wb.keyUri, bearer, mut, isLibrary = wb.isLibrary)
             val drmManager = DefaultDrmSessionManager.Builder()
                 .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
                 .setMultiSession(false)
@@ -2723,7 +2972,7 @@ class PlayerViewModel @Inject constructor(
         val mut = mutPrefs.getMUT()
         val catId = runCatching {
             appleClient.resolveCatalogFor(song.id, mut)
-                ?: appleClient.searchCatalogSongId(song.title, song.artistName, mut)
+                ?: appleClient.searchCatalogSongId(song.title, song.artistName, mut, song.durationMs)
         }.getOrNull() ?: return null
         catalogCopyBySongId[song.id] = catId
         return catId
@@ -2768,7 +3017,10 @@ class PlayerViewModel @Inject constructor(
      *  and takes the decrypt slot next, so it never waits behind a background warm. */
     private suspend fun decryptToFile(song: Song, foreground: Boolean = true): java.io.File? {
         val out = java.io.File(context.cacheDir, "clear_${song.id.replace(Regex("[^A-Za-z0-9._-]"), "_")}.mp4")
-        if (out.exists() && out.length() > 0) return out
+        if (out.exists() && out.length() > 0) {
+            out.setLastModified(System.currentTimeMillis())   // LRU touch for cache enforcement
+            return out
+        }
         val existing = decryptInFlight[song.id]
         if (existing != null) {
             if (foreground) preemptBgDecrypt(keepSongId = song.id)   // promote; but never abort THIS song
@@ -2785,6 +3037,25 @@ class PlayerViewModel @Inject constructor(
                     val mut = mutPrefs.getMUT()
                     if (bearer.isEmpty() || mut.isEmpty()) return@async null
                     val wb = appleClient.getWebPlayback(song.id, bearer, mut)
+                    if (wb.direct) {
+                        // Uploaded / iTunes-Match: the user's own unprotected file — download
+                        // it whole instead of failing the decrypt below (keyUri absent). The
+                        // failure path used to substitute a catalog search hit, which could
+                        // be a different recording entirely (e.g. a remix) than the upload.
+                        val call = cdmHttp.newCall(
+                            okhttp3.Request.Builder().url(wb.hlsUrl)
+                                .addHeader("Authorization", "Bearer $bearer")
+                                .addHeader("Cookie", "media-user-token=$mut").build()
+                        )
+                        if (!foreground) { activeBgDecryptCall = call; activeBgDecryptSongId = song.id }
+                        val bytes = try { call.execute().body!!.bytes() }
+                            finally { if (!foreground && activeBgDecryptSongId == song.id) { activeBgDecryptCall = null; activeBgDecryptSongId = null } }
+                        val tmp = java.io.File(context.cacheDir, "${out.name}.tmp")
+                        tmp.writeBytes(bytes)
+                        tmp.renameTo(out)
+                        webServer.addLog("AMCENC", "direct upload downloaded ${song.title} bytes=${bytes.size}")
+                        return@async out
+                    }
                     val keyUri = wb.keyUri ?: return@async null
                     val t0 = System.currentTimeMillis()
                     val keyHex = deriveContentKey(wb.adamId, keyUri, bearer, mut) ?: run {
@@ -2813,6 +3084,7 @@ class PlayerViewModel @Inject constructor(
                     // Bound the decrypt scratch to the user's cap (LRU, keeps the just-written file).
                     com.applemusicktv.util.MediaCacheManager.trim(context, cachePrefs.getCap())
                     webServer.addLog("AMCENC", "song=${song.id} in=${encrypted.size} out=${out.length()} ${System.currentTimeMillis() - t0}ms ${if (foreground) "fg" else "bg"}")
+                    enforceMediaCacheLimits()
                     out
                 } finally { decryptMutex.unlock() }
             } catch (e: Exception) {
@@ -2953,8 +3225,7 @@ class PlayerViewModel @Inject constructor(
             }
             val s = _state.value
             val hasNext = s.repeatMode != RepeatMode.One &&
-                (s.userQueue.isNotEmpty() || s.queueIndex + 1 < s.queue.size ||
-                 (s.repeatMode == RepeatMode.All && s.queue.size > 1))
+                (s.userQueue.isNotEmpty() || s.queue.size > 1)
             if (doubleTap) {
                 logAction("skip override: double-FF — hard cut (skip AutoMix/crossfade)")
                 webServer.addLog("AMIX", "skip override: double-FF — hard cut (skip AutoMix/crossfade)")
@@ -2976,7 +3247,7 @@ class PlayerViewModel @Inject constructor(
                 // is missing at fade start and the lock waits ~3s for the onset estimator.
                 val armNext = _state.value.userQueue.firstOrNull()
                     ?: _state.value.queue.getOrNull(_state.value.queueIndex + 1)
-                    ?: _state.value.queue.firstOrNull().takeIf { _state.value.repeatMode == RepeatMode.All && _state.value.queue.size > 1 }
+                    ?: _state.value.queue.firstOrNull().takeIf { _state.value.queue.size > 1 }
                 if (armNext != null) { prefetchAudioFeatures(armNext); prefetchSong(armNext) }
                 forceMixNow = true            // pollProgress opens the crossfade window next tick
                 return
@@ -3003,10 +3274,9 @@ class PlayerViewModel @Inject constructor(
             _state.update { it.copy(queue = newQueue, userQueue = it.userQueue.drop(1)) }
             playQueueItem(insertIdx, skipFadeIn = true)
         } else {
-            // Repeat All wraps on a manual skip too — otherwise pressing Next on the
-            // last track just stops, which contradicts the mode being on.
-            val target = if (s.repeatMode == RepeatMode.All && s.queueIndex + 1 >= s.queue.size) 0
-                         else s.queueIndex + 1
+            // Manual skip wraps at the end of the queue (pressing Next on the last track
+            // otherwise dead-ends). Natural end-of-track still stops unless Repeat is on.
+            val target = if (s.queueIndex + 1 >= s.queue.size) 0 else s.queueIndex + 1
             playQueueItem(target, skipFadeIn = true)
         }
     }
@@ -3085,7 +3355,13 @@ class PlayerViewModel @Inject constructor(
         player.seekTo(target)
         _state.update { it.copy(progressMs = target) }
     }
-    fun seekForward() { webServer.addLog("PLR", "seekForward pos=${player.currentPosition}"); player.seekTo((player.currentPosition + 15_000L).coerceAtMost(player.duration.coerceAtLeast(0L))) }
+    fun seekForward() {
+        webServer.addLog("PLR", "seekForward pos=${player.currentPosition}")
+        // player.duration is TIME_UNSET (-9223372036854775807) on local fragmented-MP4 files;
+        // clamping to that coerced to 0 → FFWD restarted the song. Fall back to catalog duration.
+        val dur = player.duration.takeIf { it > 0 } ?: (_state.value.currentSong?.durationMs ?: Long.MAX_VALUE)
+        player.seekTo((player.currentPosition + 15_000L).coerceAtMost(dur))
+    }
     fun seekBack()    { webServer.addLog("PLR", "seekBack pos=${player.currentPosition}"); player.seekTo((player.currentPosition - 15_000L).coerceAtLeast(0L)) }
 
     /** Public warm-up for the next AUDIO song — used by AppShell while a VIDEO is playing (the
@@ -3103,6 +3379,16 @@ class PlayerViewModel @Inject constructor(
                     coil.request.ImageRequest.Builder(context).data(art).build())
             }
         }
+        // Resolve (not download) the upcoming song's motion-art URL now, so when it becomes
+        // current the cold-start retry loop above finds it already cached instead of paying a
+        // fresh network round-trip.
+        if (_state.value.motionArtworkEnabled && !motionUrlCache.containsKey(song.id)) {
+            viewModelScope.launch {
+                runCatching { repo.getMotion(song.id).getOrNull() }.getOrNull()?.let { m ->
+                    motionUrlCache[song.id] = m.square to m.tall
+                }
+            }
+        }
         if (!_state.value.isFullStream) return
         // Music videos are decrypted+played by the video player, not the audio stream route —
         // prefetching one via /api/stream just 404s ("No playable asset"). The video player has
@@ -3112,6 +3398,10 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching { repo.prefetchLyrics(song.id, song.title, song.artistName, song.durationMs / 1000) }
         }
+        // Native lossless: acquire the upcoming song's ALAC/Atmos NOW (N+1 runs while the
+        // current song plays), so it is already in the lossless cache when its turn comes
+        // instead of landing ~a minute into the track. Deduped + cached-file aware.
+        prefetchNativeLossless(song)
         // Standalone: warm the in-app decrypt cache instead of pinging the (often
         // absent) proxy. decryptToFile writes clear_<id>.mp4, which the next play or
         // crossfade then reuses instantly.
@@ -3135,6 +3425,163 @@ class PlayerViewModel @Inject constructor(
                 webServer.addLog("PRE", "prefetch error=${e.message} song=${song.title}")
             }
         }
+    }
+
+    /**
+     * Background native-lossless acquire (Kotlin Hiro port) for [song]: quality requested +
+     * on-device session + no cached file + not already in flight. Never blocks the current
+     * play — on failure the Widevine MUT AAC path plays as before. Called both when a song
+     * starts (buildStandaloneSource) and for upcoming songs (prefetchSong: N+1 after READY,
+     * queue adds, crossfade arming), so upcoming tracks are cached before their turn.
+     */
+    private fun localLosslessFile(song: Song): java.io.File? {
+        val clean = song.id.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        for (ext in listOf("flac", "m4a")) {
+            val local = java.io.File(context.cacheDir, "lossless2/$clean.$ext")
+            if (local.exists() && local.length() > 1_000_000) {
+                if (!alacSupported && peekEntryType(local) == "alac") continue
+                return local
+            }
+        }
+        return null
+    }
+
+    /** First stsd entry type of a cached file ("alac"/"ec-3"/…), or null if unreadable. */
+    private fun peekEntryType(file: java.io.File): String? = runCatching {
+        file.inputStream().use { input ->
+            val buf = ByteArray(16384)
+            val n = input.read(buf)
+            if (n <= 0) null else com.applemusicktv.hiro.Mp4.sampleEntryType(buf.copyOf(n))
+        }
+    }.getOrNull()
+
+    /**
+     * Cancels every in-flight native-lossless acquire EXCEPT [keep] (the new current song + its
+     * N+1) — rapid skipping left every skipped-past song's acquire still running (nothing ever
+     * cancelled them), so a burst of 3-4 skips meant 3-4 songs' worth of segment downloads and
+     * decrypt all competing for the same WAN bandwidth and CPU at once, well past the point any
+     * of them still mattered. The just-selected song's own acquire then had to share with all of
+     * that leftover work instead of getting the device to itself — mirrors the existing Widevine/
+     * proxy decrypt path's abortBackgroundJobs, which this (separate, newer) pipeline never had.
+     */
+    private fun abortStaleNativeAcquires(keep: Set<String>) {
+        synchronized(nativeInFlightDeferreds) {
+            val stale = nativeInFlightDeferreds.keys.filter { it !in keep }
+            for (id in stale) {
+                nativeInFlightDeferreds.remove(id)?.cancel()
+                webServer.addLog("HIRODL", "aborted stale native acquire for $id (superseded by newer skip)")
+            }
+        }
+    }
+
+    /**
+     * "Load highest quality first" OFF (or its short 5s grace window expiring) used to mean the
+     * rest of the track just stayed on AAC, even though the lossless acquire kept running in the
+     * background and usually finished seconds later. Swap it in once it lands instead — same song
+     * still playing, same position, one brief rebuffer (ExoPlayer has no truly gapless way to swap
+     * the underlying file mid-playback) instead of the whole rest of the track at a lower quality.
+     */
+    private fun armPostHocLosslessSwap(song: Song, bestDeferred: kotlinx.coroutines.Deferred<Boolean>) {
+        viewModelScope.launch {
+            val ready = runCatching { bestDeferred.await() }.getOrDefault(false)
+            if (!ready) return@launch
+            if (_state.value.currentSong?.id != song.id) return@launch   // moved on already
+            val local = localLosslessFile(song) ?: return@launch
+            val posMs = player.currentPosition
+            val wasPlaying = player.isPlaying || player.playWhenReady
+            val source = DefaultMediaSourceFactory(context)
+                .createMediaSource(buildMediaItem(song, android.net.Uri.fromFile(local).toString()))
+            player.setMediaSource(source, posMs)
+            player.prepare()
+            player.playWhenReady = wasPlaying
+            _state.update { it.copy(standaloneActive = true) }
+            webServer.addLog("STANDALONE", "swapped AAC -> local lossless file ${local.name} for ${song.title} at ${posMs}ms")
+        }
+    }
+
+    private fun acquireNativeLosslessDeferred(song: Song): kotlinx.coroutines.Deferred<Boolean>? {
+        if (song.isMusicVideo) return null
+        val hq = standalonePrefs.requestedQuality() ?: return null
+        if (!nativeHiroProvider.hiro.hasSessionCached()) return null
+        val failedAt = synchronized(acquireFailures) { acquireFailures[song.id] }
+        if (failedAt != null && System.currentTimeMillis() - failedAt < 3_600_000L) {
+            webServer.addLog("HIRODL", "native acquire cooldown for ${song.title} (failed recently) — AAC")
+            return null
+        }
+        if (localLosslessFile(song) != null) return null
+        synchronized(nativeInFlightDeferreds) {
+            nativeInFlightDeferreds[song.id]?.let { return it }
+            webServer.addLog("HIRODL", "native prefetch start ${song.title} q=$hq")
+            val deferred = viewModelScope.async {
+                try {
+                    val adamId = resolveAcquireId(song)
+                    val clean = song.id.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val target = java.io.File(context.cacheDir, "lossless2/$clean.m4a")
+                    val ownJob = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+                    val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        nativeHiroProvider.hiro.acquire(adamId, hq, target, allowAlac = alacSupported, isCancelled = { ownJob?.isActive == false })
+                    }
+                    // result.quality is the ACTUAL delivered tier (post-fallback), not the requested
+                    // $hq — a track with no Atmos rendition (e.g. "Machine Love") was logged as
+                    // "q=atmos" here even though it only ever had an ALAC rendition to fall back to.
+                    webServer.addLog("HIRODL", "native lossless cached ${result.output.name} for ${song.title} q=${result.quality}")
+                    enforceMediaCacheLimits()
+                    synchronized(acquireFailures) { acquireFailures.remove(song.id) }
+                    true
+                } catch (e: com.applemusicktv.hiro.MediaError) {
+                    // A stale acquire bailing out on its own abort check (cooperative cancellation,
+                    // not a real failure) — no cooldown, so playing this song again soon re-acquires
+                    // cleanly instead of being stuck on AAC for an hour.
+                    if (e.message?.contains("superseded by newer skip") == true) {
+                        webServer.addLog("HIRODL", "native acquire for ${song.title} stopped early (superseded) — MUT AAC fallback")
+                        false
+                    } else {
+                        webServer.addLog("HIRODL", "native acquire failed for ${song.title}: ${e.message} — MUT AAC fallback")
+                        synchronized(acquireFailures) { acquireFailures[song.id] = System.currentTimeMillis() }
+                        maybeNotifyNativeSessionExpired(e.message)
+                        false
+                    }
+                } catch (e: Exception) {
+                    webServer.addLog("HIRODL", "native acquire failed for ${song.title}: ${e.message} — MUT AAC fallback")
+                    synchronized(acquireFailures) { acquireFailures[song.id] = System.currentTimeMillis() }
+                    maybeNotifyNativeSessionExpired(e.message)
+                    false
+                } finally {
+                    synchronized(nativeInFlightDeferreds) { nativeInFlightDeferreds.remove(song.id) }
+                }
+            }
+            nativeInFlightDeferreds[song.id] = deferred
+            return deferred
+        }
+    }
+
+    private fun prefetchNativeLossless(song: Song) { acquireNativeLosslessDeferred(song) }
+
+    /** Numeric adamId for dispatch: catalog/library ids (i.…/l.…) resolve via the catalog
+     *  copy (repo.getSong already maps library ids to their catalog song). Cached per song. */
+    /** All renditions Apple offers for this track (Get Info), via native dispatch. Empty
+     *  when there's no native session or dispatch fails — caller shows a dash. */
+    suspend fun availableCodecLabels(song: Song): List<String> {
+        if (!nativeHiroProvider.hiro.hasSessionCached()) return emptyList()
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { nativeHiroProvider.hiro.listCodecLabels(resolveAcquireId(song)) }
+                .getOrDefault(emptyList())
+        }
+    }
+
+    private suspend fun resolveAcquireId(song: Song): String {
+        val raw = song.id
+        if (raw.all { it.isDigit() }) return raw
+        synchronized(adamIdCache) { adamIdCache[raw]?.let { return it } }
+        val resolved = runCatching { repo.getSong(raw).getOrNull()?.id }.getOrNull()
+        // Fallback: strip a non-numeric catalog prefix ("a.269573303" → "269573303",
+        // the adamId AMCENC's catalog-copy path already uses successfully).
+        val out = resolved?.takeIf { it.all { c -> c.isDigit() } }
+            ?: raw.substringAfterLast('.').takeIf { it.all { c -> c.isDigit() } }
+            ?: raw
+        if (out != raw) synchronized(adamIdCache) { adamIdCache[raw] = out }
+        webServer.addLog("HIRODL", "id resolve ${song.title}: $raw -> $out")
+        return out
     }
 
     // Add to end of user priority queue (plays before rest of playlist)
@@ -3251,11 +3698,11 @@ class PlayerViewModel @Inject constructor(
         lyricsJob?.cancel()
         // New song → clear stale lyrics/translation and mark "not loaded yet" so the UI shows nothing
         // (not "No Lyrics Found") until the fetch actually completes.
-        _state.update { it.copy(lyrics = emptyList(), lyricsTranslation = emptyList(), lyricsTranslationBg = emptyList(), lyricsLoaded = false, lyricsCredits = emptyList(), lyricsOrigin = null, lyricsMaker = null, lyricsUploader = null, lyricsSource = lyricsSourceOverride(songId)) }
+        _state.update { it.copy(lyrics = emptyList(), lyricsTranslation = emptyList(), lyricsTranslationBg = emptyList(), lyricsLoaded = false, lyricsCredits = emptyList(), lyricsOrigin = null, lyricsMaker = null, lyricsUploader = null, lyricsSource = lyricsSourceOverride(songId), lyricsActualSource = "") }
         lyricsCache[songId]?.let { cached ->
             if (_state.value.currentSong?.id == songId) {
                 val fx = footerCache[songId]
-                _state.update { it.copy(lyrics = cached, lyricsLoaded = true, lyricsCredits = creditsCache[songId] ?: emptyList(), lyricsOrigin = fx?.origin, lyricsMaker = fx?.maker, lyricsUploader = fx?.uploader) }
+                _state.update { it.copy(lyrics = cached, lyricsLoaded = true, lyricsCredits = creditsCache[songId] ?: emptyList(), lyricsOrigin = fx?.origin, lyricsMaker = fx?.maker, lyricsUploader = fx?.uploader, lyricsActualSource = fx?.source ?: lyricsSourceCache[songId].orEmpty()) }
                 if (_state.value.translateLyrics) fetchTranslation(songId)
                 prefetchNextLyrics(songId)
             }
@@ -3275,7 +3722,7 @@ class PlayerViewModel @Inject constructor(
                 if (lines.isNotEmpty()) {
                     val fx = footerCache[songId]
                     com.applemusicktv.data.AppLog.log("LYRICS", "loaded ${lines.size} lines src=${src ?: "?"} synced=${lines.any { it.startMs > 0 }} for \"${song?.title ?: songId}\"")
-                    _state.update { it.copy(lyrics = lines, lyricsLoaded = true, lyricsCredits = creditsCache[songId] ?: emptyList(), lyricsOrigin = fx?.origin, lyricsMaker = fx?.maker, lyricsUploader = fx?.uploader) }
+                    _state.update { it.copy(lyrics = lines, lyricsLoaded = true, lyricsCredits = creditsCache[songId] ?: emptyList(), lyricsOrigin = fx?.origin, lyricsMaker = fx?.maker, lyricsUploader = fx?.uploader, lyricsActualSource = src.orEmpty()) }
                     if (_state.value.translateLyrics) fetchTranslation(songId)
                     prefetchNextLyrics(songId)
                     return@launch
@@ -3558,7 +4005,7 @@ class PlayerViewModel @Inject constructor(
      * Record a TRANSIENT mix abort (cfExo prepare/decode error, pre-wait timeout) for an
      * outgoing→incoming pair. The first abort does NOT mark the pair skip: pollProgress may
      * rebuild the deck once (the aborted attempt often warmed the decrypt/segment cache, so the
-     * retry is fast where the first build timed out) — paced ≥1s via [crossfadeLastAbortMs] so
+     * retry is fast where the first build timed out) — paced ≥8s via [crossfadeLastAbortMs] so
      * polls don't hammer rebuilds. Poisoned ([crossfadeSkipSongId]) only at the cap, preserving
      * the old give-up behaviour for genuinely undecryptable tracks. Deterministic no-source
      * failures (standalone build + catalog copy + proxy all unavailable) still mark skip directly.
@@ -3569,8 +4016,18 @@ class PlayerViewModel @Inject constructor(
         crossfadeAbortCount++
         crossfadeLastAbortMs = System.currentTimeMillis()
         val poisoned = crossfadeAbortCount >= CROSSFADE_ABORT_CAP
-        if (poisoned) crossfadeSkipSongId = nextSongId
-        webServer.addLog("AMIX", "mix abort attempt=$crossfadeAbortCount pair=$pair — ${if (poisoned) "cap reached, marking skip for this transition" else "one paced retry allowed"}")
+        var plainState = ""
+        if (poisoned) {
+            crossfadeSkipSongId = nextSongId
+            if (crossfadePlainFallbackPair == pair && crossfadePlainAttempted) {
+                crossfadePlainFallbackPair = null; crossfadePlainAttempted = false
+                plainState = "plain fallback also aborted — giving up this transition, outgoing continues"
+            } else if (crossfadePlainFallbackPair != pair) {
+                crossfadePlainFallbackPair = pair; crossfadePlainAttempted = false
+                plainState = "plain crossfade fallback armed for this transition"
+            }
+        }
+        webServer.addLog("AMIX", "mix abort attempt=$crossfadeAbortCount pair=$pair — ${if (poisoned) "cap reached, marking skip for AutoMix this transition" else "one paced retry allowed"} $plainState".trim())
     }
 
     private fun pollProgress() = viewModelScope.launch {
@@ -3647,7 +4104,9 @@ class PlayerViewModel @Inject constructor(
 
             // HTTP prefetch N+2 at 2/3 through current song
             if (playing && (playState == Player.STATE_READY || playState == Player.STATE_BUFFERING) && !crossfadeInProgress) {
-                val dur = player.duration
+                // Local lossless files can report TIME_UNSET duration — fall back to catalog metadata.
+                val dur = player.duration.takeIf { it > 0 }
+                    ?: (_state.value.queue.getOrNull(_state.value.queueIndex)?.durationMs ?: 0L)
                 val pos = player.currentPosition
                 val s = _state.value
                 val n2Song = if (s.userQueue.size >= 2) s.userQueue[1]
@@ -3663,10 +4122,14 @@ class PlayerViewModel @Inject constructor(
 
             // Crossfade: old player fades out over 5s; new player fades IN only for the last 3s
             if (playing && (playState == Player.STATE_READY || playState == Player.STATE_BUFFERING) && !crossfadeInProgress) {
-                val dur = player.duration
+                val s = _state.value
+                // Local lossless files can report TIME_UNSET duration (fragmented MP4 index not
+                // built yet) — without this fallback the fire window never computes for them
+                // and AutoMix silently degrades to a hard advance. Catalog duration is exact.
+                val dur = player.duration.takeIf { it > 0 }
+                    ?: (s.queue.getOrNull(s.queueIndex)?.durationMs ?: 0L)
                 val pos = player.currentPosition
                 val remaining = dur - pos
-                val s = _state.value
                 val nextIdx = s.queueIndex + 1
                 // Repeat One replays the current song, so there is no "next" to fade
                 // into — fading would swap in the wrong track entirely. Repeat All on
@@ -3814,14 +4277,28 @@ class PlayerViewModel @Inject constructor(
                             webServer.addLog("CFXO", "gapless: same album consecutive tracks — no fade into ${nextSong?.title}")
                         }
                     }
-                    if (nextSong != null && s.isFullStream && !gapless && nextSong.id != crossfadeSkipSongId &&
-                        (crossfadeLastAbortMs == 0L || System.currentTimeMillis() - crossfadeLastAbortMs >= 1_000L)) {
+                    val abortPairNow = "${s.queue.getOrNull(s.queueIndex)?.id}>${nextSong?.id}"
+                    val plainFallback = nextSong != null && crossfadePlainFallbackPair == abortPairNow && !crossfadePlainAttempted
+                    // Under ~5s left, AutoMix's own prep (BPM probe + tempo-lock + the pre-wait for a
+                    // cold decrypt) doesn't reliably fit before the song just ends on its own — that's
+                    // what ate EVERLASTING: its fallback-to-AAC decrypt + pre-wait ran past the natural
+                    // end of the outgoing track, the pre-wait aborted the mix, and the hard "song ended"
+                    // advance then skipped straight to the next-next queue slot instead of ever playing
+                    // it. Below this budget, skip AutoMix's extra work entirely and just do the plain
+                    // equal-power crossfade — same as `plainFallback` elsewhere in this block.
+                    val amAllowed = autoMixEnabled && !plainFallback && remaining > 5_000L
+                    if (nextSong != null && s.isFullStream && !gapless && (nextSong.id != crossfadeSkipSongId || plainFallback) &&
+                        (crossfadeLastAbortMs == 0L || System.currentTimeMillis() - crossfadeLastAbortMs >= 8_000L)) {
+                        if (plainFallback) {
+                            crossfadePlainAttempted = true
+                            webServer.addLog("AMIX", "mix: AutoMix deck aborted at cap — plain crossfade fallback (proxy deck, no tempo-lock) for ${nextSong.title}")
+                        }
                         crossfadeInProgress = true
                         crossfadeOutgoingSong = cur   // so prev() mid-mix can return to the outgoing song
                         // Planner-lite (natural fires only; skip/wand mix-now keeps today's
                         // instant behaviour): entry offset / fade cap / duck / stretch cap
                         // scored from sung spans + Spotify keys. Fail-open defaults.
-                        val mixPlan = if (autoMixEnabled && !mixNow) {
+                        val mixPlan = if (amAllowed && !mixNow) {
                             planMixLite(
                                 posMs = pos, fadeMs = amFadeMs,
                                 outLines = s.lyrics,
@@ -3840,7 +4317,9 @@ class PlayerViewModel @Inject constructor(
                         // the fade partner must get a Widevine source too — otherwise it
                         // fetches a proxy URL that may not even be reachable, errors out,
                         // and every transition silently degrades to a hard cut.
-                        val cfStandalone = useStandalone()
+                        // Plain fallback forces the proxy deck: the standalone/Widevine deck is
+                        // what just failed, so retrying it (even un-tempo-locked) would loop.
+                        val cfStandalone = if (plainFallback) false else useStandalone()
                         val cfExo = buildCrossfadeExo().also { e ->
                             e.volume = 0f
                             // Per-deck Sing gate for the INCOMING song (see VocalAttenuationProcessor.trackAllowed).
@@ -3848,7 +4327,7 @@ class PlayerViewModel @Inject constructor(
                             cfGain?.assignedTrackKey = nextSong.id   // incoming deck levels/measures under ITS key
                             // AutoMix: let the incoming player's beat proc run (onset-only) during the
                             // vol-0 lead so we have its BPM to tempo-match. buildCrossfadeExo just set cfProc.
-                            if (autoMixEnabled) cfProc?.probe = true
+                            if (amAllowed) cfProc?.probe = true
                             if (!cfStandalone) {
                                 e.setMediaItem(buildMediaItem(nextSong, repo.streamUrl(nextSong.id)))
                                 if (mixPlan.entryOffsetMs > 0) e.seekTo(mixPlan.entryOffsetMs)
@@ -3867,7 +4346,7 @@ class PlayerViewModel @Inject constructor(
                                     val mut = mutPrefs.getMUT()
                                     val catId = runCatching {
                                         appleClient.resolveCatalogFor(nextSong.id, mut)
-                                            ?: appleClient.searchCatalogSongId(nextSong.title, nextSong.artistName, mut)
+                                            ?: appleClient.searchCatalogSongId(nextSong.title, nextSong.artistName, mut, nextSong.durationMs)
                                     }.getOrNull()
                                     if (catId != null) {
                                         webServer.addLog("AMIX", "mix: on-device source failed for ${nextSong.title} — trying catalog copy $catId")
@@ -3898,6 +4377,9 @@ class PlayerViewModel @Inject constructor(
                                         cfExoErrListener?.let { runCatching { cfExo.removeListener(it) } }; cfExoErrListener = null
                                         try { cfExo.stop(); cfExo.release() } catch (_: Exception) {}
                                         _state.update { it.copy(crossfadeActive = false) }
+                                        // Revert-with-lyrics: outgoing song still on screen — reload its lyrics if cleared.
+                                        val curNowId = _state.value.currentSong?.id
+                                        if (curNowId != null && _state.value.lyrics.isEmpty()) { loadLyrics(curNowId); loadMotion(curNowId) }
                                     }
                                 }
                             }
@@ -3947,7 +4429,8 @@ class PlayerViewModel @Inject constructor(
                                     lyrics = if (flipped) emptyList() else it.lyrics,
                                     motionUrl = if (flipped) null else it.motionUrl,
                                 )}
-                                if (flipped && prevSong != null) { loadLyrics(prevSong.id); loadMotion(prevSong.id) }
+                                // Reverted to the outgoing song: always re-assert ITS lyrics/motion (not only when flipped) so a failed mix leaves lyrics on.
+                                if (prevSong != null && (flipped || _state.value.lyrics.isEmpty())) { loadLyrics(prevSong.id); loadMotion(prevSong.id) }
                             }
                         }
                         cfExoErrListener = errListener
@@ -3962,7 +4445,7 @@ class PlayerViewModel @Inject constructor(
                         // Cap by the user's transition setting itself (NOT +beat-arm: the arm only
                         // shifts WHEN we fire, it must not lengthen the fade — with the pre-wait and
                         // settle on top, +2.5s made a 6s setting run ~13.5s end-to-end).
-                        val fadeDurationMs = if (autoMixEnabled) remaining.coerceIn(300L, mixPlan.fadeCapMs ?: amFadeMs)
+                        val fadeDurationMs = if (amAllowed) remaining.coerceIn(300L, mixPlan.fadeCapMs ?: amFadeMs)
                                              else remaining.coerceIn(300L, crossfadeDurationMs)
                         // Mid-song fire (skip / Dynamic / Later-Half mix-now): the incoming track
                         // may not be decoded yet, so the fade job pre-waits for cfExo READY below
@@ -3978,7 +4461,7 @@ class PlayerViewModel @Inject constructor(
                         // the fade loop reads a stable snapshot. outProc = the player we're fading OUT
                         // (currently the active beat proc); cfProc = the incoming one, measuring its BPM
                         // during this lead because we set probe=true above. Nothing below runs when off.
-                        val amOn = autoMixEnabled
+                        val amOn = amAllowed
                         val outProc = mainProc
                         val inProc = cfProc
                         val outVocal = mainVocal   // duck THIS player's vocals first (the outgoing song)
@@ -4009,7 +4492,7 @@ class PlayerViewModel @Inject constructor(
                                 _state.update { it.copy(
                                     currentSong = nextSong, song = nextSong, lyrics = emptyList(), motionUrl = null,
                                     queue = newQueue, queueIndex = actualNextIdx, userQueue = newUserQueue,
-                                    progressMs = 0L, crossfadeActive = false,
+                                    progressMs = 0L, crossfadeActive = false, servedCodec = "",
                                 )}
                                 loadLyrics(nextSong.id); loadMotion(nextSong.id)
                                 if (nextSong.artistId == null || nextSong.albumId == null) enrichSongIds(nextSong.id)
@@ -4038,7 +4521,7 @@ class PlayerViewModel @Inject constructor(
                                 delay(100)
                             }
                             if (!crossfadeInProgress || crossfadeExo == null) return@launch
-                            val waitedMs = System.currentTimeMillis() - waitStart
+                            var waitedMs = System.currentTimeMillis() - waitStart
                             if (cfExo.playbackState != Player.STATE_READY) {
                                 webServer.addLog("AMIX", "AMIX pre-wait: timed out after ${waitedMs}ms (state=${cfExo.playbackState}) — aborting before fade, old track continues")
                                 crossfadeInProgress = false; crossfadeExo = null; cfExoErrListener = null
@@ -4047,9 +4530,31 @@ class PlayerViewModel @Inject constructor(
                                 try { cfExo.stop(); cfExo.release() } catch (_: Exception) {}
                                 oldPlayer.volume = startVol
                                 _state.update { it.copy(crossfadeActive = false) }
+                                // Reverted before the fade started: re-assert outgoing lyrics/motion if empty.
+                                if (outSongId != null && _state.value.lyrics.isEmpty()) { loadLyrics(outSongId); loadMotion(outSongId) }
                                 return@launch
                             }
                             webServer.addLog("AMIX", "AMIX pre-wait: cfExo ready in ${waitedMs}ms")
+                            // Standalone tempo-lock needs the incoming BPM measured, not guessed:
+                            // Spotify features are unavailable without the proxy, and the onset
+                            // probe needs a few seconds of audio. When the fire is early/dynamic
+                            // (plenty of track left), hold the fade start (incoming deck muted,
+                            // outgoing still full) until cfProc estimates a BPM or budget ends.
+                            if (amOn && (inProc?.bpm ?: 0f) <= 0f && audioFeaturesCache[nextSong.id] == null) {
+                                val bpmWaitMs = (remaining - fadeDurationMs - 2_000L).coerceIn(0L, 12_000L)
+                                if (bpmWaitMs > 0) {
+                                    webServer.addLog("AMIX", "probe: waiting up to ${bpmWaitMs}ms for incoming BPM (muted lead)")
+                                    val probeStart = System.currentTimeMillis()
+                                    while (System.currentTimeMillis() - probeStart < bpmWaitMs &&
+                                        crossfadeInProgress && crossfadeExo != null &&
+                                        (inProc?.bpm ?: 0f) <= 0f) {
+                                        delay(200)
+                                    }
+                                    val probedMs = System.currentTimeMillis() - probeStart
+                                    waitedMs += probedMs
+                                    webServer.addLog("AMIX", "probe: incoming bpm=${inProc?.bpm} after ${probedMs}ms")
+                                }
+                            }
                             if (amOn) webServer.addLog("AMIX", "fade start: equal-power, probing incoming BPM (out=${outProc?.bpm})")
                             // The setting budgets the WHOLE transition: pre-wait time (cold decrypt)
                             // is subtracted from the fade (300ms grace for a warm deck), so a warm
@@ -4186,6 +4691,33 @@ class PlayerViewModel @Inject constructor(
                                 promoteCrossfadeBeat()
                                 restoreAutoMixSpeed()   // glide a tempo-locked incoming track back to 1×
                                 webServer.addLog("CFXO", "fade complete → cfExo isPlaying=${cfExo.isPlaying}")
+                                // The main player's FMT log fires on STATE_READY, which the crossfade
+                                // deck already passed before the swap — report its format here so
+                                // crossfade-arrived tracks get codec/bitrate/channels in the logs too.
+                                run {
+                                    val f = cfExo.audioFormat
+                                    val served = when {
+                                        f?.sampleMimeType == "audio/eac3" ||
+                                            f?.sampleMimeType == "audio/eac3-joc" -> if ((f.channelCount ?: 2) >= 6) "Atmos" else "Dolby"
+                                        f?.sampleMimeType == "audio/flac" -> if ((f.sampleRate ?: 0) > 48000) "Hi-Res" else "Lossless"
+                                        f?.sampleMimeType == "audio/alac" -> if ((f.sampleRate ?: 0) > 48000) "Hi-Res" else "Lossless"
+                                        else -> ""
+                                    }
+                                    if (served.isNotEmpty()) _state.update { it.copy(servedCodec = served) }
+                                    mainGain?.referenceTierNow = isReferenceTier(served)
+                                    val cleanId = nextSong.id.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                    val isNativeLocal = listOf("flac", "m4a").any { ext ->
+                                        java.io.File(context.cacheDir, "lossless2/$cleanId.$ext").let { it.exists() && it.length() > 1_000_000 }
+                                    }
+                                    webServer.addLog(
+                                        "FMT",
+                                        "codec=${f?.sampleMimeType ?: "?"} " +
+                                            "bitrate=${f?.bitrate ?: -1} rate=${f?.sampleRate ?: -1}Hz " +
+                                            "ch=${f?.channelCount ?: -1} enc=${f?.pcmEncoding ?: -1} " +
+                                            "path=${if (isNativeLocal) "native" else if (cfStandalone) "standalone" else "proxy"} " +
+                                            "buffered=${cfExo.bufferedPercentage}% via=crossfade",
+                                    )
+                                }
                                 mediaSession?.release(); mediaSession = buildMediaSession(cfExo)
                                 _state.update { it.copy(isPlaying = cfExo.isPlaying) }
                                 val sNow = _state.value
@@ -4263,6 +4795,27 @@ class PlayerViewModel @Inject constructor(
             body  = "Your Apple Music session has ended. Visit $url to re-authenticate.",
             id    = 42,
         )
+    }
+
+    @Volatile private var lastNativeSessionExpiredNotifyMs = 0L
+
+    /**
+     * Confirmed against the original Python Hiro reference (session.py classify_session_failure):
+     * a bare HTTP 401/403 from the native dispatch call is UNCONDITIONALLY treated as an expired
+     * session there, triggering automatic relogin from a stored password/password-provider. We
+     * never store the native password (by design — it only ever lives in memory during the 2FA
+     * retry, see ProfileSwitcherViewModel), so we can't silently relogin the same way; the native
+     * acquire path was instead just failing over to AAC on every track with nothing user-visible,
+     * which is why lossless/Atmos looked "broken" rather than "needs a fresh sign-in." Surface it
+     * like the MUT-expiry notification, rate-limited to once an hour so it doesn't fire per-track.
+     */
+    private fun maybeNotifyNativeSessionExpired(message: String?) {
+        if (message == null || !(" HTTP 401" in message || " HTTP 403" in message)) return
+        profilePrefs.setNativeExpired(true)
+        val now = System.currentTimeMillis()
+        if (now - lastNativeSessionExpiredNotifyMs < 3_600_000L) return
+        lastNativeSessionExpiredNotifyMs = now
+        toast("Lossless/Atmos sign-in expired — sign in again from your phone (Account)")
     }
 
     override fun onCleared() {

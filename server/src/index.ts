@@ -9,6 +9,7 @@ import { albumRoutes } from "./routes/albums"
 import { songRoutes } from "./routes/songs"
 import { artistRoutes } from "./routes/artists"
 import authRoutes from "./routes/auth"
+import profilesRoutes from "./routes/profiles"
 import lyricsRoutes from "./routes/lyrics"
 import libraryRoutes from "./routes/library"
 import streamRoutes from "./routes/stream"
@@ -74,6 +75,7 @@ app.post("/api/log", async (c) => {
   return c.json({ ok: true })
 })
 app.route("/auth",          authRoutes)
+app.route("/api/profiles",  profilesRoutes)
 app.route("/api/search",    searchRoutes)
 app.route("/api/albums",    albumRoutes)
 app.route("/api/songs",     songRoutes)

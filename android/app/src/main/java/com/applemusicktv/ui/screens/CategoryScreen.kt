@@ -36,6 +36,7 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import com.applemusicktv.data.model.Album
 import com.applemusicktv.ui.components.AlbumCard
+import com.applemusicktv.ui.components.SpotlightHeroCard
 import com.applemusicktv.ui.viewmodel.CategoryViewModel
 
 /** Editorial category page (Apple "multiroom") — a title, a blurb, and several playlist/album shelves. */
@@ -182,6 +183,47 @@ fun CategoryScreen(
                         if (norm(section.title) != pageTitleNorm) {
                             com.applemusicktv.ui.components.SectionHeader(section.title,
                                 modifier = Modifier.padding(start = 24.dp, end = 24.dp))
+                        }
+                        // Rich curator pages (e.g. Apple Music Classical) carry Apple's own big
+                        // editorial spotlight cards — same style/data shape as the Browse "New"
+                        // shelf, now also read from a curator's own grouping. Reuse SpotlightHeroCard
+                        // instead of the plain small-tile row below.
+                        if (section.style == "spotlight") {
+                            androidx.compose.runtime.CompositionLocalProvider(
+                                androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.applemusicktv.ui.components.AmMinimalBringIntoViewSpec,
+                            ) {
+                            LazyRow(
+                                contentPadding = PaddingValues(start = 24.dp, top = 6.dp, end = 0.dp, bottom = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                items(section.albums, key = { it.id }, contentType = { "spotlight" }) { dto ->
+                                    val album = com.applemusicktv.data.model.Album(
+                                        id = dto.id, title = dto.title, artistName = dto.artistName,
+                                        artworkUrl = dto.artworkUrl, type = dto.type, artworkBgColor = dto.artworkBgColor,
+                                        editorialNotes = dto.editorialNotes, tagline = dto.tagline, wideArtworkUrl = dto.wideArtworkUrl,
+                                    )
+                                    val isPlaylist = album.id.startsWith("pl.") || album.id.startsWith("p.")
+                                    val isStation = album.id.startsWith("ra.")
+                                    val isCurator = album.id.startsWith("ac-") || album.id.startsWith("c-") || album.id.startsWith("mr-")
+                                    val isSong = album.type == "songs"
+                                    SpotlightHeroCard(
+                                        album = album, width = 360,
+                                        onLongClick = { menuItem = Album(id = dto.id, title = dto.title, artistName = dto.artistName,
+                                            artworkUrl = dto.artworkUrl, artworkBgColor = dto.artworkBgColor, type = dto.type) },
+                                        onClick = {
+                                            when {
+                                                isCurator  -> onCuratorClick(album.id)
+                                                isStation  -> playerVm?.playStation(album.id, album.artworkUrl(600) ?: "")
+                                                isPlaylist -> onPlaylistClick(album.id, album.title, album.artworkUrl(500) ?: "")
+                                                isSong     -> playerVm?.playSong(album)
+                                                else       -> onAlbumClick(album.id)
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            }
+                            return@Column
                         }
                         if (section.videos.isNotEmpty() && playerVm != null) {
                             LazyRow(

@@ -38,6 +38,7 @@ import com.applemusicktv.ui.components.Icon
 import com.applemusicktv.ui.components.AmClickBox
 import com.applemusicktv.ui.viewmodel.AlbumDetailViewModel
 import com.applemusicktv.ui.viewmodel.PlayerViewModel
+import com.applemusicktv.data.AccentStore
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -53,7 +54,7 @@ fun AlbumDetailScreen(
 
     if (state.isLoading && state.tracks.isEmpty()) {
         Box(modifier.fillMaxSize(), Alignment.Center) {
-            CircularProgressIndicator(color = Color(0xFFFA233B))
+            CircularProgressIndicator(color = AccentStore.currentColor())
         }
         return
     }
@@ -104,7 +105,11 @@ fun AlbumDetailScreen(
     // than the base so the colour actually reads; a faint bottom wash keeps the floor from a hard
     // seam. Static after a one-off 600ms fade-in (Reduce-Motion/Low-Power safe).
     val pal = rememberArtworkPalette(album.artworkUrl(256), seed = album.id).firstOrNull()
-    fun tintAt(value: Float, satCap: Float = 0.62f) = pal?.let { c ->
+    // Apple's own editorial hero colour (editorialArtwork, same recipe as the artist page) is more
+    // accurate than a palette guess off the artwork — prefer it when present, same fallback chain
+    // and gradient shape otherwise (not every album has editorial art, same as artists).
+    val heroColor = album.heroBgColor?.let { hex -> runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrNull() }
+    fun tintAt(value: Float, satCap: Float = 0.62f, base: Color? = pal) = base?.let { c ->
         val hsv = FloatArray(3)
         android.graphics.Color.colorToHSV(
             android.graphics.Color.rgb((c.red * 255).toInt(), (c.green * 255).toInt(), (c.blue * 255).toInt()), hsv)
@@ -112,11 +117,20 @@ fun AlbumDetailScreen(
         hsv[2] = value
         Color(android.graphics.Color.HSVToColor(hsv))
     }
-    val glowTint = tintAt(0.34f)   // brighter — the colour that reads up top
-    val deepTint = tintAt(0.16f)   // dark base for the lower fade
+    val glowTintRaw = tintAt(0.34f, base = heroColor ?: pal)   // brighter — the colour that reads up top
+    val deepTintRaw = tintAt(0.16f, base = heroColor ?: pal)   // dark base for the lower fade
     val tintFade by androidx.compose.animation.core.animateFloatAsState(
-        if (glowTint != null) 1f else 0f, androidx.compose.animation.core.tween(600), label = "albumTintFade")
-    if (glowTint != null && deepTint != null) {
+        if (glowTintRaw != null) 1f else 0f, androidx.compose.animation.core.tween(600), label = "albumTintFade")
+    // heroColor comes from a SEPARATE, later editorialArtwork fetch than the palette — so the
+    // backdrop often shows the palette guess first, then visibly SNAPS to Apple's hero colour
+    // ~0.5s later once that call lands ("takes a second for the backdrop to switch after
+    // opening another album"). Animate the colour itself so that correction crossfades instead
+    // of popping; the appear/disappear fade above is unaffected.
+    val glowTint by androidx.compose.animation.animateColorAsState(
+        glowTintRaw ?: Color.Transparent, androidx.compose.animation.core.tween(450), label = "albumGlowColor")
+    val deepTint by androidx.compose.animation.animateColorAsState(
+        deepTintRaw ?: Color.Transparent, androidx.compose.animation.core.tween(450), label = "albumDeepColor")
+    if (glowTintRaw != null && deepTintRaw != null) {
         val density = androidx.compose.ui.platform.LocalDensity.current
         val screenW = maxWidth; val screenH = maxHeight
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = tintFade }) {
@@ -165,7 +179,10 @@ fun AlbumDetailScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                state.motionUrl?.let { MotionCover(url = it, cornerRadius = 12.dp, modifier = Modifier.fillMaxSize()) }
+                state.motionUrl?.let {
+                    val mq = com.applemusicktv.data.MotionQualityPreferences.pxFor(androidx.compose.ui.platform.LocalContext.current)
+                    MotionCover(url = it, cornerRadius = 12.dp, maxVideoWidth = mq.width, maxVideoHeight = mq.height, maxVideoBitrate = mq.bitrate, modifier = Modifier.fillMaxSize())
+                }
             }
             Spacer(Modifier.height(20.dp))
             Text(album.title, fontSize = 20.sp, fontWeight = FontWeight.Bold,
@@ -175,14 +192,14 @@ fun AlbumDetailScreen(
                 AmClickBox(
                     onClick = { onArtistClick(albumArtistId) },
                     shape = RoundedCornerShape(4.dp),
-                    containerColor = Color.Transparent, focusedColor = Color(0x1AFA233B),
+                    containerColor = Color.Transparent, focusedColor = AccentStore.currentColor().copy(alpha = 0x1A / 255f),
                     modifier = Modifier.padding(top = 4.dp),
                 ) {
-                    Text(album.artistName, fontSize = 15.sp, color = Color(0xFFFA233B),
+                    Text(album.artistName, fontSize = 15.sp, color = AccentStore.currentColor(),
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                 }
             } else {
-                Text(album.artistName, fontSize = 15.sp, color = Color(0xFFFA233B),
+                Text(album.artistName, fontSize = 15.sp, color = AccentStore.currentColor(),
                     modifier = Modifier.padding(top = 4.dp))
             }
             album.releaseDate?.let {
@@ -201,7 +218,7 @@ fun AlbumDetailScreen(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    PillButton(Glyph.PLAY, "Play", Color(0xFFFA233B), Color(0xFFFF3B54),
+                    PillButton(Glyph.PLAY, "Play", AccentStore.currentColor(), Color(0xFFFF3B54),
                         modifier = Modifier.focusRequester(playFocus)) {
                         playerVm.playAlbum(state.tracks)
                     }

@@ -27,6 +27,9 @@ class DirectLyricsSource @Inject constructor(
     // Footer credits for the last-fetched songs (set by the Spicy path).
     private val credits = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
     private val footerExtra = java.util.concurrent.ConcurrentHashMap<String, SpicyResult>()
+    // Which source actually produced each song's lines: spicy | apple | lrclib | apple-text.
+    private val sourceBySong = java.util.concurrent.ConcurrentHashMap<String, String>()
+    fun sourceFor(songId: String): String? = sourceBySong[songId]
     fun creditsFor(songId: String): List<String> = credits[songId] ?: emptyList()
     /** Origin / maker / uploader for [songId] from the Spicy fetch, or null. */
     fun footerFor(songId: String): SpicyResult? = footerExtra[songId]
@@ -101,6 +104,7 @@ class DirectLyricsSource @Inject constructor(
             if (r != null && r.lines.isNotEmpty()) {
                 credits[songId] = r.writtenBy
                 footerExtra[songId] = r
+                sourceBySong[songId] = "spicy"
                 return@withContext r.lines.also { store(songId, it) }
             }
         }
@@ -132,16 +136,25 @@ class DirectLyricsSource @Inject constructor(
         // only has TEXT-ONLY (unsynced — every line startMs<=0), prefer lrclib, which often has a synced
         // version, and only fall back to Apple's text if lrclib has nothing.
         val appleSynced = ttmlLines.any { it.startMs > 0 }
-        if (appleSynced) return@withContext ttmlLines.also { store(songId, it) }
+        if (appleSynced) {
+            sourceBySong[songId] = "apple"
+            return@withContext ttmlLines.also { store(songId, it) }
+        }
 
         // 2. lrclib fallback (Apple missing OR text-only)
         if (title.isNotEmpty() && artist.isNotEmpty()) {
             val lrc = tryLrclib(title, artist, durationSec)
-            if (lrc.isNotEmpty()) return@withContext lrc.also { store(songId, it) }
+            if (lrc.isNotEmpty()) {
+                sourceBySong[songId] = if (lrc.any { it.startMs > 0 }) "lrclib" else "lrclib-plain"
+                return@withContext lrc.also { store(songId, it) }
+            }
         }
 
         // 3. last resort: Apple's text-only lines, if it had any.
-        if (ttmlLines.isNotEmpty()) return@withContext ttmlLines.also { store(songId, it) }
+        if (ttmlLines.isNotEmpty()) {
+            sourceBySong[songId] = "apple"
+            return@withContext ttmlLines.also { store(songId, it) }
+        }
 
         emptyList()
     }

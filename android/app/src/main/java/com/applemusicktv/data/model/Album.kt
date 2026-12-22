@@ -21,6 +21,11 @@ data class Album(
     /** Ready-to-load landscape editorial image (superHeroWide/subscriptionHero). Not a template. */
     val wideArtworkUrl: String?      = null,
     val color:          Long         = 0xFF1A1A2E,
+    /** Apple editorial hero colour (editorialArtwork), same recipe as the artist page — themes
+     *  AlbumDetail's backdrop when present; null for most albums (no editorial art). */
+    val heroUrl:        String?      = null,
+    val heroBgColor:    String?      = null,
+    val heroTextColor:  String?      = null,
 ) {
     fun artworkUrl(size: Int) = artworkUrl
         ?.replace("{w}", "$size")

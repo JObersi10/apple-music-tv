@@ -34,6 +34,13 @@ import kotlin.math.tanh
 class GainProcessor : BaseAudioProcessor() {
 
     private var isFloat = false
+    // Channel count of the currently-configured format — folded into the CACHE key (not the
+    // plain trackKey used for "did the song change" comparisons) so a song's measured gain from
+    // one decode (e.g. a 6ch Atmos mix) is never reused on a later, differently-mastered decode
+    // of the SAME song id (e.g. a 2ch AAC fallback) — those have genuinely different raw
+    // loudness, and reusing the wrong gain was silently mis-correcting Volume Leveling across a
+    // quality-tier fallback.
+    private var lastChannelCount = 0
 
     private var trackKey: String? = null
     private var appliedGain = 1f          // constant gain applied for the whole current track
@@ -41,6 +48,12 @@ class GainProcessor : BaseAudioProcessor() {
      *  under the INCOMING song's key. The old shared static made both decks use the outgoing
      *  song's key/caught gain during a fade and poisoned both cache entries. */
     @Volatile var assignedTrackKey: String? = null
+    /** Per-instance (this deck's current track): is it actually playing the user's highest
+     *  REQUESTED quality tier right now (Atmos, or Lossless/Hi-Res when Atmos is off/unavailable)
+     *  — i.e. NOT a fallback? Set by the player from the same FMT/codec detection that drives the
+     *  Now Playing badge, compared against the requested tier. Drives [capEnabled] below — NOT
+     *  part of Volume Leveling's per-track measurement. */
+    @Volatile var referenceTierNow: Boolean = false
 
     // Integrated-loudness measurement of the RAW (pre-gain) signal for the current track.
     private var measSumSq = 0.0
@@ -51,6 +64,7 @@ class GainProcessor : BaseAudioProcessor() {
         return when (inputAudioFormat.encoding) {
             C.ENCODING_PCM_16BIT, C.ENCODING_PCM_FLOAT -> {
                 isFloat = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
+                lastChannelCount = inputAudioFormat.channelCount
                 inputAudioFormat
             }
             else -> AudioProcessor.AudioFormat.NOT_SET
@@ -63,7 +77,7 @@ class GainProcessor : BaseAudioProcessor() {
         trackKey = newKey
         // The gain for this play is the remembered measured constant, clamped — or a flat 1.0 the first
         // time we see the track. No easing, no running estimate: this value is used for every sample.
-        val remembered = newKey?.let { cacheGet?.invoke(it) }
+        val remembered = newKey?.let { cacheGet?.invoke(cacheKeyFor(it)) }
         appliedGain = (remembered ?: 1f).coerceIn(MIN_GAIN, MAX_GAIN)
         measSumSq = 0.0
         measCount = 0L
@@ -79,21 +93,34 @@ class GainProcessor : BaseAudioProcessor() {
         val integratedRms = sqrt(measSumSq / measCount).toFloat()
         if (integratedRms < SILENCE_RMS) return
         val g = (TARGET_RMS / integratedRms).coerceIn(MIN_GAIN, MAX_GAIN)
-        cachePut?.invoke(key, g)
+        cachePut?.invoke(cacheKeyFor(key), g)
     }
+
+    /** Appends the decoded channel count so a different-tier decode of the same song id (a
+     *  6ch Atmos mix vs a 2ch AAC fallback) never shares a cached gain. */
+    private fun cacheKeyFor(songKey: String) = "$songKey|ch$lastChannelCount"
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val size = inputBuffer.remaining()
         if (size == 0) return
         val out = replaceOutputBuffer(size)
 
-        if (!enabled) { out.put(inputBuffer); out.flip(); return }  // pass-through
+        if (!enabled && !capEnabled) { out.put(inputBuffer); out.flip(); return }  // pass-through
 
-        if (assignedTrackKey != trackKey) onTrackChanged(assignedTrackKey)
+        if (enabled && assignedTrackKey != trackKey) onTrackChanged(assignedTrackKey)
 
         val inp = inputBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
         out.order(ByteOrder.LITTLE_ENDIAN)
-        val g = appliedGain
+        // Loudness Cap: a FLAT, universal trim on anything that ISN'T the requested reference tier
+        // — deliberately NOT a per-track measurement like Volume Leveling above. Dolby Atmos masters
+        // on Apple Music target roughly -18 LUFS; a normalized stereo master commonly runs -16
+        // (Apple) to -14 (Tidal/Amazon) LUFS (+2 to +4 dB), and an un-normalized master can run -8
+        // to -11 LUFS (+7 to +10 dB) — so a fallback away from the tier you asked for (a
+        // native-acquire miss, a DRM retry, an unavailable Atmos mix, Atmos falling to Lossless,
+        // Lossless falling to AAC) can otherwise jump noticeably louder mid-queue. CAP_GAIN is a
+        // fixed middle-ground cut, not an attempt to match any specific track's real loudness.
+        val capGain = if (capEnabled && !referenceTierNow) CAP_GAIN else 1f
+        val g = (if (enabled) appliedGain else 1f) * capGain
         var sumSq = 0.0
         var count = 0
         if (isFloat) {
@@ -120,7 +147,9 @@ class GainProcessor : BaseAudioProcessor() {
 
         // Accumulate the RAW signal's loudness (pre-gain) for this track. Skip near-silence so lead-in /
         // lead-out / a crossfade partner feeding quiet doesn't drag the integrated figure down.
-        if (count > 0) {
+        // Gated on `enabled` only — Loudness Cap running alone (Volume Leveling off) must never feed
+        // this analyzer, per its own design: a flat universal trim, not a measurement.
+        if (enabled && count > 0) {
             val bufRms = sqrt(sumSq / count).toFloat()
             if (bufRms >= SILENCE_RMS) {
                 measSumSq += sumSq
@@ -153,6 +182,8 @@ class GainProcessor : BaseAudioProcessor() {
     companion object {
         /** App-wide toggle, set from the Volume-leveling setting. */
         @Volatile var enabled: Boolean = false
+        /** App-wide toggle for Loudness Cap — independent of [enabled]; see the LUFS note above. */
+        @Volatile var capEnabled: Boolean = false
         /** Live-log sink (tag, msg). Wired to NetworkLog by the player. */
         @Volatile var logger: ((String, String) -> Unit)? = null
         /** Per-track MEASURED-gain memory, backed by a tiny prefs store the player wires in. */
@@ -173,5 +204,8 @@ class GainProcessor : BaseAudioProcessor() {
         // a gain measured off a quiet intro cut/boosted the whole track wrongly (user: Death by
         // Glamour dropping "like a lot" from an intro-only measurement).
         private const val MIN_MEASURE_SAMPLES = 30L * 48000 * 2
+        // ~-4 dB (10^(-4/20)): splits the difference between Apple's normalized-lossless target
+        // (+2 dB over Atmos) and Tidal/Amazon's (+4 dB) per the LUFS table in the comment above.
+        private const val CAP_GAIN = 0.631f
     }
 }

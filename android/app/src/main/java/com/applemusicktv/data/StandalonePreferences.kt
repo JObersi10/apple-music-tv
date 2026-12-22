@@ -25,14 +25,42 @@ import javax.inject.Singleton
  * on-device, correct audio wins over a faster start.
  */
 @Singleton
-class StandalonePreferences @Inject constructor(@ApplicationContext context: Context) {
+class StandalonePreferences @Inject constructor(
+    @ApplicationContext context: Context,
+    private val qualityPrefs: AudioQualityPreferences,
+    private val profilePrefs: ProfilePreferences,
+) {
     private val prefs = context.getSharedPreferences("standalone_prefs", Context.MODE_PRIVATE)
 
-    private val _enabled = MutableStateFlow(prefs.getBoolean("enabled", false))
+    // Default: PC proxy OFF on Fire TV (play on-device, no PC needed) → standalone ON there.
+    // Phones keep the proxy ON by default. Once the user flips the toggle, the stored value wins.
+    private val _enabled = MutableStateFlow(
+        prefs.getBoolean("enabled", com.applemusicktv.util.TvDevice.isFireTv(context)),
+    )
     /** StateFlow so the :8080 toggle applies without an app restart. */
     val enabled: StateFlow<Boolean> = _enabled
 
-    fun isEnabled(): Boolean = _enabled.value
+    /** Stored toggle as the user set it (used by the Settings switch). */
+    fun rawEnabled(): Boolean = _enabled.value
+
+    /**
+     * Effective standalone state. A quality request (lossless /
+     * hi-res / atmos) against an active device profile takes
+     * precedence over on-device Widevine for that play; the
+     * standalone AAC path remains the fallback whenever quality
+     * is off or a MUT profile is active.
+     */
+    fun qualityOverrideActive(): Boolean =
+        qualityPrefs.requestedQuality() != null && profilePrefs.isDeviceActive()
+
+    /** Raw requested quality tier (atmos/hi-res/alac) or null — for the on-device Hiro path. */
+    fun requestedQuality(): String? = qualityPrefs.requestedQuality()
+    fun atmosPassthrough(): Boolean = qualityPrefs.atmosPassthrough()
+
+    /** Wait (briefly) for the lossless file at track start before playing AAC. */
+    fun loadBestFirst(): Boolean = qualityPrefs.loadBestFirst()
+
+    fun isEnabled(): Boolean = _enabled.value && !qualityOverrideActive()
 
     fun setEnabled(on: Boolean) {
         prefs.edit { putBoolean("enabled", on) }

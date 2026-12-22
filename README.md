@@ -69,7 +69,7 @@
      adb connect <TV_IP>
      adb install -r app-debug.apk
      ```
-2. **Sign in to Apple Music** — on first launch the TV shows a QR code. Scan it with your phone, then either:
+2. **Sign in to Apple Music** — on first launch the TV shows a QR code. Scan it with your phone. Your phone may warn that the site is **unsafe / not private** — that's expected (the TV serves the page over a self-signed HTTPS certificate on your local network); tap **Continue / Proceed anyway** to open it. Then either:
    - **Sign in with your Apple ID** through the on-screen flow — your phone relays the typing to the TV, which never sees your password, or
    - **Paste a Music-User-Token** directly.
 
@@ -83,11 +83,21 @@ Standalone mode needs no server. The optional PC proxy path is described in the 
 
 Built with Jetpack Compose for TV, Media3 (ExoPlayer), Hilt, Retrofit/Moshi and Coil. The optional proxy server is a Bun + Hono app wrapping Apple Music's web APIs.
 
-Architecture, the on-device Widevine/CENC pipeline, the auth flow, CI, and build notes live in **[docs/TECHNICAL.md](docs/TECHNICAL.md)**. Deeper dives: [Apple Music API notes](docs/apple-music-api.md) · [MUT flow](docs/mut-flow.md) · [Projector mode](docs/PROJECTOR_MODE_NOTES.md).
+Architecture, the on-device Widevine/CENC pipeline, the auth flow, CI, and build notes live in **[docs/TECHNICAL.md](docs/TECHNICAL.md)**. Remote-control mapping, voice-remote/intent automation, and troubleshooting are in **[docs/CONTROLS.md](docs/CONTROLS.md)**. Deeper dives: [Apple Music API notes](docs/apple-music-api.md) · [MUT flow](docs/mut-flow.md) · [Projector mode](docs/PROJECTOR_MODE_NOTES.md).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to build it, [PRIVACY.md](PRIVACY.md) for exactly which services the app calls and why, [SECURITY.md](SECURITY.md) for token handling, and [ROADMAP.md](ROADMAP.md) for what's planned.
 
 ---
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=jobersi10%2Fapple-music-tv&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=jobersi10/apple-music-tv&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=jobersi10/apple-music-tv&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=jobersi10/apple-music-tv&type=date&legend=top-left" />
+ </picture>
+</a>
 
 ## Credits
 

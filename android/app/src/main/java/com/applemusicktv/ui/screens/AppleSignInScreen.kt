@@ -41,6 +41,12 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
 import com.applemusicktv.media.InAppWebServer
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.Dispatchers
+import com.applemusicktv.data.AccentStore
 
 /**
  * On-TV Apple Music sign-in. Loads `music.apple.com` in a WebView so the user logs in with their
@@ -85,8 +91,19 @@ fun AppleSignInScreen(
     var devTokenResolved by remember { mutableStateOf(fetchDevToken == null) }
     LaunchedEffect(Unit) {
         if (fetchDevToken != null) {
-            devToken = runCatching { fetchDevToken() }.getOrNull()
+            android.util.Log.i("AMConnect", "token fetch start")
+            // The token scrape does blocking network on IO; race it with a 10s timeout on the
+            // AWAIT (cooperative) so the gate always resolves — null token takes the direct
+            // LOGIN_URL form path instead of gating the WebView forever when the proxy is down.
+            devToken = coroutineScope {
+                val deferred = async(Dispatchers.IO) {
+                    runCatching { fetchDevToken() }.getOrNull()
+                }
+                try { withTimeout(10_000) { deferred.await() } }
+                catch (_: TimeoutCancellationException) { null }
+            }
             devTokenResolved = true
+            android.util.Log.i("AMConnect", "token resolved len=" + (devToken?.length ?: -1))
         }
     }
     if (!devTokenResolved) {
@@ -113,8 +130,9 @@ fun AppleSignInScreen(
             }
 
             AndroidView(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxWidth().weight(1f),
                 factory = { ctx ->
+                    android.util.Log.i("AMConnect", "webview factory start")
                     CookieManager.getInstance().apply { setAcceptCookie(true) }
                     // Root holds the main WebView plus any auth popup, which MUST be its own child
                     // WebView — Amazon's WebView crashes ("Parent WebView cannot host its own popup
@@ -248,6 +266,7 @@ fun AppleSignInScreen(
                     }
                     relayRef.handler = relayHandler
                     webServer?.signInRelay = relayHandler
+                    android.util.Log.i("AMConnect", "relay registered in factory, webServer=" + (webServer != null))
 
                     val main = NoExtractWebView(ctx)
                     configure(main)
@@ -484,6 +503,24 @@ private const val INPUT_HOOK_JS = """
     if(!done){ window.__amSet(val); }
   }
   window.__amRelay = function(kind, v, enter){
+    if (kind==='connect') {
+      var clicked=false;
+      docList().forEach(function(d){
+        if (clicked) return;
+        try {
+          d.querySelectorAll('button,a,[role="button"]').forEach(function(el){
+            if (clicked || el.__amClicked) return;
+            var txt=((el.innerText||el.value||el.textContent||'')+'').trim().toLowerCase();
+            if (txt.indexOf('connect')>=0 && txt.indexOf('disconnect')<0 && el.getClientRects().length>0) {
+              el.__amClicked=true; clicked=true;
+              console.log('[amrelay] connect click: '+txt.slice(0,40));
+              try { el.click(); } catch(e){}
+            }
+          });
+        } catch(e){}
+      });
+      return clicked;
+    }
     var el=findField(kind);
     console.log('[amrelay] kind='+kind+' found='+desc(el)+' len='+v.length);
     if(!el) return false;

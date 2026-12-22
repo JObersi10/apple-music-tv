@@ -18,13 +18,21 @@ translation is missing — so a partial translation is fine and never breaks the
 
 ## Add a language
 
-1. Copy `res/values/strings.xml` to `res/values/<lang>/strings.xml` (e.g. `res/values-fr/strings.xml`).
+1. Copy `res/values/strings.xml` to `res/values-<lang>/strings.xml` (e.g. `res/values-fr/strings.xml`).
 2. Translate **only the text between the tags**. Never change a `name="…"` key.
    ```xml
    <string name="tab_library">Bibliothèque</string>   <!-- ok: key kept, text translated -->
    ```
 3. Leave out any key you're unsure of — it falls back to English.
-4. Open a pull request. That's it.
+4. Check your work: `python3 scripts/check_translations.py` lists any key your file is missing
+   or has extra (likely a typo'd `name="…"`) for every `values-<lang>/` folder, yours included.
+   Missing keys are fine to ship (English fallback) — this is just so you know what's untranslated.
+5. Add your language to the in-app previewer so it (and anyone testing it) can switch without
+   touching the TV's own system language: in `android/app/src/main/java/com/applemusicktv/data/
+   LanguagePreferences.kt`, add one line to `AVAILABLE` — `"<lang>" to "<Display Name>"` (the code
+   must exactly match your `values-<lang>` folder suffix). Try it on-device: **Settings → System →
+   Language**, step to your language — the whole UI switches immediately, no reinstall.
+6. Open a pull request. That's it.
 
 ## Notes
 

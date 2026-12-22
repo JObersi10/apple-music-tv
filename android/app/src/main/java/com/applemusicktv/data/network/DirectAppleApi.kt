@@ -45,6 +45,26 @@ data class AppleAlbumAttrs(
     val genreNames: List<String> = emptyList(),
     val recordLabel: String? = null,
     val copyright: String? = null,
+    val editorialArtwork: AppleEditorialArtwork? = null,
+)
+
+/** Apple's editorial hero art flavours (same shape the artist page reads, raw/untyped there).
+ *  Only a few albums carry this — all fields nullable, pick the widest flavour present. */
+@JsonClass(generateAdapter = true)
+data class AppleEditorialArtwork(
+    val subscriptionHero: AppleHeroArt? = null,
+    val bannerUber: AppleHeroArt? = null,
+    val centeredFullscreenBackground: AppleHeroArt? = null,
+    val storeFlowcase: AppleHeroArt? = null,
+    val superHeroWide: AppleHeroArt? = null,
+    val brickPlus: AppleHeroArt? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class AppleHeroArt(
+    val url: String? = null,
+    val bgColor: String? = null,
+    val textColor1: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -150,18 +170,27 @@ fun AppleItem<AppleSongAttrs>.toSongDto() = SongDto(
     isVocalAttenuationAllowed = attributes?.isVocalAttenuationAllowed ?: true,
 )
 
-fun AppleItem<AppleAlbumAttrs>.toAlbumDto() = AlbumDto(
-    id             = id,
-    title          = attributes?.name ?: "",
-    artistName     = attributes?.artistName ?: "",
-    artworkUrl     = attributes?.artwork?.url,
-    artworkBgColor = attributes?.artwork?.bgColor,
-    releaseDate    = attributes?.releaseDate,
-    trackCount     = attributes?.trackCount ?: 0,
-    genreNames     = attributes?.genreNames ?: emptyList(),
-    recordLabel    = attributes?.recordLabel,
-    copyright      = attributes?.copyright,
-)
+fun AppleItem<AppleAlbumAttrs>.toAlbumDto(): AlbumDto {
+    val ea = attributes?.editorialArtwork
+    val heroArt = ea?.subscriptionHero ?: ea?.bannerUber ?: ea?.centeredFullscreenBackground
+        ?: ea?.storeFlowcase ?: ea?.superHeroWide ?: ea?.brickPlus
+    val heroUrl = heroArt?.url?.replace("{w}", "1600")?.replace("{h}", "900")?.replace("{f}", "jpg")
+    return AlbumDto(
+        id             = id,
+        title          = attributes?.name ?: "",
+        artistName     = attributes?.artistName ?: "",
+        artworkUrl     = attributes?.artwork?.url,
+        artworkBgColor = attributes?.artwork?.bgColor,
+        releaseDate    = attributes?.releaseDate,
+        trackCount     = attributes?.trackCount ?: 0,
+        genreNames     = attributes?.genreNames ?: emptyList(),
+        recordLabel    = attributes?.recordLabel,
+        copyright      = attributes?.copyright,
+        heroUrl        = heroUrl,
+        heroBgColor    = heroArt?.bgColor?.let { "#$it" },
+        heroTextColor  = heroArt?.textColor1?.let { "#$it" },
+    )
+}
 
 fun AppleItem<AppleArtistAttrs>.toArtistDto() = ArtistDto(
     id             = id,
@@ -234,6 +263,30 @@ interface DirectAppleApi {
         @Query("include") include: String = "catalog",
     ): AppleList<AppleItem<ApplePlaylistAttrs>>
 
+    /** Real Apple Music "Pins" — standalone mirror of `server/src/routes/library.ts` GET /pins.
+     *  Raw JSON (polymorphic song/album/playlist/artist/music-video stubs + an included/resources
+     *  lookup table, same shape the proxy route already parses) — parsed in
+     *  [com.applemusicktv.data.datasource.DirectMusicDataSource.libraryPins]. Absolute @Url: the
+     *  server deliberately hits `amp-api.music.apple.com` (non-edge) for this one, not the
+     *  `amp-api-edge` host this interface otherwise defaults to — matched here for the same
+     *  real result, not this interface's usual base. */
+    @GET
+    suspend fun libraryPins(
+        @Url url: String = "https://amp-api.music.apple.com/v1/me/library/pins",
+        @QueryMap params: Map<String, String> = mapOf(
+            "art[url]" to "f",
+            "fields[artists]" to "artwork",
+            "format[resources]" to "map",
+            "include[library-artists]" to "catalog",
+            "include[library-music-videos]" to "albums,playlists,artists",
+            "include[library-songs]" to "albums,playlists,artists",
+            "l" to "en-US",
+            "limit" to "30",
+            "meta" to "libraryPin",
+            "platform" to "web",
+        ),
+    ): Map<String, Any>
+
     // ── Library writes ──────────────────────────────────────────────────
     // Add a catalog item to the library. Empty body; ids[<type>]=<id> query. Returns 202.
     @POST("v1/me/library")
@@ -301,6 +354,7 @@ interface DirectAppleApi {
     suspend fun catalogAlbum(
         @Path("sf") storefront: String,
         @Path("id") id: String,
+        @Query("extend") extend: String = "editorialArtwork",
     ): AppleList<AppleItem<AppleAlbumAttrs>>
 
     @GET("v1/catalog/{sf}/albums/{id}/tracks")
@@ -563,6 +617,23 @@ interface DirectAppleApi {
         @Query("l") l: String = "en-US",
         @Query("platform") platform: String = "web",
     ): EdDataResponse
+
+    /** Named recommendations feed — e.g. name="search-landing" is the real Search screen's
+     *  "Browse Categories" grid on music.apple.com. Shape is too irregular (a resources map keyed
+     *  by arbitrary ids, split across several differently-typed shelves) for a typed Moshi model,
+     *  so this returns the raw body for org.json parsing in DirectMusicDataSource. */
+    @GET("v1/recommendations/{sf}")
+    suspend fun recommendations(
+        @Path("sf") storefront: String,
+        @Query("name") name: String,
+        @Query("types") types: String,
+        @Query("art[url]") artUrl: String = "c,f",
+        @Query("extend") extend: String = "editorialArtwork",
+        @Query("format[resources]") formatResources: String = "map",
+        @Query("l") l: String = "en-US",
+        @Query("omit[resource]") omitResource: String = "autos",
+        @Query("platform") platform: String = "web",
+    ): okhttp3.ResponseBody
 }
 
 @JsonClass(generateAdapter = true)

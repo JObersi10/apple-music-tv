@@ -21,6 +21,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -34,6 +35,7 @@ import com.applemusicktv.ui.components.Icon
 import com.applemusicktv.ui.components.AmClickBox
 import com.applemusicktv.ui.viewmodel.PlaylistDetailViewModel
 import com.applemusicktv.ui.viewmodel.PlayerViewModel
+import com.applemusicktv.data.AccentStore
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -122,6 +124,46 @@ fun PlaylistDetailScreen(
     val narrow = maxWidth < 560.dp
     val leftW = if (narrow) 160.dp else 300.dp
     val leftHPad = if (narrow) 16.dp else 28.dp
+    // Playlist-coloured backdrop — the album page has this (palette off the cover art, top-anchored
+    // colour wash + projector pool), the playlist page never did ("playlists don't have backdrops").
+    // Same recipe, palette-only (no editorial hero colour — Apple has no editorialArtwork for
+    // playlists), keyed by playlist id so it re-extracts per playlist.
+    val pal = rememberArtworkPalette(state.artworkUrl, seed = playlistId).firstOrNull()
+    fun tintAt(value: Float, satCap: Float = 0.62f) = pal?.let { c ->
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(
+            android.graphics.Color.rgb((c.red * 255).toInt(), (c.green * 255).toInt(), (c.blue * 255).toInt()), hsv)
+        hsv[1] = hsv[1].coerceAtMost(satCap)
+        hsv[2] = value
+        Color(android.graphics.Color.HSVToColor(hsv))
+    }
+    val glowTintRaw = tintAt(0.34f)
+    val deepTintRaw = tintAt(0.16f)
+    val tintFade by androidx.compose.animation.core.animateFloatAsState(
+        if (glowTintRaw != null) 1f else 0f, androidx.compose.animation.core.tween(600), label = "playlistTintFade")
+    val glowTint by androidx.compose.animation.animateColorAsState(
+        glowTintRaw ?: Color.Transparent, androidx.compose.animation.core.tween(450), label = "playlistGlowColor")
+    val deepTint by androidx.compose.animation.animateColorAsState(
+        deepTintRaw ?: Color.Transparent, androidx.compose.animation.core.tween(450), label = "playlistDeepColor")
+    if (glowTintRaw != null && deepTintRaw != null) {
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = tintFade }) {
+            Box(
+                Modifier.fillMaxWidth().fillMaxHeight(0.62f).align(Alignment.TopStart)
+                    .background(Brush.verticalGradient(
+                        0.0f to glowTint.copy(alpha = 0.78f),
+                        0.28f to glowTint.copy(alpha = 0.42f),
+                        1.0f to Color.Transparent,
+                    ))
+            )
+            Box(
+                Modifier.fillMaxWidth().fillMaxHeight(0.32f).align(Alignment.BottomStart)
+                    .background(Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        1.0f to deepTint.copy(alpha = 0.6f),
+                    ))
+            )
+        }
+    }
     Row(modifier = Modifier.fillMaxSize()) {
         // Left panel — artwork + info, same familiar layout as an album (album cover
         // is a touch bigger; here the "year" slot becomes the song count and the
@@ -141,13 +183,16 @@ fun PlaylistDetailScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                state.motionUrl?.let { MotionCover(url = it, modifier = Modifier.fillMaxSize()) }
+                state.motionUrl?.let {
+                    val mq = com.applemusicktv.data.MotionQualityPreferences.pxFor(androidx.compose.ui.platform.LocalContext.current)
+                    MotionCover(url = it, maxVideoWidth = mq.width, maxVideoHeight = mq.height, maxVideoBitrate = mq.bitrate, modifier = Modifier.fillMaxSize())
+                }
             }
             Spacer(Modifier.height(20.dp))
             Text(playlistName, fontSize = 20.sp, color = Color.White, fontWeight = FontWeight.Bold,
                 lineHeight = 26.sp, maxLines = 2)
             if (state.curatorName.isNotEmpty())
-                Text(state.curatorName, fontSize = 15.sp, color = Color(0xFFFA233B), modifier = Modifier.padding(top = 4.dp))
+                Text(state.curatorName, fontSize = 15.sp, color = AccentStore.currentColor(), modifier = Modifier.padding(top = 4.dp))
             if (state.tracks.isNotEmpty())
                 Text("${state.tracks.size} songs", fontSize = 12.sp, color = Color(0xFF555555), modifier = Modifier.padding(top = 4.dp))
         }
@@ -156,7 +201,7 @@ fun PlaylistDetailScreen(
         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
             when {
                 state.loading && state.tracks.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) {
-                    CircularProgressIndicator(color = Color(0xFFFA233B))
+                    CircularProgressIndicator(color = AccentStore.currentColor())
                 }
                 state.tracks.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) {
                     Text("No tracks", color = Color(0xFF555555), fontSize = 14.sp)
@@ -170,12 +215,11 @@ fun PlaylistDetailScreen(
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth()
-                                .background(Color(0xFF0A0A0A))
                                 .padding(horizontal = 24.dp, vertical = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            PillButton(Glyph.PLAY, "Play", Color(0xFFFA233B), Color(0xFFFF3B54)) {
+                            PillButton(Glyph.PLAY, "Play", AccentStore.currentColor(), Color(0xFFFF3B54)) {
                                 playerVm.playAlbum(sortedTracks, 0,
                                     containerGlobalId = playlistId.takeIf { it.startsWith("pl.") },
                                     containerLibraryId = playlistId.takeIf { it.startsWith("p.") },
@@ -247,7 +291,10 @@ private fun SortCircleButton(onClick: () -> Unit) {
     AmClickBox(
         onClick = onClick,
         shape = RoundedCornerShape(50),
-        containerColor = Color(0xFF2A2A2C), focusedColor = Color.White,
+        // focusedColor used to be flat white, which whited out the whole circle with the
+        // white "⇅" glyph invisible against it on focus — the "entire button goes white"
+        // look. Accent-tinted on focus like the rest of the app's focused controls instead.
+        containerColor = Color(0xFF2A2A2C), focusedColor = com.applemusicktv.data.AccentStore.currentColor(),
         focusedScale = 1.08f,
     ) {
         Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
@@ -307,7 +354,7 @@ private fun PlaylistSortRow(label: String, selected: Boolean, modifier: Modifier
             Text(label, fontSize = 14.sp, color = Color.White,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 modifier = Modifier.weight(1f))
-            if (selected) Text("✓", fontSize = 15.sp, color = Color(0xFFFA233B))
+            if (selected) Text("✓", fontSize = 15.sp, color = AccentStore.currentColor())
         }
     }
 }
@@ -351,7 +398,7 @@ private fun LazyListScope.trackItems(tracks: List<Song>, playerVm: PlayerViewMod
                     Text(song.artistName, fontSize = 11.sp, color = Color(0xFF666666), maxLines = 1)
                 }
                 if (song.isMusicVideo) {
-                    Box(Modifier.clip(RoundedCornerShape(4.dp)).background(Color(0xFFFA233B)).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                    Box(Modifier.clip(RoundedCornerShape(4.dp)).background(AccentStore.currentColor()).padding(horizontal = 6.dp, vertical = 2.dp)) {
                         Text("MV", fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 } else {

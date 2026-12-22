@@ -17,9 +17,12 @@ import androidx.compose.ui.unit.sp
  */
 object AmTokens {
 
-    /** Colour roles. `accent` is Apple's exact red. Surfaces are translucent glass over the wash. */
+    /** Colour roles. Surfaces are translucent glass over the wash. */
     object Color {
-        val Accent          = androidx.compose.ui.graphics.Color(0xFFFA233B)
+        // Was a frozen literal (Apple's red), so every V2 screen (Home/Browse/Artist/…) ignored
+        // the Settings accent picker entirely — the actual gap behind "make sure it reaches
+        // everything". Now mirrors the user's chosen accent (AccentStore is Compose-observable).
+        val Accent          get() = com.applemusicktv.data.AccentStore.currentColor()
         val Background      = androidx.compose.ui.graphics.Color(0xFF000000)
         /** Card / nav-pill glass — a translucent scrim (real blur only where API >= 31). */
         val SurfaceGlass    = androidx.compose.ui.graphics.Color(0x14FFFFFF)

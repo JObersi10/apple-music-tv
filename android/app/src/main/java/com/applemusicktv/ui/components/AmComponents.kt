@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -262,17 +263,24 @@ fun <T> SongGridRow(
     rows: Int = 3,
     columnWidth: Int = 360,
     onLongClick: (Int) -> Unit = {},
+    firstItemFocus: androidx.compose.ui.focus.FocusRequester? = null,
+    /** Explicit Down target for the BOTTOM row of each column — the previous reliance on default
+     *  focus search + BringIntoViewSpec math to escape this nested LazyRow to whatever shelf
+     *  follows proved unreliable (artist-page "can't scroll down"); this mirrors the same
+     *  explicit-FocusRequester technique already proven for the hero → first-song jump above. */
+    downFocus: androidx.compose.ui.focus.FocusRequester? = null,
 ) {
-    Column(Modifier.fillMaxWidth()) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Responsive column width: fit 3 columns to the ACTUAL measured width (not
+        // LocalConfiguration.screenWidthDp, which can disagree with the real layout width on TV —
+        // that mismatch under-sized columns here, leaving a sliver of a 4th column peeking off the
+        // right edge). 24dp side padding + 2 gaps, capped at columnWidth for wide screens.
+        val gap = AmTokens.Space.md
+        val fitW = (maxWidth - 48.dp - gap * 2) / 3
+        val colW = minOf(columnWidth.dp, fitW).coerceAtLeast(200.dp)
+        Column(Modifier.fillMaxWidth()) {
         SectionHeader(title, modifier = Modifier.padding(start = 24.dp, end = 24.dp))
         val columns = items.chunked(rows)
-        // Responsive column width: fit 3 columns to the viewport (24dp side padding + 2 gaps) so the
-        // last column isn't half-clipped off the right edge (that was the "cut off" Top Songs). Capped
-        // at columnWidth so wide screens don't stretch the cards absurdly.
-        val gap = AmTokens.Space.md
-        val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
-        val fitW = (screenW - 48.dp - gap * 2) / 3
-        val colW = minOf(columnWidth.dp, fitW).coerceAtLeast(200.dp)
         androidx.compose.runtime.CompositionLocalProvider(
             androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides AmMinimalBringIntoViewSpec,
         ) {
@@ -282,12 +290,17 @@ fun <T> SongGridRow(
         ) {
             items(items = columns) { col ->
                 Column(Modifier.width(colW), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    col.forEach { item ->
+                    col.forEachIndexed { rowInCol, item ->
                         val idx = items.indexOf(item)
-                        SongCell(title2(item), subtitle(item), artUrl(item), onClick = { onClick(idx) }, onLongClick = { onLongClick(idx) })
+                        val isBottomOfColumn = rowInCol == col.lastIndex
+                        var m = Modifier as Modifier
+                        if (idx == 0 && firstItemFocus != null) m = m.focusRequester(firstItemFocus)
+                        if (isBottomOfColumn && downFocus != null) m = m.then(Modifier.focusProperties { down = downFocus })
+                        SongCell(title2(item), subtitle(item), artUrl(item), onClick = { onClick(idx) }, onLongClick = { onLongClick(idx) }, modifier = m)
                     }
                 }
             }
+        }
         }
         }
     }
@@ -333,11 +346,11 @@ val AmMinimalBringIntoViewSpec = object : androidx.compose.foundation.gestures.B
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SongCell(title: String, subtitle: String, artUrl: String?, onClick: () -> Unit, onLongClick: () -> Unit = {}) {
+private fun SongCell(title: String, subtitle: String, artUrl: String?, onClick: () -> Unit, onLongClick: () -> Unit = {}, modifier: Modifier = Modifier) {
     // Foundation combinedClickable → tap + long-press work on touch, D-pad still works.
     var focused by remember { mutableStateOf(false) }
     Box(
-        Modifier.fillMaxWidth()
+        modifier.fillMaxWidth()
             .onFocusChanged { focused = it.isFocused }
             .clip(RoundedCornerShape(AmTokens.Radius.Tile))
             .background(if (focused) AmTokens.Color.SurfaceGlass else Color.Transparent)
@@ -534,6 +547,92 @@ fun CardContextMenu(
         onDismiss = onDismiss,
         isVideoArt = isVideo,
     )
+}
+
+/**
+ * Settings-row trigger that opens [AmDropdownDialog] — same card look/sizing as a Settings Stepper
+ * row, but for a closed set of named options (shows the current value + a ▾ affordance, opens a
+ * focus-trapped picker list on click instead of inc/dec buttons). One native dropdown for the whole
+ * app: language today, anything else with a fixed option list later (e.g. a future theme picker)
+ * drops in here instead of a bespoke dialog per setting.
+ */
+@Composable
+fun AmDropdownRow(label: String, value: String, sub: String, onClick: () -> Unit) {
+    AmClickBox(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        containerColor = Color(0xFF161618),
+        focusedColor = Color(0xFF232325),
+        focusedScale = 1.02f,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(label, fontSize = 15.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                Text(sub, fontSize = 10.sp, color = Color(0xFF777777), modifier = Modifier.padding(top = 2.dp))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(value, fontSize = 15.sp, color = com.applemusicktv.data.AccentStore.currentColor(), fontWeight = FontWeight.SemiBold)
+                Text("▾", fontSize = 13.sp, color = Color(0xFF777777))
+            }
+        }
+    }
+}
+
+/**
+ * The picker list [AmDropdownRow] opens: a focus-trapped Dialog, title + one row per option with a
+ * checkmark on the current value. Mirrors [AmContextMenu]'s card styling so it reads as the same
+ * design language, not a one-off. `options` is (value, display label); selecting one calls [onPick]
+ * with the value and dismisses.
+ */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+fun AmDropdownDialog(
+    title: String,
+    options: List<Pair<String, String>>,
+    selected: String,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val firstFocus = remember { FocusRequester() }
+    val selectedIdx = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
+    LaunchedEffect(title) { runCatching { firstFocus.requestFocus() } }
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) {
+            Column(
+                Modifier.widthIn(min = 260.dp, max = 400.dp).clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF1C1C1E)).padding(vertical = 18.dp),
+            ) {
+                Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                    modifier = Modifier.padding(start = 22.dp, end = 22.dp, bottom = 10.dp))
+                options.forEachIndexed { i, (value, display) ->
+                    AmClickBox(
+                        onClick = { onPick(value); onDismiss() },
+                        shape = RoundedCornerShape(8.dp),
+                        containerColor = Color.Transparent, focusedColor = Color(0xFF2C2C2E),
+                        modifier = (if (i == selectedIdx) Modifier.focusRequester(firstFocus) else Modifier)
+                            .fillMaxWidth().padding(horizontal = 12.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(display, fontSize = 14.sp, color = Color.White,
+                                fontWeight = if (value == selected) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.weight(1f))
+                            if (value == selected) Text("✓", fontSize = 15.sp, color = com.applemusicktv.data.AccentStore.currentColor())
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**

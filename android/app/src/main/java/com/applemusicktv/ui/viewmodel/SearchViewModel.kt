@@ -39,7 +39,9 @@ class SearchViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            repo.getCategories().onSuccess { cats -> _state.update { it.copy(categories = cats) } }
+            // The Search screen's own "Browse Categories" grid — a distinct Apple feed from the
+            // Browse tab's Genres/Moods/Decades rooms, matching the real app's Search layout.
+            repo.getSearchLandingCategories().onSuccess { cats -> _state.update { it.copy(categories = cats) } }
         }
         viewModelScope.launch {
             queryFlow

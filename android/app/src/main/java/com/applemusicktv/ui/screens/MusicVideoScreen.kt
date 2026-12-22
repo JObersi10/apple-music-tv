@@ -42,6 +42,7 @@ import com.applemusicktv.ui.viewmodel.MV_QUALITY_TIERS
 import com.applemusicktv.ui.viewmodel.MusicVideoViewModel
 import com.applemusicktv.ui.viewmodel.qualityLabel
 import kotlinx.coroutines.delay
+import com.applemusicktv.data.AccentStore
 
 /** One focusable control in the video player. */
 private enum class MvTarget { ARTIST, AUDIO, QUALITY, QUEUE, SCRUB, PREV, PLAYPAUSE, NEXT }
@@ -436,11 +437,11 @@ private fun QueueRow(song: com.applemusicktv.data.model.Song, nowPlaying: Boolea
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (song.isMusicVideo)
-            Box(Modifier.clip(RoundedCornerShape(4.dp)).background(Color(0xFFFA233B)).padding(horizontal = 5.dp, vertical = 1.dp)) {
+            Box(Modifier.clip(RoundedCornerShape(4.dp)).background(AccentStore.currentColor()).padding(horizontal = 5.dp, vertical = 1.dp)) {
                 Text("MV", fontSize = 8.sp, color = Color.White, fontWeight = FontWeight.Bold)
             }
         Column(Modifier.weight(1f)) {
-            Text(song.title, color = if (nowPlaying) Color(0xFFFA233B) else Color.White, fontSize = 14.sp,
+            Text(song.title, color = if (nowPlaying) AccentStore.currentColor() else Color.White, fontSize = 14.sp,
                 fontWeight = if (nowPlaying) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
             Text(song.artistName, color = Color(0x99FFFFFF), fontSize = 11.sp, maxLines = 1)
         }

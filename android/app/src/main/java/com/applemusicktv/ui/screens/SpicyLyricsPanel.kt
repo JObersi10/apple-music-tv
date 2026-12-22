@@ -1,16 +1,21 @@
 package com.applemusicktv.ui.screens
 
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import com.applemusicktv.data.network.LyricLine
 import com.applemusicktv.data.network.LyricsCreditDto
 import com.applemusicktv.lyrics.spicy.RenderConfig
 import com.applemusicktv.lyrics.spicy.canvas.LyricsView
+import com.applemusicktv.lyrics.spicy.canvas.LyricsViewState
 import com.applemusicktv.lyrics.spicy.models.Line as SLine
 import com.applemusicktv.lyrics.spicy.models.LineRole
 import com.applemusicktv.lyrics.spicy.models.LyricsCredit
@@ -109,7 +114,38 @@ fun SpicyLyricsPanel(
         }
     }
     val transReveal = transRevealAnim.value
+    // Tapping a "Made by @…"/"Uploaded by @…" credit was fully wired (trusted-host filtering,
+    // avatar fetch, hit-testing) but no screen ever passed a LyricsViewState — so `requestProfile`
+    // was dead: the tap set state nobody read, and nothing opened. This is what actually links
+    // the credit (per the attribution requirement — Spicy Lyrics terms §6): a confirm dialog (the
+    // state's own doc comment already called for "asks about before opening") then an
+    // ACTION_VIEW intent to the credit's (host-trusted) profile URL.
+    val lyricsViewState = remember { LyricsViewState() }
+    val ctx = LocalContext.current
+    lyricsViewState.profileRequest?.let { line ->
+        val url = line.profileUrl
+        AlertDialog(
+            onDismissRequest = { lyricsViewState.dismissProfile() },
+            title = { Text(line.label ?: "Open profile") },
+            text = { Text(line.name?.let { "View @$it's profile?" } ?: "Open this link?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    lyricsViewState.dismissProfile()
+                    if (url != null) {
+                        runCatching {
+                            ctx.startActivity(
+                                android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    }
+                }) { Text("Open") }
+            },
+            dismissButton = { TextButton(onClick = { lyricsViewState.dismissProfile() }) { Text("Cancel") } },
+        )
+    }
     LyricsView(
+        viewState = lyricsViewState,
         translationAlpha = transReveal,
         lines = built.lines,
         documentId = docId,

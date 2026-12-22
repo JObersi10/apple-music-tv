@@ -1,6 +1,8 @@
 # ─── Secrets / runtime state (NEVER commit) ───────────────────────────
 server/auth-state.json
 **/auth-state.json
+server/profiles.json
+**/profiles.json
 *.mut
 .env
 .env.local
@@ -42,9 +44,16 @@ scratchpad/
 
 # Local working notes for AI agents (kept out of the public repo — see AGENTS.md instead)
 CLAUDE.md
+local.md
+LYRA_ATMOS_PLAN.md
 
 # Reverse-engineering reference sources (local only — large APK + 3rd-party src)
 inspo : source codes/
 temp/gamdl-5x/
 temp/gamdl-ref/
 temp/
+
+# Hiro/Kotone Python reference snapshot used only to generate/verify the Kotlin port
+# (docs/ode/*.py are our own generator scripts and stay tracked; the snapshot itself
+# is AGPL reference material, never shipped in the APK, and deliberately not committed)
+docs/ode/python-reference/

@@ -23,9 +23,13 @@ from the project notes. Status key:
 - `[ ]` **Controller rumble to bass** — `RumbleController` exists; verify motor detection on real pads,
   tune amplitude follow.
 - `[ ]` **MV player queue D-pad movement** — the music-video player queue isn't navigable by remote yet.
-
+- Accent color picker - Change color accent of the toggles in settings, the colors used in now playing, the playing animation next to now playing on nav bar .etc, sing pill, and the 3 dots page. from the classic apple music red, to the NEW apple music blue. and maybe like violet, spotify green lol
 ## Now Playing & lyrics
 
+- `[ ]` **Motion Artwork Quality Selector** — a Settings picker (540p / 720p default / 1080p) for the
+  motion-art decode tier, to balance sharpness against decoder load. `MotionCover`'s variant selector
+  is already height/bitrate/fps capped (384px/700kbps/30fps) for this MTK box; make the cap a user
+  choice instead of a fixed constant, default unchanged.
 - `[ ]` **Fullscreen ambient motion backdrop** — render the album's motion loop (`/api/motion/:songId`,
   already fetched for `MotionCover`) fullscreen behind the lyrics/queue, under the colour wash, muted +
   looping, only when motion art exists. One decoder; gate behind Low Power off. Must be an opt-in
@@ -124,6 +128,9 @@ from the project notes. Status key:
 
 ## Distribution
 
+- `[ ]` **Updated TV icons & banners** — new adaptive launcher icon (`anydpi-v26`), round icon, and
+  TV banners across densities (mdpi–xxxhdpi). Holding on the current logo — user plans a logo revamp
+  first; redo this once that lands.
 - `[ ]` **IzzyOnDroid** — F-Droid-compatible repo that pulls APKs from GitHub releases (auto-updates for
   F-Droid users). Best external channel for a sideloaded TV app.
 - `[ ]` Share on r/AndroidTV, r/fireTV, XDA (Fire TV / Android TV), Show HN; get onto an

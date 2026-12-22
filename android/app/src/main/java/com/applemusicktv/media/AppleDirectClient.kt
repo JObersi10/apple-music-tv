@@ -20,6 +20,12 @@ data class WebPlaybackResult(
     val hlsText:  String = "",
     /** Uploaded / iTunes-Match: [hlsUrl] is the user's own UNPROTECTED file (no CENC/HLS). Play directly. */
     val direct:   Boolean = false,
+    /** Whether [adamId] came back from the `universalLibraryId` webPlayback attempt (library
+     *  namespace) rather than `salableAdamId` (catalog namespace). The license request must tell
+     *  Apple which namespace this id lives in — sending `isLibrary=false` for a library-namespace
+     *  id makes the license server fail to find it ("No value for license") even though the asset
+     *  itself is fine. */
+    val isLibrary: Boolean = false,
 )
 
 const val MV_VIDEO_FILE = "mv_video.m3u8"
@@ -76,6 +82,87 @@ class AppleDirectClient @Inject constructor() {
     }
 
     fun clearBearerCache() { cachedBearer = "" }
+
+    /**
+     * Report a play START/STOP straight to Apple's listening-history endpoint, without the PC
+     * proxy — same JSPLAY envelope the server's `report.ts` sends (captured from the web
+     * player), just posted directly since standalone already has bearer+MUT on-device. Recently
+     * Played was silently empty on a standalone-primary device before this: `reportPlay` only
+     * ever went through the proxy's `/api/report/play`, which nothing answers when no PC is
+     * reachable — this was the actual reason "it does not report which playlists I play" (and
+     * reported nothing at all) persisted even after that call site was un-gated from `useProxy`.
+     */
+    suspend fun reportPlay(
+        songId: String, event: String, durationMs: Long, endPositionMs: Long?,
+        bearer: String, mut: String, storefront: String,
+        containerGlobalId: String? = null, containerLibraryId: String? = null,
+        containerType: Int? = null, featureName: String? = null, albumAdamId: String? = null,
+        utcOffsetSeconds: Int,
+    ): Unit = withContext(Dispatchers.IO) {
+        runCatching {
+            val isCloud = songId.startsWith("i.")
+            val ids = JSONObject().apply {
+                if (isCloud) put("cloud-id", songId) else put("subscription-adam-id", songId)
+            }
+            val data = JSONObject().apply {
+                put("build-version", "AppleMusic/1.0 macOS/10.15.7 model/MacIntel build/2646.9.0-external")
+                put("developer-token", bearer)
+                put("user-token", mut)
+                put("ids", ids)
+                put("media-type", 0)
+                put("media-duration-in-milliseconds", durationMs)
+                put("event-type", if (event == "stop") 0 else 1)
+                put("start-position-in-milliseconds", 0)
+                put("store-front", storefront.ifBlank { "us" })
+                put("type", 1)
+                put("source-type", 16)
+                put("internal-build", false)
+                put("offline", false)
+                put("private-enabled", false)
+                put("sb-enabled", true)
+                put("siri-initiated", false)
+                put("play-mode", JSONObject().apply {
+                    put("auto-play-mode", 1); put("repeat-play-mode", 1); put("shuffle-play-mode", 1)
+                })
+                put("persistent-id", java.util.UUID.randomUUID().toString().replace("-", "").take(16))
+                put("user-agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36")
+                put("utc-offset-in-seconds", utcOffsetSeconds)
+                put("milliseconds-since-play", if (event == "stop") (endPositionMs ?: 0) else 1)
+                put("event-reason-hint-type", 1)
+                if (event == "stop") put("end-position-in-milliseconds", endPositionMs ?: 0)
+                val containerIds = JSONObject()
+                if (containerGlobalId != null) containerIds.put("global-playlist-id", containerGlobalId)
+                if (containerLibraryId != null) containerIds.put("universal-library-id", containerLibraryId)
+                if (containerIds.length() > 0) {
+                    put("container-ids", containerIds)
+                    if (containerType != null) put("container-type", containerType)
+                } else if (albumAdamId != null) {
+                    put("container-ids", JSONObject().put("album-adam-id", albumAdamId))
+                    put("container-type", containerType ?: 3)
+                }
+                if (featureName != null) put("feature-name", featureName)
+            }
+            val envelope = JSONObject().apply {
+                put("client_id", "JSCLIENT")
+                put("event_type", "JSPLAY")
+                put("data", org.json.JSONArray().put(data))
+            }
+            val resp = http.newCall(
+                Request.Builder()
+                    .url("https://universal-activity-service.itunes.apple.com/play")
+                    .post(envelope.toString().toRequestBody("application/json".toMediaType()))
+                    .addHeader("Authorization", "Bearer $bearer")
+                    .addHeader("media-user-token", mut)
+                    .addHeader("x-apple-music-user-token", mut)
+                    .addHeader("Origin", "https://music.apple.com")
+                    .addHeader("Referer", "https://music.apple.com/")
+                    .build()
+            ).execute()
+            Log.i("AMREPORT", "direct report $event song=$songId -> HTTP ${resp.code}")
+            resp.close()
+        }.onFailure { Log.w("AMREPORT", "direct report failed: ${it.message}") }
+        Unit
+    }
 
     /** Real catalogue metadata for the Info panel (composer, genre, release, label…). */
     data class MvDetails(val info: String, val artistId: String?)
@@ -156,7 +243,7 @@ class AppleDirectClient @Inject constructor() {
      *  (uploaded/matched "internet songs"): search the catalog by title + artist and
      *  return the top song whose artist matches, else the top song. Heuristic — used
      *  only after the relationship link is absent. */
-    suspend fun searchCatalogSongId(title: String, artist: String, mut: String): String? =
+    suspend fun searchCatalogSongId(title: String, artist: String, mut: String, durationMs: Long = 0): String? =
         withContext(Dispatchers.IO) {
             try {
                 val bearer = getBearer()
@@ -182,9 +269,15 @@ class AppleDirectClient @Inject constructor() {
                     val st = a.optString("name").lowercase()
                     val artistOk = wantArtist.isEmpty() ||
                         sa.contains(wantArtist) || wantArtist.contains(sa)
-                    val titleOk = st == wantTitle || st.contains(wantTitle) || wantTitle.contains(st)
-                    if (artistOk && titleOk) return@withContext s.getString("id")
-                    if (titleOk && titleMatch == null) titleMatch = s.getString("id")
+                    // Exact title only: a contains-match lets a "Song (Remix)"-style variant
+                    // substitute for the requested recording. Duration (when known) must
+                    // also agree — remixes/remasters rarely match to the second.
+                    val exactTitle = st == wantTitle
+                    val attrDur = a.optLong("durationInMillis", 0)
+                    val durOk = durationMs <= 0 || attrDur <= 0 ||
+                        kotlin.math.abs(attrDur - durationMs) <= 3000
+                    if (artistOk && exactTitle && durOk) return@withContext s.getString("id")
+                    if (exactTitle && durOk && titleMatch == null) titleMatch = s.getString("id")
                 }
                 // No artist+title match: only accept a pure title match, never a blind top hit
                 // (that risks playing a wrong song). Null → caller falls through.
@@ -215,6 +308,11 @@ class AppleDirectClient @Inject constructor() {
 
             var entry: JSONObject? = null
             var lastBody = ""
+            // Which namespace the WINNING attempt's songId/adamId actually lives in — must match
+            // the original songId's own prefix, NOT songId.startsWith("i."), because a library id
+            // can still resolve via the catalog (salableAdamId) attempt when universalLibraryId
+            // itself fails (NoSalableAdamId); the license request needs to know which one won.
+            var resultIsLibrary = false
             for ((field, value) in attempts) {
                 val bodyStr = """{"$field":"$value","language":"en-US"}"""
                 val resp = http.newCall(
@@ -231,6 +329,7 @@ class AppleDirectClient @Inject constructor() {
                 val json = JSONObject(lastBody)
                 if (json.has("songList") && json.getJSONArray("songList").length() > 0) {
                     entry = json.getJSONArray("songList").getJSONObject(0)
+                    resultIsLibrary = field == "universalLibraryId"
                     break
                 }
             }
@@ -293,14 +392,14 @@ class AppleDirectClient @Inject constructor() {
                     .firstOrNull { it.isNotEmpty() }
                 if (directUrl != null) {
                     Log.i("AMWP", "DIRECT upload asset (no CENC) for $songId")
-                    WebPlaybackResult(adamId = adamId, hlsUrl = directUrl, keyUri = "", direct = true)
+                    WebPlaybackResult(adamId = adamId, hlsUrl = directUrl, keyUri = "", direct = true, isLibrary = resultIsLibrary)
                 } else error("No CENC stream asset for $songId")
             } else {
                 // Resolve to media playlist and extract keyUri (normal Widevine path)
                 val (mediaUrl, hlsText) = resolveMediaPlaylist(assetUrl, bearer, mut)
                 val keyUri = Regex("""URI="(data:[^"]+)"""").find(hlsText)?.groupValues?.get(1)
                     ?: error("No key URI in HLS manifest")
-                WebPlaybackResult(adamId = adamId, hlsUrl = mediaUrl, keyUri = keyUri, hlsText = hlsText)
+                WebPlaybackResult(adamId = adamId, hlsUrl = mediaUrl, keyUri = keyUri, hlsText = hlsText, isLibrary = resultIsLibrary)
             }
         }
 

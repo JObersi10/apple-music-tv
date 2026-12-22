@@ -20,6 +20,35 @@ function ampHeaders() {
   return h
 }
 
+// editorialArtwork hero fields, same recipe as the artist page (artists.ts) so AlbumDetail can be
+// themed the same way. Album catalog rows don't carry this by default — needs its own extend=
+// fetch, kept separate from the main album lookup above so a miss here never breaks the page.
+function heroFromEditorialArtwork(ea: any): { heroUrl: string | null; heroBgColor: string | null; heroTextColor: string | null } {
+  const heroArt = ea?.subscriptionHero ?? ea?.bannerUber ?? ea?.centeredFullscreenBackground
+    ?? ea?.storeFlowcase ?? ea?.superHeroWide ?? ea?.brickPlus ?? null
+  const heroUrl = heroArt?.url
+    ? String(heroArt.url).replace("{w}", "1600").replace("{h}", "900").replace("{f}", "jpg")
+    : null
+  return {
+    heroUrl,
+    heroBgColor: heroArt?.bgColor ? `#${heroArt.bgColor}` : null,
+    heroTextColor: heroArt?.textColor1 ? `#${heroArt.textColor1}` : null,
+  }
+}
+
+async function fetchAlbumHero(catalogId: string) {
+  try {
+    const sf = getStorefront() || "us"
+    const r = await axios.get(
+      `https://amp-api-edge.music.apple.com/v1/catalog/${sf}/albums/${catalogId}`,
+      { headers: ampHeaders(), params: { extend: "editorialArtwork" } }
+    )
+    return heroFromEditorialArtwork(r.data?.data?.[0]?.attributes?.editorialArtwork ?? {})
+  } catch {
+    return { heroUrl: null, heroBgColor: null, heroTextColor: null }
+  }
+}
+
 albumRoutes.get("/:id", async (c) => {
   const id = c.req.param("id")
 
@@ -33,7 +62,9 @@ albumRoutes.get("/:id", async (c) => {
       if (!album) return c.json({ error: "Album not found" }, 404)
       const attr = album.attributes ?? {}
       const cat  = album.relationships?.catalog?.data?.[0]?.attributes ?? {}
+      const catalogId = album.relationships?.catalog?.data?.[0]?.id ?? null
       const artwork = attr.artwork ?? cat.artwork
+      const hero = catalogId ? await fetchAlbumHero(catalogId) : { heroUrl: null, heroBgColor: null, heroTextColor: null }
       return c.json({
         id:             album.id,
         title:          attr.name ?? cat.name ?? "Unknown",
@@ -47,6 +78,7 @@ albumRoutes.get("/:id", async (c) => {
         copyright:      cat.copyright ?? null,
         editorialNotes: cat.editorialNotes?.standard ?? null,
         isMasteredForItunes: cat.isMasteredForItunes ?? false,
+        ...hero,
       })
     } catch (e: any) {
       return c.json({ error: e.message, status: e?.response?.status }, 500)
@@ -69,6 +101,7 @@ albumRoutes.get("/:id", async (c) => {
   if (!album) return c.json({ error: "Album not found" }, 404)
   const attr = album.attributes ?? {}
   const artistId = album.relationships?.artists?.data?.[0]?.id ?? null
+  const hero = await fetchAlbumHero(album.id)
   return c.json({
     id:             album.id,
     title:          attr.name ?? "Unknown",
@@ -83,6 +116,7 @@ albumRoutes.get("/:id", async (c) => {
     copyright:      attr.copyright ?? null,
     editorialNotes: attr.editorialNotes?.standard ?? null,
     isMasteredForItunes: attr.isMasteredForItunes ?? false,
+    ...hero,
   })
 })
 

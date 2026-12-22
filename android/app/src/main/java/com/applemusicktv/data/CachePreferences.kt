@@ -24,15 +24,15 @@ class CachePreferences @Inject constructor(@ApplicationContext private val conte
     fun getCap(): Long = _capBytes.value
 
     fun setCap(bytes: Long) {
-        val v = bytes.coerceIn(0L, MAX_BYTES)
+        val v = if (bytes == Long.MAX_VALUE) Long.MAX_VALUE else bytes.coerceIn(0L, MAX_BYTES)
         prefs.edit { putLong("cap_bytes", v) }
         _capBytes.value = v
     }
 
     companion object {
         const val MB = 1024L * 1024L
-        /** Selectable caps: Off (keep only the active file) → 2 GB. */
-        val OPTIONS = longArrayOf(0L, 50 * MB, 100 * MB, 150 * MB, 250 * MB, 500 * MB, 1000 * MB, 2000 * MB)
+        /** Selectable caps: Off (keep only the active file) → 2 GB → Unlimited (no eviction). */
+        val OPTIONS = longArrayOf(0L, 50 * MB, 100 * MB, 150 * MB, 250 * MB, 500 * MB, 1000 * MB, 2000 * MB, Long.MAX_VALUE)
         const val DEFAULT_BYTES = 150L * MB
         const val MAX_BYTES = 2000L * MB
     }

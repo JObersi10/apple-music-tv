@@ -383,8 +383,16 @@ fun LyricsView(
         // the rate keeps the animation correct, just stepped in ~33ms increments, and roughly halves the
         // per-frame GPU/CPU cost. Skipped frames return early before any stepping or Canvas publish.
         var lastRenderNanos by remember { mutableLongStateOf(0L) }
-        val minFrameIntervalNanos = 32_000_000L  // ~31fps
-        
+        // Native Refresh-Rate Lyrics: the ~31fps floor above was built for THIS MTK Fire TV
+        // specifically (92% janky at 60fps with the full renderer+Lava-Lamp+blobs stack). On
+        // anything not in that weak bracket — a 60Hz/90Hz/120Hz phone or tablet, or a stronger
+        // TV box — don't throttle at all; let the Canvas redraw every vsync the display offers.
+        val isWeakDevice = remember {
+            com.applemusicktv.util.TvDevice.isFireTv(context) ||
+                (context.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true)
+        }
+        val minFrameIntervalNanos = if (isWeakDevice) 32_000_000L else 0L  // ~31fps floor, weak devices only
+
         // The high-frequency animation loop, restarted with each new document's animator and scroll.
         LaunchedEffect(shownId) {
             // Reused per-frame scratch for the dynamic Y offsets: filled every frame but only

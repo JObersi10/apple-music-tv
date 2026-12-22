@@ -21,10 +21,12 @@ import com.applemusicktv.ui.AppShell
 import com.applemusicktv.ui.viewmodel.MusicVideoViewModel
 import com.applemusicktv.ui.viewmodel.NavigationViewModel
 import com.applemusicktv.ui.viewmodel.PlayerViewModel
+import com.applemusicktv.data.repository.MusicRepository
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -33,18 +35,136 @@ class MainActivity : ComponentActivity() {
     private val playerVm: PlayerViewModel by viewModels()
     private val mvVm: MusicVideoViewModel by viewModels()
 
+    @Inject lateinit var repo: MusicRepository
+
     private val pipActionName = "com.applemusicktv.PIP_TOGGLE"
     private var pipReceiver: BroadcastReceiver? = null
+
+    // Runs before Hilt field injection, so this reads the pref directly rather than via
+    // LanguagePreferences (manual Configuration override — works down to minSdk 23, unlike
+    // AppCompatDelegate.setApplicationLocales which needs AppCompatActivity). "" = system language.
+    override fun attachBaseContext(newBase: Context) {
+        val lang = newBase.getSharedPreferences("language_prefs", Context.MODE_PRIVATE)
+            .getString("language_override", "").orEmpty()
+        val ctx = if (lang.isBlank()) newBase else {
+            val locale = java.util.Locale(lang)
+            val config = Configuration(newBase.resources.configuration)
+            config.setLocale(locale)
+            newBase.createConfigurationContext(config)
+        }
+        super.attachBaseContext(ctx)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent { AppShell() }
+        handleIntent(intent)
         // Keep the PiP play/pause button's icon in sync while we're in PiP (the track can
         // pause/resume on its own, e.g. at end of queue).
         lifecycleScope.launch {
             playerVm.state.map { it.isPlaying }.distinctUntilChanged().collect {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode) {
                     runCatching { setPictureInPictureParams(pipParams()) }
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    /**
+     * External control (roadmap: intent-based control). Explicit extras:
+     *   --es play <ra.id | pl.id | album-id | song-id | music.apple.com URL>
+     *   --es cmd  next|prev|pause|play|toggle|favorite|unfavorite
+     * plus VIEW deep links to music.apple.com pages. Works cold (onCreate)
+     * and warm (onNewIntent, singleTask).
+     */
+    private fun handleIntent(intent: Intent?) {
+        intent ?: return
+        val play = intent.getStringExtra("play")?.trim().orEmpty()
+        if (play.isNotEmpty()) { playById(play); return }
+        val cmd = intent.getStringExtra("cmd")?.trim()?.lowercase().orEmpty()
+        if (cmd.isNotEmpty()) { runCmd(cmd); return }
+        if (intent.action == Intent.ACTION_VIEW && intent.data != null) {
+            playById(intent.data.toString())
+        }
+    }
+
+    private fun runCmd(cmd: String) {
+        when (cmd) {
+            "next" -> playerVm.next()
+            "prev", "previous" -> playerVm.prev()
+            "pause" -> playerVm.pause()
+            "play" -> if (!playerVm.state.value.isPlaying) playerVm.togglePlayPause()
+            "toggle" -> playerVm.togglePlayPause()
+            "favorite" -> playerVm.state.value.currentSong?.let { playerVm.rateSong(it, 1) }
+            "unfavorite" -> playerVm.state.value.currentSong?.let { playerVm.rateSong(it, -1) }
+            else -> android.util.Log.w("IntentCmd", "unknown cmd: $cmd")
+        }
+    }
+
+    private fun parsePlayTarget(rawIn: String): Pair<String, String>? {
+        val raw = rawIn.trim()
+        if (raw.isEmpty()) return null
+        if (raw.startsWith("ra.")) return "station" to raw
+        if (raw.startsWith("pl.") || raw.startsWith("p.")) return "playlist" to raw
+        // Bare library song id (i.xxx) — a gap found testing via the intent control: only
+        // ra./pl./p., URLs, and all-digit catalog ids were recognized, so `--es play i.xxx`
+        // silently failed ("unparsed target"). Library song ids are never swapped for catalog
+        // ids elsewhere in the app; route it straight to "song".
+        if (raw.startsWith("i.")) return "song" to raw
+        if (raw.contains("://") || raw.contains("/")) {
+            val uri = runCatching { android.net.Uri.parse(raw) }.getOrNull() ?: return null
+            val segs = uri.pathSegments.filter { it.isNotBlank() }
+            val qi = uri.getQueryParameter("i")
+            if (!qi.isNullOrBlank()) return "song" to qi
+            val kindIdx = segs.indexOfFirst { it in setOf("song", "album", "playlist", "station") }
+            if (kindIdx < 0) return null
+            val kind = segs[kindIdx]
+            val id = uri.getQueryParameter("id") ?: segs.lastOrNull() ?: return null
+            return kind to id
+        }
+        if (raw.all { it.isDigit() }) return "auto" to raw
+        return null
+    }
+
+    private fun playById(raw: String) {
+        val (kind, id) = parsePlayTarget(raw) ?: run {
+            android.util.Log.w("IntentPlay", "unparsed target: $raw")
+            return
+        }
+        lifecycleScope.launch {
+            when (kind) {
+                "station" -> playerVm.playStation(id)
+                "playlist" -> {
+                    val tracks = repo.getPlaylistTracks(id).getOrDefault(emptyList())
+                    if (tracks.isNotEmpty()) playerVm.playAlbum(
+                        tracks,
+                        containerGlobalId = id.takeIf { it.startsWith("pl.") },
+                        containerLibraryId = id.takeIf { it.startsWith("p.") },
+                        featureName = "playlist_detail",
+                    )
+                }
+                "album" -> {
+                    val tracks = repo.getAlbumTracks(id).getOrDefault(emptyList())
+                    if (tracks.isNotEmpty()) playerVm.playAlbum(tracks)
+                }
+                "song" -> {
+                    val song = repo.getSong(id).getOrNull()
+                    if (song != null) playerVm.playSong(song)
+                }
+                else -> {
+                    val song = repo.getSong(id).getOrNull()
+                    if (song != null) {
+                        playerVm.playSong(song)
+                    } else {
+                        val tracks = repo.getAlbumTracks(id).getOrDefault(emptyList())
+                        if (tracks.isNotEmpty()) playerVm.playAlbum(tracks)
+                    }
                 }
             }
         }

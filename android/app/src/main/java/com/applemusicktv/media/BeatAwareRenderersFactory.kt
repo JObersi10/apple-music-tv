@@ -11,6 +11,7 @@ class BeatAwareRenderersFactory(
     private val gapConceal: GapConcealProcessor,
     val gainProcessor: GainProcessor = GainProcessor(),
     val vocal: VocalAttenuationProcessor = VocalAttenuationProcessor(),
+    private val bypassProcessors: Boolean = false,
 ) : DefaultRenderersFactory(context) {
 
     // Audio-only players (songs + crossfade deck) build NO video renderers. DefaultRenderersFactory
@@ -34,7 +35,14 @@ class BeatAwareRenderersFactory(
         context: Context,
         enableFloatOutput: Boolean,
         enableAudioTrackPlaybackParams: Boolean,
-    ): AudioSink = DefaultAudioSink.Builder(context)
+    ): AudioSink = if (bypassProcessors) {
+        // Atmos passthrough: NO processor chain, so the sink may bitstream E-AC-3 JOC
+        // straight to the AVR. Beat/tempo/gain/vocal features are off in this mode.
+        DefaultAudioSink.Builder(context)
+            .setEnableFloatOutput(enableFloatOutput)
+            .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+            .build()
+    } else DefaultAudioSink.Builder(context)
         .setAudioProcessorChain(
             // Gap repair FIRST so the decoder's dropped-frame silences are concealed before anything
             // else sees them. Gain leveling BEFORE the beat detector so the detector analyses the same

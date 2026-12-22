@@ -181,7 +181,16 @@ class SpicyLyricsSource @Inject constructor() {
             for (c in cands) seen.putIfAbsent(c.id, c)
             if (qi == 0 && seen.values.any { isMatch(it) }) break
         }
-        return seen.values.filter { isMatch(it) }.sortedBy { delta(it) }.map { it.id }.distinct().take(3)
+        // A common title ("Physical", "Rare", "Stay"…) has covers/remixes/karaoke uploads under
+        // other artists that can still clear the loose substring+6s-duration check above (one
+        // wrong Spotify id = wrong-language lyrics on the right Apple track, "wasn't a problem
+        // before" because the drift is on Spotify's side — new uploads shift what their search
+        // ranks first). Rank an EXACT normalized title match ahead of a mere substring one, THEN
+        // by duration closeness, instead of duration alone deciding between a real exact match
+        // and a same-ballpark-length impostor.
+        return seen.values.filter { isMatch(it) }
+            .sortedWith(compareByDescending<Cand> { norm(it.title) == wantTitle }.thenBy { delta(it) })
+            .map { it.id }.distinct().take(3)
     }
 
     // ── Spicy fetch + parse ──────────────────────────────────────────────────

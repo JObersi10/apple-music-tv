@@ -22,6 +22,7 @@ import com.applemusicktv.data.GuestLevel
 import com.applemusicktv.data.GuestQueuePreferences
 import com.applemusicktv.ui.components.AmClickBox
 import com.applemusicktv.util.QrCode
+import com.applemusicktv.data.AccentStore
 
 /**
  * Guest Queue (S6) — scan-to-join QR for a phone browser. The URL carries a token that rotates
@@ -94,8 +95,8 @@ fun GuestQueueDialog(
                                 AmClickBox(
                                     onClick = { guestPrefs.setLevel(l) },
                                     shape = RoundedCornerShape(if (i == 0) 12.dp else 0.dp),
-                                    containerColor = if (selected) Color(0x24FA233B) else Color.Transparent,
-                                    focusedColor = if (selected) Color(0x3AFA233B) else Color(0x1FFFFFFF),
+                                    containerColor = if (selected) AccentStore.currentColor().copy(alpha = 0x24 / 255f) else Color.Transparent,
+                                    focusedColor = if (selected) AccentStore.currentColor().copy(alpha = 0x3A / 255f) else Color(0x1FFFFFFF),
                                     modifier = Modifier.fillMaxWidth().focusRequester(rowFocus[i]),
                                 ) {
                                     Row(
@@ -105,7 +106,7 @@ fun GuestQueueDialog(
                                         Box(Modifier.width(30.dp), contentAlignment = Alignment.CenterStart) {
                                             com.applemusicktv.ui.components.Icon(
                                                 icon, size = 17.dp,
-                                                color = if (selected) Color(0xFFFA233B) else Color(0xFFC0C0C4),
+                                                color = if (selected) AccentStore.currentColor() else Color(0xFFC0C0C4),
                                             )
                                         }
                                         Column(Modifier.weight(1f)) {
@@ -113,7 +114,7 @@ fun GuestQueueDialog(
                                             Text(l.hint, fontSize = 11.sp, color = Color(0xFF9A9A9C))
                                         }
                                         if (selected) com.applemusicktv.ui.components.Icon(
-                                            com.applemusicktv.ui.components.Glyph.CHECK, size = 15.dp, color = Color(0xFFFA233B))
+                                            com.applemusicktv.ui.components.Glyph.CHECK, size = 15.dp, color = AccentStore.currentColor())
                                     }
                                 }
                             }
@@ -123,7 +124,7 @@ fun GuestQueueDialog(
                 AmClickBox(
                     onClick = onDismiss,
                     shape = RoundedCornerShape(12.dp),
-                    containerColor = Color(0xFFFA233B), focusedColor = Color(0xFFFF3B51),
+                    containerColor = AccentStore.currentColor(), focusedColor = Color(0xFFFF3B51),
                     focusedScale = 1.03f,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
