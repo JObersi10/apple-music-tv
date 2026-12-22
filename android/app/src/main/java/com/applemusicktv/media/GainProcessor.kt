@@ -34,6 +34,13 @@ import kotlin.math.tanh
 class GainProcessor : BaseAudioProcessor() {
 
     private var isFloat = false
+    // Channel count of the currently-configured format — folded into the CACHE key (not the
+    // plain trackKey used for "did the song change" comparisons) so a song's measured gain from
+    // one decode (e.g. a 6ch Atmos mix) is never reused on a later, differently-mastered decode
+    // of the SAME song id (e.g. a 2ch AAC fallback) — those have genuinely different raw
+    // loudness, and reusing the wrong gain was silently mis-correcting Volume Leveling across a
+    // quality-tier fallback.
+    private var lastChannelCount = 0
 
     private var trackKey: String? = null
     private var appliedGain = 1f          // constant gain applied for the whole current track
@@ -57,6 +64,7 @@ class GainProcessor : BaseAudioProcessor() {
         return when (inputAudioFormat.encoding) {
             C.ENCODING_PCM_16BIT, C.ENCODING_PCM_FLOAT -> {
                 isFloat = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
+                lastChannelCount = inputAudioFormat.channelCount
                 inputAudioFormat
             }
             else -> AudioProcessor.AudioFormat.NOT_SET
@@ -69,7 +77,7 @@ class GainProcessor : BaseAudioProcessor() {
         trackKey = newKey
         // The gain for this play is the remembered measured constant, clamped — or a flat 1.0 the first
         // time we see the track. No easing, no running estimate: this value is used for every sample.
-        val remembered = newKey?.let { cacheGet?.invoke(it) }
+        val remembered = newKey?.let { cacheGet?.invoke(cacheKeyFor(it)) }
         appliedGain = (remembered ?: 1f).coerceIn(MIN_GAIN, MAX_GAIN)
         measSumSq = 0.0
         measCount = 0L
@@ -85,8 +93,12 @@ class GainProcessor : BaseAudioProcessor() {
         val integratedRms = sqrt(measSumSq / measCount).toFloat()
         if (integratedRms < SILENCE_RMS) return
         val g = (TARGET_RMS / integratedRms).coerceIn(MIN_GAIN, MAX_GAIN)
-        cachePut?.invoke(key, g)
+        cachePut?.invoke(cacheKeyFor(key), g)
     }
+
+    /** Appends the decoded channel count so a different-tier decode of the same song id (a
+     *  6ch Atmos mix vs a 2ch AAC fallback) never shares a cached gain. */
+    private fun cacheKeyFor(songKey: String) = "$songKey|ch$lastChannelCount"
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val size = inputBuffer.remaining()

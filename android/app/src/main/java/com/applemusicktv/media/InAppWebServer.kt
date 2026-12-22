@@ -408,6 +408,8 @@ class InAppWebServer @Inject constructor(
 
                 method == "GET"  && path == "/netlogs"     -> send(out, 200, "application/json", netLogsJson())
                 method == "GET"  && path == "/signin"      -> send(out, 200, "text/html", signInHtml(), "Cache-Control: no-store\r\n")
+                method == "GET"  && path == "/add-mut"     -> send(out, 200, "text/html", addMutHtml(), "Cache-Control: no-store\r\n")
+                method == "POST" && path == "/add-mut"     -> handleAddMut(out, body)
                 method == "GET"  && path == "/relay-status" -> send(out, 200, "application/json", "{\"active\":${signInRelay != null}}", "Cache-Control: no-store\r\n")
                 method == "GET"  && path == "/native-status" -> send(out, 200, "application/json", nativeStatusJson(), "Cache-Control: no-store\r\n")
                 method == "GET"  && path == "/report"      -> send(out, 200, "text/plain", bugReport(), "Content-Disposition: attachment; filename=\"amtv-bugreport.txt\"\r\n")
@@ -488,6 +490,48 @@ class InAppWebServer @Inject constructor(
         if (ms == null) { addLog("ERROR", "Invalid offset: $raw"); return }
         lyricsOffsetPrefs.setOffset(ms)
         addLog("OK", "Lyrics offset set to ${ms}ms")
+    }
+
+    /** Phone page for adding a NAMED MUT profile from the account switcher — distinct from
+     *  /set-token (which just overwrites the single global active token). Scanned via the QR
+     *  on the switcher's "Paste a token" screen, since typing a long MUT on a TV remote is
+     *  painful but the label+token fields stay there too for anyone on the TV itself. */
+    private fun addMutHtml(message: String? = null): String = """<!DOCTYPE html><html lang=en><head><meta charset=UTF-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Add a token — Apple Music TV</title><style>
+*{box-sizing:border-box;margin:0;padding:0}body{font-family:-apple-system,sans-serif;background:#0a0a0a;color:#e5e5e7;padding:20px;max-width:620px;margin:auto}
+h1{font-size:20px;font-weight:700;margin-bottom:2px}
+.card{background:#111;border-radius:12px;padding:16px;margin-bottom:12px}
+h2{font-size:10px;font-weight:600;color:#555;text-transform:uppercase;letter-spacing:.8px;margin-bottom:12px}
+textarea{width:100%;background:#1c1c1e;border:1.5px solid #2c2c2e;border-radius:8px;color:#e5e5e7;font-family:monospace;font-size:11px;padding:10px;min-height:80px;outline:none;resize:vertical;margin-top:8px}
+textarea:focus{border-color:#fa233b}
+input[type=text]{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;border:1.5px solid #2c2c2e;background:#1c1c1e;color:#fff;font-size:15px}
+.btn{display:block;width:100%;padding:12px;border-radius:8px;font-size:14px;font-weight:600;border:none;cursor:pointer;margin-top:8px;text-align:center}
+.btn-p{background:#fa233b;color:#fff}
+code{color:#fa233b;font-family:monospace;font-size:11px}
+</style></head><body>
+<h1>Add a token</h1>
+<div class=card>
+<h2>Add a Music-User-Token</h2>
+<div style="font-size:13px;color:#aaa;line-height:1.55">For your account switcher on the TV. Get it from the AM MUT Extractor app, or from <code>music.apple.com</code> in a desktop browser.</div>
+<form method=POST action=/add-mut>
+<input name=label type=text placeholder="Label (optional)">
+<textarea name=mut placeholder="eyJra… paste your Music-User-Token here"></textarea>
+<button class="btn btn-p" type=submit>Add Token</button>
+</form>
+${if (message != null) "<div style=\"font-size:13px;color:#6BCB77;margin-top:10px\">$message</div>" else ""}
+</div>
+</body></html>"""
+
+    private fun handleAddMut(out: BufferedOutputStream, body: String) {
+        val label = parseField(body, "label")
+        val mut = parseField(body, "mut")
+        if (mut.length < 20) { send(out, 200, "text/html", addMutHtml("Token too short — try again.")); return }
+        appScope?.launch {
+            runCatching { repo.addMutProfile(label, mut) }
+                .onSuccess { addLog("OK", "Added MUT profile from phone (${mut.length} chars)") }
+                .onFailure { addLog("WARN", "Add MUT profile failed: ${it.message}") }
+        }
+        send(out, 200, "text/html", addMutHtml("Added — switch to it on the TV's account list."))
     }
 
     private fun applyToken(mut: String) {

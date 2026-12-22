@@ -2,6 +2,8 @@ package com.applemusicktv.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.*
 import com.applemusicktv.ui.components.AmClickBox
@@ -9,7 +11,13 @@ import com.applemusicktv.ui.components.AmDropdownRow
 import com.applemusicktv.ui.components.AmDropdownDialog
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -357,6 +365,14 @@ fun DevMenuScreen(
                 onDec = { playerVm.stepCacheCap(-1) },
                 onInc = { playerVm.stepCacheCap(1) },
             )
+            val motionQ by playerVm.motionQuality.collectAsState()
+            Stepper(
+                label = "Motion artwork quality",
+                value = "${motionQ}p",
+                sub = "Resolution for animated covers — higher looks sharper, costs more to decode",
+                onDec = { playerVm.stepMotionQuality(-1) },
+                onInc = { playerVm.stepMotionQuality(1) },
+            )
           }
 
           if (cat == "System") {
@@ -689,33 +705,68 @@ fun DevMenuScreen(
                     ActionBtn("Clear DevMenu log", Color(0xFF2A2A2A), small = true) { vm.clearLogs() }
                     Text("App (colour by level) + network (blue), newest first", fontSize = 11.sp, color = Color(0xFF777777))
                 }
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().height(560.dp)
-                        .background(Color(0xFF0D0D0D), RoundedCornerShape(8.dp)).padding(12.dp),
-                    reverseLayout = true,
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    items(netLogs.reversed()) { line ->
-                        Text(line, fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = Color(0xFF6C8CD5), lineHeight = 13.sp)
-                    }
-                    // The real app-wide log (PLR/HIRODL/ACT/CACHE/...) — previously this rendered
-                    // state.logs, a separate buffer nothing in the app actually wrote into, so this
-                    // section was permanently near-empty ("app logs don't show up").
-                    items(appLogLines.reversed()) { line ->
+                // Three SEPARATE item() blocks (net, then app, then legacy), each individually
+                // reversed(), inside one reverseLayout LazyColumn — that only looks "newest first"
+                // WITHIN each block; across blocks it's net-newest, then app-newest, oldest-last,
+                // not one true timeline. With reverseLayout=true the whole thing also opened
+                // scrolled to the BOTTOM (not matching the "newest first" caption), and since the
+                // Text rows carry no focusable modifier, a D-pad press couldn't scroll this list at
+                // all — focus just escaped to whatever WAS focusable above it, which read as
+                // "pressing a direction sends me back to the top". Fixed: merge all three sources
+                // into one list truly sorted by their own "[HH:MM:SS" timestamp prefix (newest
+                // first), natural (non-reversed) layout so newest sits at the top as the caption
+                // says, and an explicit focusable + key handler so Up/Down actually scroll this pane
+                // instead of leaking focus elsewhere.
+                fun tsKey(line: String): String {
+                    val end = line.indexOf(']')
+                    return if (line.startsWith("[") && end > 1) line.substring(1, end).take(8) else ""
+                }
+                data class LogRow(val text: String, val color: Color, val ts: String)
+                val mergedLogs = remember(netLogs, appLogLines, state.logs) {
+                    val net = netLogs.map { LogRow(it, Color(0xFF6C8CD5), tsKey(it)) }
+                    val app = appLogLines.map { line ->
                         val color = when {
                             "[ERROR]" in line -> Color(0xFFFF6B6B)
                             "[WARN]"  in line -> Color(0xFFFFD93D)
                             "[OK]"    in line -> Color(0xFF6BCB77)
                             else -> Color(0xFFAAAAAA)
                         }
-                        Text(line, fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = color, lineHeight = 13.sp)
+                        LogRow(line, color, tsKey(line))
                     }
-                    items(state.logs.reversed()) { log ->
-                        Text(log.message, fontSize = 10.sp, fontFamily = FontFamily.Monospace,
-                            color = when (log.level) {
-                                "ERROR" -> Color(0xFFFF6B6B); "WARN" -> Color(0xFFFFD93D)
-                                "OK"    -> Color(0xFF6BCB77); else  -> Color(0xFFAAAAAA)
-                            }, lineHeight = 13.sp)
+                    val legacy = state.logs.map { log ->
+                        LogRow(log.message, when (log.level) {
+                            "ERROR" -> Color(0xFFFF6B6B); "WARN" -> Color(0xFFFFD93D)
+                            "OK"    -> Color(0xFF6BCB77); else  -> Color(0xFFAAAAAA)
+                        }, tsKey(log.message))
+                    }
+                    (net + app + legacy).sortedByDescending { it.ts }
+                }
+                val logListState = rememberLazyListState()
+                val logScrollScope = rememberCoroutineScope()
+                val logFocus = remember { FocusRequester() }
+                LaunchedEffect(cat) {
+                    repeat(20) {
+                        if (runCatching { logFocus.requestFocus() }.isSuccess) return@LaunchedEffect
+                        kotlinx.coroutines.delay(16)
+                    }
+                }
+                LazyColumn(
+                    state = logListState,
+                    modifier = Modifier.fillMaxWidth().height(560.dp)
+                        .background(Color(0xFF0D0D0D), RoundedCornerShape(8.dp)).padding(12.dp)
+                        .focusRequester(logFocus).focusable()
+                        .onKeyEvent { event ->
+                            if (event.type != KeyEventType.KeyDown) false
+                            else when (event.key) {
+                                Key.DirectionDown -> { logScrollScope.launch { logListState.animateScrollBy(220f) }; true }
+                                Key.DirectionUp -> { logScrollScope.launch { logListState.animateScrollBy(-220f) }; true }
+                                else -> false
+                            }
+                        },
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    items(mergedLogs) { row ->
+                        Text(row.text, fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = row.color, lineHeight = 13.sp)
                     }
                 }
                 SectionLabel("Bug Report")
@@ -1082,7 +1133,12 @@ private fun ActionBtn(label: String, color: Color, small: Boolean = false, onCli
         focusedScale = 1.05f,
         modifier = Modifier.height(if (small) 32.dp else 40.dp),
     ) {
-        Box(Modifier.padding(horizontal = if (small) 12.dp else 18.dp), Alignment.Center) {
+        // AmClickBox is a plain Box with no contentAlignment (defaults TopStart) — this inner Box's
+        // own Alignment.Center did nothing without room to center WITHIN, so the label sat pinned to
+        // the top instead of vertically centered. fillMaxHeight (not fillMaxSize) fixes that without
+        // also grabbing all available WIDTH — that previously starved Row siblings placed next to this
+        // button (e.g. the "App version" label) down to near-zero width.
+        Box(Modifier.fillMaxHeight().padding(horizontal = if (small) 12.dp else 18.dp), Alignment.Center) {
             Text(label, fontSize = if (small) 11.sp else 13.sp, color = Color.White, fontWeight = FontWeight.Medium)
         }
     }

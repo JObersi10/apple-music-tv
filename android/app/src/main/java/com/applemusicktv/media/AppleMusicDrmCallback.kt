@@ -22,6 +22,11 @@ class AppleMusicDrmCallback(
      *  each key request is routed to the uri whose KID bytes appear in the challenge, so
      *  the separate audio and video tracks each get their own license. */
     private val keyMap: Map<String, String> = emptyMap(),
+    /** Whether [adamId] is a library-namespace id (from webPlayback's `universalLibraryId`
+     *  attempt) rather than catalog-namespace (`salableAdamId`). Was hardcoded false here, which
+     *  made the license request mislabel library-sourced ids — Apple's license server then
+     *  couldn't find them ("No value for license") even though the asset itself was fine. */
+    private val isLibrary: Boolean = false,
 ) : MediaDrmCallback {
 
     private val http = OkHttpClient()
@@ -76,7 +81,7 @@ class AppleMusicDrmCallback(
             put("key-system",     "com.widevine.alpha")
             put("uri",            uri)
             put("adamId",         adamId)
-            put("isLibrary",      false)
+            put("isLibrary",      isLibrary)
             put("user-initiated", true)
         }.toString()
 

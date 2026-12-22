@@ -179,7 +179,10 @@ fun AlbumDetailScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                state.motionUrl?.let { MotionCover(url = it, cornerRadius = 12.dp, modifier = Modifier.fillMaxSize()) }
+                state.motionUrl?.let {
+                    val mq = com.applemusicktv.data.MotionQualityPreferences.pxFor(androidx.compose.ui.platform.LocalContext.current)
+                    MotionCover(url = it, cornerRadius = 12.dp, maxVideoWidth = mq.width, maxVideoHeight = mq.height, maxVideoBitrate = mq.bitrate, modifier = Modifier.fillMaxSize())
+                }
             }
             Spacer(Modifier.height(20.dp))
             Text(album.title, fontSize = 20.sp, fontWeight = FontWeight.Bold,

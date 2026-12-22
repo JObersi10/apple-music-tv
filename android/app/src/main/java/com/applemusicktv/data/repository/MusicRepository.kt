@@ -215,18 +215,33 @@ class MusicRepository @Inject constructor(
         containerGlobalId: String? = null, containerLibraryId: String? = null,
         containerType: Int? = null, featureName: String? = null, albumAdamId: String? = null,
     ) {
-        // NOT gated on useProxy: reporting needs the proxy (it injects bearer+MUT), but in
-        // standalone mode useProxy is false even when the proxy is up on the LAN — which made
-        // play reporting silently never fire on standalone devices (user: "does not report
-        // which playlists I play" — in fact it reported nothing at all). Attempt always;
-        // runCatching swallows proxy-down failures (background, no UX impact). The USER
-        // toggle (PlayReportingPreferences, default off) still gates at the call site.
+        // Standalone-primary devices have no PC proxy to route through, so reporting must POST
+        // straight to Apple from here — the proxy path was the only one that ever existed,
+        // which is why Recently Played stayed empty here even after it was un-gated from
+        // useProxy (there was simply nothing on the other end of that call). Device already
+        // holds bearer+MUT for DRM/webPlayback, so no proxy is needed for this either.
+        val utcOffset = (java.util.TimeZone.getDefault().rawOffset / 1000).toInt()
+        if (!useProxy) {
+            runCatching {
+                val bearer = directClient.getBearer()
+                val mut = mutPrefs.getMUT()
+                if (bearer.isEmpty() || mut.isEmpty()) return@runCatching
+                directClient.reportPlay(
+                    songId = songId, event = event, durationMs = durationMs, endPositionMs = endPositionMs,
+                    bearer = bearer, mut = mut, storefront = direct.storefront,
+                    containerGlobalId = containerGlobalId, containerLibraryId = containerLibraryId,
+                    containerType = containerType, featureName = featureName, albumAdamId = albumAdamId,
+                    utcOffsetSeconds = utcOffset,
+                )
+            }
+            return
+        }
         runCatching {
             api.reportPlay(
                 com.applemusicktv.data.network.ReportPlayBody(
                     songId = songId, event = event, durationMs = durationMs,
                     endPositionMs = endPositionMs,
-                    utcOffsetSeconds = (java.util.TimeZone.getDefault().rawOffset / 1000).toInt(),
+                    utcOffsetSeconds = utcOffset,
                     containerGlobalId = containerGlobalId,
                     containerLibraryId = containerLibraryId,
                     containerType = containerType,
@@ -432,7 +447,7 @@ class MusicRepository @Inject constructor(
      *  only for now, same as music videos above; there's no standalone/direct mirror yet. Read-only:
      *  no confirmed write endpoint, so this app's own pin/unpin still goes through PinsPreferences. */
     suspend fun getApplePins(): Result<List<com.applemusicktv.data.PinItem>> =
-        if (!useProxy) Result.success(emptyList())
+        if (!useProxy) direct.libraryPins()
         else apiCall {
             api.getLibraryPins().pins.mapNotNull { p ->
                 val title = when (p.kind) {

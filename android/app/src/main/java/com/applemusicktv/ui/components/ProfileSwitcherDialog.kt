@@ -228,6 +228,9 @@ fun DeviceLoginForm(
     }
 }
 
+/** The switcher's own screens — a real multi-step flow instead of one dense scrolling dialog. */
+private enum class SwitcherScreen { Selector, ChooseType, NativeInstructions, MutInstructions, ProxyInstructions }
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ProfileSwitcherDialog(
@@ -235,11 +238,36 @@ fun ProfileSwitcherDialog(
     vm: ProfileSwitcherViewModel = hiltViewModel(),
 ) {
     val s by vm.state.collectAsState()
-    var mode by remember { mutableStateOf("device") }
+    var screen by remember { mutableStateOf(SwitcherScreen.Selector) }
     var showManual by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<ProfileMirror?>(null) }
     var mutLabel by remember { mutableStateOf("") }
     var mutToken by remember { mutableStateOf("") }
+    // Snapshot of profile ids right before an add-account attempt, so a newly-appeared id
+    // (after refresh()) can be told apart from ones that were already there — needed because
+    // addMut()/the native login flow don't hand back the new profile's id directly.
+    var idsBeforeAdd by remember { mutableStateOf<Set<String>>(emptySet()) }
+    androidx.activity.compose.BackHandler(enabled = screen != SwitcherScreen.Selector) {
+        screen = if (screen == SwitcherScreen.ChooseType) SwitcherScreen.Selector else SwitcherScreen.ChooseType
+    }
+
+    // Auto-switch into a newly-added account once it's actually signed in — the user's own
+    // spec: "when its successfully done itll reload automatically to that profile." activate()
+    // already restarts the app into whichever profile it's given; these two effects are just
+    // what decides WHICH new id to hand it, for the two add-account paths that don't already.
+    LaunchedEffect(s.profiles.map { it.id }) {
+        if (screen == SwitcherScreen.MutInstructions) {
+            val newId = s.profiles.map { it.id }.firstOrNull { it !in idsBeforeAdd }
+            if (newId != null) vm.activate(newId)
+        }
+    }
+    LaunchedEffect(s.nativeSignedIn) {
+        if (screen == SwitcherScreen.NativeInstructions && s.nativeSignedIn &&
+            s.activeId != com.applemusicktv.data.ProfilePreferences.NATIVE_ID) {
+            vm.activate(com.applemusicktv.data.ProfilePreferences.NATIVE_ID)
+        }
+    }
+
     Dialog(onDismissRequest = onDismiss) {
         Column(
             Modifier
@@ -249,135 +277,251 @@ fun ProfileSwitcherDialog(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("Account", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
-            val active = s.profiles.firstOrNull { it.id == s.activeId }
-            Text(
-                if (active != null) "Active: ${active.label} (${kindLabel(active)})"
-                else "No active profile",
-                fontSize = 12.sp, color = Color(0xFF999999),
-            )
+            // Header: title + a Back button on every screen but the first.
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (screen != SwitcherScreen.Selector) {
+                    DialogButton("← Back", primary = false) {
+                        screen = if (screen == SwitcherScreen.ChooseType) SwitcherScreen.Selector else SwitcherScreen.ChooseType
+                    }
+                }
+                Text(
+                    when (screen) {
+                        SwitcherScreen.Selector -> "Account"
+                        SwitcherScreen.ChooseType -> "Add account"
+                        SwitcherScreen.NativeInstructions -> "Native sign-in"
+                        SwitcherScreen.MutInstructions -> "MUT token"
+                        SwitcherScreen.ProxyInstructions -> "Computer (PC proxy)"
+                    },
+                    fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                )
+            }
             if (s.loading) Text("Loading profiles…", fontSize = 13.sp, color = Color(0xFFCCCCCC))
             if (s.error != null) Text(s.error!!, fontSize = 12.sp, color = Color(0xFFFF6B6B))
-            // Long-press an account → confirm removal (native deletion also clears the
-            // on-device sign-in, so a fresh login re-provisions a clean pair).
-            pendingDelete?.let { p ->
-                Column(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF2C2C2E)).padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text("Remove ${p.label}?", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                    Text(
-                        if (p.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID)
-                            "This TV's native sign-in will be cleared. Sign in again from the phone page to set it up fresh."
-                        else
-                            "This profile will be removed from this TV (and from the PC server for synced profiles).",
-                        fontSize = 12.sp, color = Color(0xFFAAAAAA),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DialogButton("Cancel", primary = false) { pendingDelete = null }
-                        DialogButton("Remove", primary = true) { vm.delete(p.id); pendingDelete = null }
-                    }
+
+            when (screen) {
+                SwitcherScreen.Selector -> SelectorScreen(
+                    s = s, vm = vm,
+                    pendingDelete = pendingDelete, onPendingDelete = { pendingDelete = it },
+                    onAddAccount = { screen = SwitcherScreen.ChooseType },
+                    onClose = onDismiss,
+                )
+                SwitcherScreen.ChooseType -> ChooseTypeScreen(
+                    onPick = { picked ->
+                        if (picked == SwitcherScreen.MutInstructions) idsBeforeAdd = s.profiles.map { it.id }.toSet()
+                        screen = picked
+                    },
+                )
+                SwitcherScreen.NativeInstructions -> {
+                    PhoneDeviceLoginInfo(vm = vm)
+                    DialogButton(if (showManual) "Hide manual sign-in" else "Type on this TV instead", false) { showManual = !showManual }
+                    if (showManual) DeviceLoginForm(vm = vm)
                 }
-            }
-            // Native runs on this TV; the rest sync from the PC proxy. A server device
-            // profile for the native account's email is the same account — hide the dupe.
-            val visibleProfiles = s.profiles
-                .filterNot { p ->
-                    // Hide the PC-proxy duplicate ONLY while the local native row for the
-                    // same account is present — never hide both (account would vanish).
-                    s.profiles.any { it.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID } &&
-                    p.type == "device" &&
-                        p.id != com.applemusicktv.data.ProfilePreferences.NATIVE_ID &&
-                        s.nativeEmail.isNotBlank() && p.email.equals(s.nativeEmail, ignoreCase = true)
-                }
-                .sortedBy { if (it.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID) 0 else 1 }
-            if (visibleProfiles.any { it.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID } &&
-                visibleProfiles.size > 1) {
-                Text("Native sign-in = this TV, no computer needed. Other profiles are synced from your computer.",
-                    fontSize = 11.sp, color = Color(0xFF777777))
-            }
-            val firstRowFocus = remember { FocusRequester() }
-            LaunchedEffect(visibleProfiles.map { it.id }) {
-                if (visibleProfiles.isNotEmpty()) {
-                    kotlinx.coroutines.delay(60)
-                    runCatching { firstRowFocus.requestFocus() }
-                }
-            }
-            visibleProfiles.forEachIndexed { idx, p ->
-                val isActive = p.id == s.activeId
-                var rowFocused by remember(p.id) { mutableStateOf(false) }
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .then(if (idx == 0) Modifier.focusRequester(firstRowFocus) else Modifier)
-                        .onFocusChanged { rowFocused = it.isFocused }
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(pillBg(isActive))
-                        .then(
-                            if (rowFocused) Modifier.border(
-                                BorderStroke(2.dp, Color.White.copy(alpha = if (isActive) 0.9f else 0.6f)),
-                                RoundedCornerShape(10.dp),
-                            ) else Modifier,
-                        )
-                        .combinedClickable(
-                            onClick = { vm.activate(p.id) },
-                            onLongClick = { pendingDelete = p },
-                        )
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    val kindGlyph = when {
-                        p.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID || p.type == "device" -> Glyph.KEY_ICLOUD
-                        else -> Glyph.PERSON
-                    }
-                    Box(
-                        Modifier.size(32.dp).clip(RoundedCornerShape(50))
-                            .background(if (isActive) Color(0x26000000) else Color(0x1FFFFFFF)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(kindGlyph, size = 17.dp, color = pillFg(isActive))
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(p.label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = pillFg(isActive))
-                        Text(
-                            buildString {
-                                append(kindLabel(p))
-                                if (!p.email.isNullOrBlank()) append(" · ").append(p.email)
-                                if (!p.storefront.isNullOrBlank()) append(" · ").append(p.storefront)
-                            },
-                            fontSize = 11.sp, color = pillFg(isActive).copy(alpha = 0.7f),
-                        )
-                    }
-                    if (isActive) Icon(Glyph.CHECK, size = 16.dp, color = pillFg(true))
-                }
-            }
-            Text("Hold OK on an account to remove it.", fontSize = 11.sp, color = Color(0xFF777777))
-            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF2A2A2A)).padding(top = 4.dp))
-            Text("Add account", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DialogButton("Native sign-in (recommended)", mode == "device") { mode = "device" }
-                DialogButton("Paste a token", mode == "mut") { mode = "mut" }
-            }
-            if (mode == "mut") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SwitcherScreen.MutInstructions -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("For when you already have a Music-User-Token. This path plays AAC only — no Lossless/Hi-Res/Atmos.", fontSize = 12.sp, color = Color(0xFF999999))
+                    Text("Scan to paste it from your phone instead of typing it here:", fontSize = 12.sp, color = Color(0xFF999999))
+                    Text(s.mutAddUrl, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White, fontFamily = FontFamily.Monospace)
+                    UrlQrCode(s.mutAddUrl, sizeDp = 150)
                     DialogTextField(mutLabel, { mutLabel = it }, "Label (optional)")
                     DialogTextField(mutToken, { mutToken = it }, "Music-User-Token")
                     DialogButton("Add token", true) {
-                        if (mutToken.length >= 20) vm.addMut(mutLabel, mutToken)
+                        if (mutToken.length >= 20) {
+                            idsBeforeAdd = s.profiles.map { it.id }.toSet()
+                            vm.addMut(mutLabel, mutToken)
+                        }
                     }
                 }
-            } else {
-                PhoneDeviceLoginInfo(vm = vm)
-                DialogButton(if (showManual) "Hide manual sign-in" else "Type on this TV instead", false) { showManual = !showManual }
-                if (showManual) DeviceLoginForm(vm = vm)
+                SwitcherScreen.ProxyInstructions -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Point this TV at your computer's proxy server (Settings → System → Computer IP), " +
+                            "and any accounts already signed in there appear in the account list on their own — " +
+                            "there's nothing to add here.",
+                        fontSize = 13.sp, color = Color(0xFF999999), lineHeight = 18.sp,
+                    )
+                    Text(
+                        "Current: ${s.serverBaseUrl.ifBlank { "not set" }}",
+                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DialogButton("Close", false) { onDismiss() }
+
+            if (screen == SwitcherScreen.Selector) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DialogButton("Close", false) { onDismiss() }
+                }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SelectorScreen(
+    s: com.applemusicktv.ui.viewmodel.ProfileSwitcherState,
+    vm: ProfileSwitcherViewModel,
+    pendingDelete: ProfileMirror?,
+    onPendingDelete: (ProfileMirror?) -> Unit,
+    onAddAccount: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val active = s.profiles.firstOrNull { it.id == s.activeId }
+    Text(
+        if (active != null) "Active: ${active.label} (${kindLabel(active)})"
+        else "No active profile",
+        fontSize = 12.sp, color = Color(0xFF999999),
+    )
+    // Long-press an account → confirm removal (native deletion also clears the
+    // on-device sign-in, so a fresh login re-provisions a clean pair).
+    pendingDelete?.let { p ->
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF2C2C2E)).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text("Remove ${p.label}?", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+            Text(
+                if (p.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID)
+                    "This TV's native sign-in will be cleared. Sign in again from the phone page to set it up fresh."
+                else
+                    "This profile will be removed from this TV (and from the PC server for synced profiles).",
+                fontSize = 12.sp, color = Color(0xFFAAAAAA),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DialogButton("Cancel", primary = false) { onPendingDelete(null) }
+                DialogButton("Remove", primary = true) { vm.delete(p.id); onPendingDelete(null) }
+            }
+        }
+    }
+    // Native runs on this TV; the rest sync from the PC proxy. A server device
+    // profile for the native account's email is the same account — hide the dupe.
+    val visibleProfiles = s.profiles
+        .filterNot { p ->
+            // Hide the PC-proxy duplicate ONLY while the local native row for the
+            // same account is present — never hide both (account would vanish).
+            s.profiles.any { it.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID } &&
+            p.type == "device" &&
+                p.id != com.applemusicktv.data.ProfilePreferences.NATIVE_ID &&
+                s.nativeEmail.isNotBlank() && p.email.equals(s.nativeEmail, ignoreCase = true)
+        }
+        .sortedBy { if (it.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID) 0 else 1 }
+    if (visibleProfiles.any { it.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID } &&
+        visibleProfiles.size > 1) {
+        Text("Native sign-in = this TV, no computer needed. Other profiles are synced from your computer.",
+            fontSize = 11.sp, color = Color(0xFF777777))
+    }
+    val firstRowFocus = remember { FocusRequester() }
+    LaunchedEffect(visibleProfiles.map { it.id }) {
+        if (visibleProfiles.isNotEmpty()) {
+            kotlinx.coroutines.delay(60)
+            runCatching { firstRowFocus.requestFocus() }
+        }
+    }
+    visibleProfiles.forEachIndexed { idx, p ->
+        val isActive = p.id == s.activeId
+        var rowFocused by remember(p.id) { mutableStateOf(false) }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .then(if (idx == 0) Modifier.focusRequester(firstRowFocus) else Modifier)
+                .onFocusChanged { rowFocused = it.isFocused }
+                .clip(RoundedCornerShape(10.dp))
+                .background(pillBg(isActive))
+                .then(
+                    if (rowFocused) Modifier.border(
+                        BorderStroke(2.dp, Color.White.copy(alpha = if (isActive) 0.9f else 0.6f)),
+                        RoundedCornerShape(10.dp),
+                    ) else Modifier,
+                )
+                .combinedClickable(
+                    onClick = { vm.activate(p.id) },
+                    onLongClick = { onPendingDelete(p) },
+                )
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            val kindGlyph = when {
+                p.id == com.applemusicktv.data.ProfilePreferences.NATIVE_ID || p.type == "device" -> Glyph.KEY_ICLOUD
+                else -> Glyph.PERSON
+            }
+            Box(
+                Modifier.size(32.dp).clip(RoundedCornerShape(50))
+                    .background(if (isActive) Color(0x26000000) else Color(0x1FFFFFFF)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(kindGlyph, size = 17.dp, color = pillFg(isActive))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(p.label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = pillFg(isActive))
+                Text(
+                    buildString {
+                        append(kindLabel(p))
+                        if (!p.email.isNullOrBlank()) append(" · ").append(p.email)
+                        if (!p.storefront.isNullOrBlank()) append(" · ").append(p.storefront)
+                    },
+                    fontSize = 11.sp, color = pillFg(isActive).copy(alpha = 0.7f),
+                )
+            }
+            if (isActive) Icon(Glyph.CHECK, size = 16.dp, color = pillFg(true))
+        }
+    }
+    Text("Hold OK on an account to remove it.", fontSize = 11.sp, color = Color(0xFF777777))
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF2A2A2A)).padding(top = 4.dp))
+    DialogButton("+ Add account", primary = true) { onAddAccount() }
+}
+
+/** "Which account?" — one card per sign-in type, each leading to its own instructions screen. */
+@Composable
+private fun ChooseTypeScreen(onPick: (SwitcherScreen) -> Unit) {
+    // Switching screens drops whatever had focus on the Selector screen ("+ Add account") out
+    // of composition entirely — Compose doesn't move focus to the new content on its own, so
+    // the cursor just vanished ("the cursor deselects... have to go click down"). Grab the
+    // first card explicitly, same pattern SelectorScreen already uses for its own first row.
+    val firstCardFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(60)
+        runCatching { firstCardFocus.requestFocus() }
+    }
+    TypeCard(
+        title = "Native sign-in (recommended)",
+        description = "Signs in directly on this TV — no computer needed. The only option that " +
+            "unlocks Lossless, Hi-Res and Dolby Atmos.",
+        onClick = { onPick(SwitcherScreen.NativeInstructions) },
+        focusRequester = firstCardFocus,
+    )
+    TypeCard(
+        title = "MUT token",
+        description = "Already have a Music-User-Token? Paste it directly. AAC only.",
+        onClick = { onPick(SwitcherScreen.MutInstructions) },
+    )
+    TypeCard(
+        title = "Computer (PC proxy)",
+        description = "Point this TV at your computer's proxy server; its signed-in accounts " +
+            "appear here on their own.",
+        onClick = { onPick(SwitcherScreen.ProxyInstructions) },
+    )
+}
+
+@Composable
+private fun TypeCard(title: String, description: String, onClick: () -> Unit, focusRequester: FocusRequester? = null) {
+    var focused by remember { mutableStateOf(false) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .onFocusChanged { focused = it.isFocused }
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (focused) Color(0xFF2C2C2E) else Color(0xFF232325))
+            .then(
+                if (focused) Modifier.border(BorderStroke(2.dp, Color.White.copy(alpha = 0.6f)), RoundedCornerShape(12.dp))
+                else Modifier,
+            )
+            .clickable { onClick() }
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+        Text(description, fontSize = 12.sp, color = Color(0xFF999999), lineHeight = 16.sp)
     }
 }
 

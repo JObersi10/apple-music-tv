@@ -195,6 +195,10 @@ object LiveAcquire {
         overwrite: Boolean = true,
         allowAlac: Boolean = true,
         log: (String) -> Unit = {},
+        /** Checked between the major phases below AND inside the segment-download loop — a
+         *  cancelled `Deferred` on the CALLING side otherwise has no effect here: this whole
+         *  function runs inside its own `runBlocking`, a root scope with no link to that Job. */
+        isCancelled: () -> Boolean = { false },
     ): AcquireResult = runBlocking {
         // The FairPlay certificate depends on nothing below — a static, unrelated download —
         // so start it now and overlap it with dispatch + variant selection + media playlist
@@ -245,7 +249,19 @@ object LiveAcquire {
             }
             found ?: throw lastErr
         }
-        log("variant selected uri=${variant.uri} q=${M3u8.validateQuality(quality)}")
+        // Log the variant's ACTUAL tier, not the requested one — selectVariant can silently land
+        // on an ALAC/hi-res rendition for an "atmos" request with no explicit fallback branch
+        // taken (no PlaylistError thrown), so every downstream log line kept saying "q=atmos" for
+        // a track that was never Atmos at all (e.g. Machine Love → real EAC3-JOC fields absent,
+        // genuinely ALAC 44100/stereo, but logged/cached/shown as "atmos").
+        val actualTier = when {
+            variant.isAtmos -> "atmos"
+            variant.isHiRes -> "hi-res"
+            variant.isAlac -> "alac"
+            else -> M3u8.validateQuality(quality)
+        }
+        log("variant selected uri=${variant.uri} q=$actualTier")
+        if (isCancelled()) throw MediaError("acquire cancelled (superseded by newer skip)", mapOf("at" to "variant-selected"))
         val media = fetchMediaPlaylist(http, variantUrl, headers)
         val uniqueUris = mutableListOf<String>()
         for (part in media.parts) {
@@ -283,9 +299,12 @@ object LiveAcquire {
         if (seg0Bytes != null) log("segment 0 prefetched during key exchange (${seg0Bytes.size}B)")
         MediaPipeline.downloadAndDecryptSegments(
             http, media, primary.key, primary.iv, variantUrl, outFile,
-            headers = headers, keysByUri = keysByUri, overwrite = overwrite, prefetched = prefetched, log = log)
+            headers = headers, keysByUri = keysByUri, overwrite = overwrite, prefetched = prefetched, log = log,
+            isCancelled = isCancelled)
         return@runBlocking AcquireResult(
-            output = outFile, variantUri = variant.uri, quality = M3u8.validateQuality(quality),
+            // actualTier (from the variant that was really fetched), not the requested quality —
+            // same "Machine Love logged as atmos" bug as the variant-selected log line above.
+            output = outFile, variantUri = variant.uri, quality = actualTier,
             keyUri = primary.keyUri, keyUris = uniqueUris,
             bytes = outFile.length(), inlineCkc = dispCkc != null && uniqueUris.size == 1)
     }

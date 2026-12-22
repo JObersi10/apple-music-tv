@@ -45,6 +45,7 @@ scratchpad/
 # Local working notes for AI agents (kept out of the public repo — see AGENTS.md instead)
 CLAUDE.md
 local.md
+LYRA_ATMOS_PLAN.md
 
 # Reverse-engineering reference sources (local only — large APK + 3rd-party src)
 inspo : source codes/

@@ -288,6 +288,7 @@ class NativeHiro(
         outFile: File,
         headers: Map<String, String>? = null,
         allowAlac: Boolean = true,
+        isCancelled: () -> Boolean = { false },
     ): LiveAcquire.AcquireResult {
         val profile = loadProfile()
             ?: throw IllegalStateException("native acquire needs a provisioned device profile (device.json)")
@@ -301,7 +302,8 @@ class NativeHiro(
         return LiveAcquire.acquireToFile(
             http, client, session, profile, adamId, quality, outFile, headers = headers,
             allowAlac = allowAlac,
-            log = { message -> dlog("HIRODL", message) })
+            log = { message -> dlog("HIRODL", message) },
+            isCancelled = isCancelled)
     }
 
     /** Rendition labels available for a track (Get Info), via the same dispatch as acquire.

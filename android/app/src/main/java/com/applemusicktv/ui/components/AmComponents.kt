@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -263,17 +264,23 @@ fun <T> SongGridRow(
     columnWidth: Int = 360,
     onLongClick: (Int) -> Unit = {},
     firstItemFocus: androidx.compose.ui.focus.FocusRequester? = null,
+    /** Explicit Down target for the BOTTOM row of each column — the previous reliance on default
+     *  focus search + BringIntoViewSpec math to escape this nested LazyRow to whatever shelf
+     *  follows proved unreliable (artist-page "can't scroll down"); this mirrors the same
+     *  explicit-FocusRequester technique already proven for the hero → first-song jump above. */
+    downFocus: androidx.compose.ui.focus.FocusRequester? = null,
 ) {
-    Column(Modifier.fillMaxWidth()) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Responsive column width: fit 3 columns to the ACTUAL measured width (not
+        // LocalConfiguration.screenWidthDp, which can disagree with the real layout width on TV —
+        // that mismatch under-sized columns here, leaving a sliver of a 4th column peeking off the
+        // right edge). 24dp side padding + 2 gaps, capped at columnWidth for wide screens.
+        val gap = AmTokens.Space.md
+        val fitW = (maxWidth - 48.dp - gap * 2) / 3
+        val colW = minOf(columnWidth.dp, fitW).coerceAtLeast(200.dp)
+        Column(Modifier.fillMaxWidth()) {
         SectionHeader(title, modifier = Modifier.padding(start = 24.dp, end = 24.dp))
         val columns = items.chunked(rows)
-        // Responsive column width: fit 3 columns to the viewport (24dp side padding + 2 gaps) so the
-        // last column isn't half-clipped off the right edge (that was the "cut off" Top Songs). Capped
-        // at columnWidth so wide screens don't stretch the cards absurdly.
-        val gap = AmTokens.Space.md
-        val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
-        val fitW = (screenW - 48.dp - gap * 2) / 3
-        val colW = minOf(columnWidth.dp, fitW).coerceAtLeast(200.dp)
         androidx.compose.runtime.CompositionLocalProvider(
             androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides AmMinimalBringIntoViewSpec,
         ) {
@@ -283,13 +290,17 @@ fun <T> SongGridRow(
         ) {
             items(items = columns) { col ->
                 Column(Modifier.width(colW), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    col.forEach { item ->
+                    col.forEachIndexed { rowInCol, item ->
                         val idx = items.indexOf(item)
-                        SongCell(title2(item), subtitle(item), artUrl(item), onClick = { onClick(idx) }, onLongClick = { onLongClick(idx) },
-                            modifier = if (idx == 0 && firstItemFocus != null) Modifier.focusRequester(firstItemFocus) else Modifier)
+                        val isBottomOfColumn = rowInCol == col.lastIndex
+                        var m = Modifier as Modifier
+                        if (idx == 0 && firstItemFocus != null) m = m.focusRequester(firstItemFocus)
+                        if (isBottomOfColumn && downFocus != null) m = m.then(Modifier.focusProperties { down = downFocus })
+                        SongCell(title2(item), subtitle(item), artUrl(item), onClick = { onClick(idx) }, onLongClick = { onLongClick(idx) }, modifier = m)
                     }
                 }
             }
+        }
         }
         }
     }

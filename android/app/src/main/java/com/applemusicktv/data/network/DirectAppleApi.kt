@@ -263,6 +263,30 @@ interface DirectAppleApi {
         @Query("include") include: String = "catalog",
     ): AppleList<AppleItem<ApplePlaylistAttrs>>
 
+    /** Real Apple Music "Pins" — standalone mirror of `server/src/routes/library.ts` GET /pins.
+     *  Raw JSON (polymorphic song/album/playlist/artist/music-video stubs + an included/resources
+     *  lookup table, same shape the proxy route already parses) — parsed in
+     *  [com.applemusicktv.data.datasource.DirectMusicDataSource.libraryPins]. Absolute @Url: the
+     *  server deliberately hits `amp-api.music.apple.com` (non-edge) for this one, not the
+     *  `amp-api-edge` host this interface otherwise defaults to — matched here for the same
+     *  real result, not this interface's usual base. */
+    @GET
+    suspend fun libraryPins(
+        @Url url: String = "https://amp-api.music.apple.com/v1/me/library/pins",
+        @QueryMap params: Map<String, String> = mapOf(
+            "art[url]" to "f",
+            "fields[artists]" to "artwork",
+            "format[resources]" to "map",
+            "include[library-artists]" to "catalog",
+            "include[library-music-videos]" to "albums,playlists,artists",
+            "include[library-songs]" to "albums,playlists,artists",
+            "l" to "en-US",
+            "limit" to "30",
+            "meta" to "libraryPin",
+            "platform" to "web",
+        ),
+    ): Map<String, Any>
+
     // ── Library writes ──────────────────────────────────────────────────
     // Add a catalog item to the library. Empty body; ids[<type>]=<id> query. Returns 202.
     @POST("v1/me/library")

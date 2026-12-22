@@ -286,6 +286,7 @@ class PlayerViewModel @Inject constructor(
     private val standalonePrefs: com.applemusicktv.data.StandalonePreferences,
     private val playReportingPrefs: com.applemusicktv.data.PlayReportingPreferences,
     private val cachePrefs: com.applemusicktv.data.CachePreferences,
+    private val motionQualityPrefs: com.applemusicktv.data.MotionQualityPreferences,
     val webServer: InAppWebServer,
     private val guestPrefs: com.applemusicktv.data.GuestQueuePreferences,
     val beatAnalyzer: BeatAnalyzer,
@@ -423,6 +424,12 @@ class PlayerViewModel @Inject constructor(
     // instantly (from the N+1 prefetch) instead of blanking to empty and re-fetching — which, in
     // full-screen lyrics, flashed the view back to the player for a beat.
     private val lyricsCache = java.util.concurrent.ConcurrentHashMap<String, List<LyricLine>>()
+    /** N+1 motion-art URL resolve, warmed in [prefetchSong] — the motion fetch itself has a
+     *  cold-start retry loop (below) that costs a real network round-trip before the video even
+     *  starts loading; resolving the URL ahead of time (not the video bytes themselves, those
+     *  stay in MotionCover's own path) removes that round-trip from the critical path on the
+     *  song that's actually about to play. Square/tall pair, same shape [repo.getMotion] returns. */
+    private val motionUrlCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String?, String?>>()
     /** Last fetch's `source` per song: "none" = all 3 sources confirmed-missed; null = failed fetch. */
     private val lyricsSourceCache = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val creditsCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
@@ -509,19 +516,28 @@ class PlayerViewModel @Inject constructor(
     // In-flight native acquires by song id — awaitable so "load highest quality first"
     // can give the file a short window to land before the track starts in AAC.
     private val nativeInFlightDeferreds = mutableMapOf<String, kotlinx.coroutines.Deferred<Boolean>>()
-    // Does this device have an ALAC decoder? Fire TV (MTK) does not: ALAC files end
-    // instantly in ExoPlayer, so ALAC acquires/plays must be gated off there (AAC instead).
+    // Does this device have an ALAC decoder? No Fire TV ships a MediaCodec one, so this used to
+    // be a dead end (the bundled libffmpegJNI.so was AAC-only — FfmpegLibrary.isAvailable()==true
+    // just means the .so loaded, NOT that the alac decoder was compiled into it, which is why a
+    // prior attempt saw ALAC files end instantly). Rebuilt that .so with --enable-decoder=alac
+    // (2026-12-21) — FfmpegLibrary.supportsFormat() is the real check: it calls into the native
+    // lib and asks whether THIS decoder is actually linked, not just whether the library loaded.
     private val alacSupported: Boolean by lazy {
         val mediaCodecAlac = runCatching {
             android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
                 !info.isEncoder && info.supportedTypes.any { it.equals("audio/alac", ignoreCase = true) }
             }
         }.getOrDefault(false)
-        val ffmpeg = runCatching { androidx.media3.decoder.ffmpeg.FfmpegLibrary.isAvailable() }.getOrDefault(false)
-        // NOTE: FFmpeg-available does NOT imply ALAC works here (Fire TV: ENDED instantly
-        // despite isAvailable=true) — the gate stays MediaCodec-only until proven otherwise.
-        webServer.addLog("CODEC", "alacSupported=$mediaCodecAlac (mediacodec) ffmpegAvailable=$ffmpeg")
-        mediaCodecAlac
+        val ffmpegAvailable = runCatching { androidx.media3.decoder.ffmpeg.FfmpegLibrary.isAvailable() }.getOrDefault(false)
+        val ffmpegAlac = runCatching {
+            androidx.media3.decoder.ffmpeg.FfmpegLibrary.supportsFormat(androidx.media3.common.MimeTypes.AUDIO_ALAC)
+        }.getOrDefault(false)
+        val supported = mediaCodecAlac || ffmpegAlac
+        webServer.addLog(
+            "CODEC",
+            "alacSupported=$supported (mediacodec=$mediaCodecAlac ffmpegAvailable=$ffmpegAvailable ffmpegAlacDecoder=$ffmpegAlac)",
+        )
+        supported
     }
     // Enforce the USER's media-cache cap (Dev → Storage, CachePreferences) — the single
     // setting governs clear_*.mp4, standalone_*.m3u8, MV cache AND lossless2/. Called after
@@ -1248,6 +1264,22 @@ class PlayerViewModel @Inject constructor(
                         cfExoErrListener?.let { cfExo.removeListener(it) }; cfExoErrListener = null
                         cfExo.addListener(this)
                         webServer.addLog("CFXO", "snap done cfExo.isPlaying=${cfExo.isPlaying} state=${cfExo.playbackState}")
+                        // The normal fade-complete path reports servedCodec/FMT for the arriving
+                        // track (it already passed STATE_READY on cfExo); this emergency snap path
+                        // swaps the same way but never did, leaving Get Info stuck showing "MUT
+                        // Fallback" for a track that is actually playing genuine Atmos/Lossless.
+                        run {
+                            val f = cfExo.audioFormat
+                            val served = when {
+                                f?.sampleMimeType == "audio/eac3" ||
+                                    f?.sampleMimeType == "audio/eac3-joc" -> if ((f.channelCount ?: 2) >= 6) "Atmos" else "Dolby"
+                                f?.sampleMimeType == "audio/flac" -> if ((f.sampleRate ?: 0) > 48000) "Hi-Res" else "Lossless"
+                                f?.sampleMimeType == "audio/alac" -> if ((f.sampleRate ?: 0) > 48000) "Hi-Res" else "Lossless"
+                                else -> ""
+                            }
+                            if (served.isNotEmpty()) _state.update { it.copy(servedCodec = served) }
+                            mainGain?.referenceTierNow = isReferenceTier(served)
+                        }
                         val sNow = _state.value
                         val nextUp = sNow.userQueue.firstOrNull() ?: sNow.queue.getOrNull(sNow.queueIndex + 1)
                         if (nextUp != null && preloadedForSongId != nextUp.id) {
@@ -1951,6 +1983,10 @@ class PlayerViewModel @Inject constructor(
             // ready fails and never retries, so motion only appeared after skipping away and back.
             // Retry on FAILURE only (a genuine "no motion" is a success with a null url — don't loop).
             if (_state.value.motionArtworkEnabled) launch {
+                motionUrlCache.remove(song.id)?.let { (square, tall) ->
+                    _state.update { it.copy(motionUrl = square, motionUrlTall = tall) }
+                    return@launch
+                }
                 repeat(4) {
                     val res = repo.getMotion(song.id)
                     if (_state.value.currentSong?.id != song.id) return@launch
@@ -2018,6 +2054,10 @@ class PlayerViewModel @Inject constructor(
             }
             if (src != null) player.setMediaSource(src, r.posMs) else player.setMediaItem(buildMediaItem(r.song, uri), r.posMs)
             player.prepare(); player.play()
+            // restoreState never went through playQueueItem's beginReport — a resumed-on-cold-start
+            // song never reported a START at all, so a session that only ever resumed never showed
+            // up in Recently Played even with reporting on and the proxy/direct report path working.
+            beginReport(r.song)
             loadMotion(r.song.id)   // restore path never loaded motion art (LA FINE: static forever)
             awaitingSongStart = null
             val nextSong = _state.value.queue.getOrNull(_state.value.queueIndex + 1)
@@ -2136,6 +2176,14 @@ class PlayerViewModel @Inject constructor(
         // Apply now so lowering the cap frees space immediately, not at the next decrypt.
         com.applemusicktv.util.MediaCacheManager.trim(context, next)
     }
+    // ── Motion artwork quality (Dev → Playback) ────────────────────────────
+    val motionQuality: kotlinx.coroutines.flow.StateFlow<String> = motionQualityPrefs.quality
+    fun stepMotionQuality(dir: Int) {
+        val opts = com.applemusicktv.data.MotionQualityPreferences.OPTIONS
+        val cur = opts.indexOf(motionQualityPrefs.getQuality()).let { if (it < 0) 1 else it }
+        motionQualityPrefs.setQuality(opts[(cur + dir).coerceIn(0, opts.lastIndex)])
+    }
+
     fun setSleepTimer(minutes: Int) { _state.update { it.copy(sleepTimerEndsAt = System.currentTimeMillis() + minutes * 60_000L, sleepAfterSong = false) } }
     fun setSleepAfterSong() { _state.update { it.copy(sleepAfterSong = true, sleepTimerEndsAt = null) } }
     fun cancelSleepTimer() { _state.update { it.copy(sleepTimerEndsAt = null, sleepAfterSong = false) } }
@@ -2305,6 +2353,9 @@ class PlayerViewModel @Inject constructor(
             webServer.addLog("PLR", "playQueueItem idx=$idx out of bounds (size=${q.size}) — stopping")
             return
         }
+        // This song (about to be current) and the one right after it (N+1) are the only native
+        // acquires worth running now — anything else in flight is for a song already skipped past.
+        abortStaleNativeAcquires(setOfNotNull(q[idx].id, q.getOrNull(idx + 1)?.id))
         beatAnalyzer.resetBeat(); mainProc?.resetBeat()
         crossfadeSkipSongId = null
         crossfadeAbortPair = null; crossfadeAbortCount = 0; crossfadeLastAbortMs = 0L
@@ -2800,6 +2851,10 @@ class PlayerViewModel @Inject constructor(
             } else {
                 val why = if (bestDeferred.isCompleted) "highest quality unavailable" else "not ready in ${waitMs}ms"
                 webServer.addLog("HIRODL", "best-first: ${song.title} $why — AAC this play")
+                // Not ready yet (still acquiring in the background) — don't just give up on this
+                // play. Swap AAC -> lossless in place once it lands, instead of staying on AAC for
+                // the rest of the track (what "not ready in Xms" used to mean, permanently).
+                if (!bestDeferred.isCompleted) armPostHocLosslessSwap(song, bestDeferred)
             }
         }
         @Suppress("ConstantConditionIf")
@@ -2851,7 +2906,7 @@ class PlayerViewModel @Inject constructor(
             if (PROBE_INIT_SEGMENT) appleClient.probeInitSegment(wb.hlsText, wb.hlsUrl, bearer, mut)
             @Suppress("ConstantConditionIf")
             if (PROBE_CDM_KEY && wb.keyUri != null) probeCdmKey(wb.adamId, wb.keyUri, bearer, mut)
-            val drmCallback = AppleMusicDrmCallback(wb.adamId, wb.keyUri, bearer, mut)
+            val drmCallback = AppleMusicDrmCallback(wb.adamId, wb.keyUri, bearer, mut, isLibrary = wb.isLibrary)
             val drmManager = DefaultDrmSessionManager.Builder()
                 .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
                 .setMultiSession(false)
@@ -3324,6 +3379,16 @@ class PlayerViewModel @Inject constructor(
                     coil.request.ImageRequest.Builder(context).data(art).build())
             }
         }
+        // Resolve (not download) the upcoming song's motion-art URL now, so when it becomes
+        // current the cold-start retry loop above finds it already cached instead of paying a
+        // fresh network round-trip.
+        if (_state.value.motionArtworkEnabled && !motionUrlCache.containsKey(song.id)) {
+            viewModelScope.launch {
+                runCatching { repo.getMotion(song.id).getOrNull() }.getOrNull()?.let { m ->
+                    motionUrlCache[song.id] = m.square to m.tall
+                }
+            }
+        }
         if (!_state.value.isFullStream) return
         // Music videos are decrypted+played by the video player, not the audio stream route —
         // prefetching one via /api/stream just 404s ("No playable asset"). The video player has
@@ -3390,6 +3455,50 @@ class PlayerViewModel @Inject constructor(
         }
     }.getOrNull()
 
+    /**
+     * Cancels every in-flight native-lossless acquire EXCEPT [keep] (the new current song + its
+     * N+1) — rapid skipping left every skipped-past song's acquire still running (nothing ever
+     * cancelled them), so a burst of 3-4 skips meant 3-4 songs' worth of segment downloads and
+     * decrypt all competing for the same WAN bandwidth and CPU at once, well past the point any
+     * of them still mattered. The just-selected song's own acquire then had to share with all of
+     * that leftover work instead of getting the device to itself — mirrors the existing Widevine/
+     * proxy decrypt path's abortBackgroundJobs, which this (separate, newer) pipeline never had.
+     */
+    private fun abortStaleNativeAcquires(keep: Set<String>) {
+        synchronized(nativeInFlightDeferreds) {
+            val stale = nativeInFlightDeferreds.keys.filter { it !in keep }
+            for (id in stale) {
+                nativeInFlightDeferreds.remove(id)?.cancel()
+                webServer.addLog("HIRODL", "aborted stale native acquire for $id (superseded by newer skip)")
+            }
+        }
+    }
+
+    /**
+     * "Load highest quality first" OFF (or its short 5s grace window expiring) used to mean the
+     * rest of the track just stayed on AAC, even though the lossless acquire kept running in the
+     * background and usually finished seconds later. Swap it in once it lands instead — same song
+     * still playing, same position, one brief rebuffer (ExoPlayer has no truly gapless way to swap
+     * the underlying file mid-playback) instead of the whole rest of the track at a lower quality.
+     */
+    private fun armPostHocLosslessSwap(song: Song, bestDeferred: kotlinx.coroutines.Deferred<Boolean>) {
+        viewModelScope.launch {
+            val ready = runCatching { bestDeferred.await() }.getOrDefault(false)
+            if (!ready) return@launch
+            if (_state.value.currentSong?.id != song.id) return@launch   // moved on already
+            val local = localLosslessFile(song) ?: return@launch
+            val posMs = player.currentPosition
+            val wasPlaying = player.isPlaying || player.playWhenReady
+            val source = DefaultMediaSourceFactory(context)
+                .createMediaSource(buildMediaItem(song, android.net.Uri.fromFile(local).toString()))
+            player.setMediaSource(source, posMs)
+            player.prepare()
+            player.playWhenReady = wasPlaying
+            _state.update { it.copy(standaloneActive = true) }
+            webServer.addLog("STANDALONE", "swapped AAC -> local lossless file ${local.name} for ${song.title} at ${posMs}ms")
+        }
+    }
+
     private fun acquireNativeLosslessDeferred(song: Song): kotlinx.coroutines.Deferred<Boolean>? {
         if (song.isMusicVideo) return null
         val hq = standalonePrefs.requestedQuality() ?: return null
@@ -3408,13 +3517,30 @@ class PlayerViewModel @Inject constructor(
                     val adamId = resolveAcquireId(song)
                     val clean = song.id.replace(Regex("[^A-Za-z0-9._-]"), "_")
                     val target = java.io.File(context.cacheDir, "lossless2/$clean.m4a")
+                    val ownJob = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
                     val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        nativeHiroProvider.hiro.acquire(adamId, hq, target, allowAlac = alacSupported)
+                        nativeHiroProvider.hiro.acquire(adamId, hq, target, allowAlac = alacSupported, isCancelled = { ownJob?.isActive == false })
                     }
-                    webServer.addLog("HIRODL", "native lossless cached ${result.output.name} for ${song.title} q=$hq")
+                    // result.quality is the ACTUAL delivered tier (post-fallback), not the requested
+                    // $hq — a track with no Atmos rendition (e.g. "Machine Love") was logged as
+                    // "q=atmos" here even though it only ever had an ALAC rendition to fall back to.
+                    webServer.addLog("HIRODL", "native lossless cached ${result.output.name} for ${song.title} q=${result.quality}")
                     enforceMediaCacheLimits()
                     synchronized(acquireFailures) { acquireFailures.remove(song.id) }
                     true
+                } catch (e: com.applemusicktv.hiro.MediaError) {
+                    // A stale acquire bailing out on its own abort check (cooperative cancellation,
+                    // not a real failure) — no cooldown, so playing this song again soon re-acquires
+                    // cleanly instead of being stuck on AAC for an hour.
+                    if (e.message?.contains("superseded by newer skip") == true) {
+                        webServer.addLog("HIRODL", "native acquire for ${song.title} stopped early (superseded) — MUT AAC fallback")
+                        false
+                    } else {
+                        webServer.addLog("HIRODL", "native acquire failed for ${song.title}: ${e.message} — MUT AAC fallback")
+                        synchronized(acquireFailures) { acquireFailures[song.id] = System.currentTimeMillis() }
+                        maybeNotifyNativeSessionExpired(e.message)
+                        false
+                    }
                 } catch (e: Exception) {
                     webServer.addLog("HIRODL", "native acquire failed for ${song.title}: ${e.message} — MUT AAC fallback")
                     synchronized(acquireFailures) { acquireFailures[song.id] = System.currentTimeMillis() }

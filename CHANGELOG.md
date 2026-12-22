@@ -34,11 +34,20 @@ All notable user-facing changes, newest first. Versions match the
 - Tapping the already-active account no longer force-restarts the app.
 - Playlist pages: the Play/Shuffle row was painting a flat background over the new colour
   backdrop, blotting it out.
-- Artist page: Left/Right could trigger the same vertical "snap back to the hero" the page does
-  when you leave it going Up/Down, because the last-pressed-direction tracking didn't reset on a
-  horizontal press. Fixed.
+- Artist page scrolling, several layered issues:
+  - Left/Right could trigger the same vertical "snap back to the hero" the page does when you
+    leave it going Up/Down, because the last-pressed-direction tracking didn't reset on a
+    horizontal press.
+  - A focus-search race where the very first Down press after opening the page (from the hero
+    controls) could silently do nothing — only a later press worked, because the flag guarding
+    it flipped on the user's own first keypress instead of once the page actually settled.
+  - The same nested-scrollable "bounces a bit vertically" issue already known from Home's
+    shelves (a horizontal move inside a nested row shouldn't need any vertical scroll, but a
+    stale/rounding delta from the nested coordinate system could still trigger one) — gave the
+    page's scroll spec the same dead-zone tolerance Home/Browse already use for this.
 - Now Playing: the play button no longer visibly "sinks" into place for a beat after returning
-  from idle — the controls' own fade and the block's reflow were on two different timings.
+  from idle — the controls' own fade and the surrounding block's reflow were on two different
+  timings, now synced.
 - Synced lyrics (and the 3-dot wait indicator) no longer micro-jitter once a second during long
   holds or gaps — the smoothed playback clock was re-snapping to the exact server position every
   tick instead of blending it in.
@@ -48,7 +57,66 @@ All notable user-facing changes, newest first. Versions match the
   `StateFlow` read inside Compose UI, which doesn't trigger recomposition on its own, so most
   screens only picked up a new colour after an unrelated recompose (e.g. leaving and re-entering).
   Also fixed `AmTokens.Color.Accent`, used across every v2 screen, which was a frozen literal
-  (ignored the picker entirely).
+  (ignored the picker entirely), and the artist hero's Play/Shuffle/Station buttons, whose
+  focused colour was hardcoded red regardless of the picker.
+- Artist page hero motion video quality — the shared motion-cover player's resolution cap was a
+  square 720×720 bound (tuned for the small Now Playing cover), which rejected a 1280×720 16:9
+  rendition outright and forced a much smaller fallback on the full-bleed hero banner.
+- Now Playing's Get Info "Source" row couldn't tell a real native Lossless/Atmos file apart from
+  an on-device AAC fallback — both showed as the same "on-device" label; now distinguishes
+  "On-device (Lossless/Atmos)" from "On-device (MUT Fallback)".
+- The first song played after restoring state (app cold-start, still paused) paid its full
+  decrypt cost — a failed native-tier acquire attempt plus the AAC fallback decrypt — entirely
+  as a foreground wait once you pressed Play. Every later song hides that same cost behind the
+  *previous* track's playback via prefetch; the restored song had nothing to hide behind. It now
+  starts warming its own decrypt while still paused, before you ever press Play.
+- Fixed `parsePlayTarget` (the `--es play` intent automation surface) silently failing on a bare
+  library song id (`i.xxx`), logged as "unparsed target".
+- Loudness Cap moved from Settings → Audio into the Quality section (next to the Atmos/quality
+  toggles it actually affects), and is now tier-aware — it protects whichever tier you actually
+  requested (Atmos, or Lossless/Hi-Res when Atmos is off), not only Atmos specifically.
+- Account switcher is now a real multi-screen flow (account list → add-account type picker →
+  native/token/computer instructions) instead of one dense scrolling dialog, and auto-switches
+  into a newly-added account once it's signed in instead of leaving you to tap it yourself.
+- Onboarding, the account switcher, and the `:8080` phone page now consistently lead with
+  native sign-in as the recommended option (the only one that unlocks Lossless/Hi-Res/Atmos and
+  needs no typing on the TV), with matching terminology across all three instead of each one
+  using its own jargon for the same three sign-in paths.
+
+### Added
+- **`docs/CONTROLS.md`** — remote/D-pad mapping, game-controller mapping, the `--es play`/
+  `--es cmd` intent-automation surface, and a user-facing troubleshooting FAQ, linked from the
+  README.
+
+### Fixed
+- Account switcher: the "Add account" type-choice screen wasn't grabbing focus when it appeared
+  (Compose doesn't move focus to new content on its own when the previously-focused button
+  leaves composition) — the cursor visibly vanished until you pressed an arrow key. Fixed.
+- Account switcher's MUT screen: renamed back to "MUT token", and added a QR code (+ the same
+  phone-paste flow native sign-in already uses) so a long token can be typed on the phone instead
+  of the TV remote — the label/token fields on the TV stay too, this is in addition to them.
+- **Lyrics credit links were completely dead** — tapping "Made by @…"/"Uploaded by @…" in a
+  Spicy Lyrics credit did nothing at all, even though the hit-testing, trusted-host filtering and
+  avatar loading all worked; no screen ever wired up the piece that actually opens the link. Now
+  shows a confirm dialog, then opens the profile.
+- **Volume Leveling could apply the wrong gain after a quality-tier fallback** — its per-track
+  cache was keyed by song id alone, so a measurement taken while a song played in one format
+  (say, a 6-channel Atmos decode) could get wrongly reused when that same song later played in a
+  genuinely different format (say, a 2-channel AAC fallback). Now also keyed by channel count.
+- **"Quit on exit (Low Power)" didn't do anything** — the toggle and its description existed, but
+  the actual exit action never read it and always just backgrounded the app. Now ends the process
+  when the toggle is on, as advertised.
+- **Seek-bar timestamps could vanish mid-fade** — the row holding the elapsed/remaining time was
+  measured with a shrinking bounding box as the on-screen controls faded, on the assumption the
+  shrink would only ever bite once the row was already invisible. It didn't: the time could
+  disappear while the bar itself was still clearly visible. Fixed by letting only opacity (never
+  layout size) drive the fade, so nothing can be measured away.
+- **Apple-sourced Pins never showed up without the PC proxy running** — the feature was built
+  proxy-only from day one; it now also works fully on-device (standalone).
+- **Lyrics credits could be hidden even when attribution is required** — the Lyrics Credits
+  toggle could suppress the provider/uploader/maker even for a Spicy Lyrics community sync, which
+  Spicy's terms require always showing. The toggle still works for sources that don't carry that
+  requirement; it can no longer hide required attribution.
 
 ## [2.0] — 2026-12-13
 

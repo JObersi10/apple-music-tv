@@ -180,12 +180,13 @@ fun NowPlayingScreen(
             }
         }
         // Asymmetric transition: dropping INTO idle is a slow ~1.6 s eased settle (chrome fades, art
-        // eases into place) so it reads as one deliberate move; coming BACK is a fast ~240 ms punch so
-        // the controls snap to attention the instant you touch the D-pad — no waiting for a fade.
+        // eases into place) so it reads as one deliberate move; coming BACK was a ~240ms near-instant
+        // punch intended to feel responsive, but that read as an abrupt snap rather than a fade-in —
+        // user asked for a visible fade back from idle, so this is now long enough to actually see.
         val idle by animateFloatAsState(
             if (chromeVisible) 0f else 1f,
             animationSpec = if (chromeVisible)
-                tween(240, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                tween(380, easing = androidx.compose.animation.core.FastOutSlowInEasing)
             else
                 tween(1600, easing = androidx.compose.animation.core.FastOutSlowInEasing),
             label = "idle",
@@ -570,7 +571,8 @@ fun NowPlayingScreen(
                         // SurfaceView and static artwork at identical layout bounds; a separate
                         // 1% view/graphics transform left thin black strips on the right and bottom
                         // on Fire TV even though both were nominally scaled by the same factor.
-                        MotionCover(url = motion, idle = 0f, targetSizePx = 0f, fixedBufferDp = npCoverIdleSz, cornerRadius = if (state.artworkRounded) 18.dp else 0.dp, modifier = Modifier.align(Alignment.Center).size(coverSz))
+                        val mq = com.applemusicktv.data.MotionQualityPreferences.pxFor(LocalContext.current)
+                        MotionCover(url = motion, idle = 0f, targetSizePx = 0f, fixedBufferDp = npCoverIdleSz, cornerRadius = if (state.artworkRounded) 18.dp else 0.dp, maxVideoWidth = mq.width, maxVideoHeight = mq.height, maxVideoBitrate = mq.bitrate, modifier = Modifier.align(Alignment.Center).size(coverSz))
                     }
                 }
                 // Apple Music Sing intensity: VERTICAL slider immediately right of the cover
@@ -794,23 +796,18 @@ fun NowPlayingScreen(
 
                 // Column, not Box: PlayerProgressBar emits the bar AND a time row, which a Box would
                 // overlap (the elapsed/duration text clipped over the bar).
-                // Collapses height with chromeAlpha (same reason/pattern as the transport row above)
-                // so idle reclaims the bar's space and the block centres lower. A nested, UNclipped
-                // inner layer was tried here (to stop the duration row disappearing mid-fade) but that
-                // let the full-size content draw past the shrunk outer bounds and visibly overlap/jump
-                // against the badge below during the chrome-IN transition ("jumps up and then does the
-                // transition"). Single node again, matching the transport row's proven pattern — but
-                // the shrink curve is biased (pow 0.15, not linear) so the reported height stays near
-                // its full size through most of the fade and only collapses right at the tail end,
-                // where chromeAlpha (driving the SAME node's alpha) is already low enough that the
-                // duration row clipping there isn't visible.
+                // PREVIOUSLY also shrank this node's reported layout height toward 0 as chromeAlpha
+                // dropped (biased pow(0.15) curve), on the assumption the shrink would only bite once
+                // alpha was already near-zero and therefore invisible. Confirmed on-device (user
+                // screenshot + repro) that this was wrong: the duration-row text clipped out well
+                // before the bar's own opacity dropped noticeably, mid-fade, not just at the tail end.
+                // Report the FULL height unconditionally now — alpha + translationY alone do the fade,
+                // so nothing this node draws can ever be measured out of existence. Trade-off: the
+                // "idle reclaims the bar's space, block re-centres lower" motion this shrink drove is
+                // gone for this node specifically; a correctness bug (content vanishing) outranks that
+                // cosmetic reclaim.
                 Column(
                     Modifier
-                        .layout { measurable, constraints ->
-                            val p = measurable.measure(constraints)
-                            val h = (p.height * chromeAlpha.coerceIn(0f, 1f).pow(0.15f)).toInt().coerceAtLeast(0)
-                            layout(p.width, h) { p.place(0, 0) }
-                        }
                         // Fade + slide DOWN as the chrome hides (was collapsing upward, which read as
                         // "fading up"). translationY is a draw transform so it won't clip at the edges.
                         .graphicsLayer { alpha = chromeAlpha; translationY = (1f - chromeAlpha) * 20.dp.toPx() },
@@ -884,6 +881,12 @@ fun NowPlayingScreen(
                 var shownOrigin by remember { mutableStateOf(state.lyricsOrigin) }
                 var shownMaker by remember { mutableStateOf(state.lyricsMaker) }
                 var shownUploader by remember { mutableStateOf(state.lyricsUploader) }
+                // Spicy Lyrics' Terms of Service (Attribution) make displaying the provider a
+                // binding condition of using their API — "It cannot be absent" — and for a
+                // community sync, the uploader/maker must additionally be linked. Track which
+                // source actually answered so the credits-off toggle below can never suppress
+                // THIS, even though it's free to hide it for sources that don't require it.
+                var shownActualSource by remember { mutableStateOf(state.lyricsActualSource) }
                 var shownTranslation by remember { mutableStateOf(state.lyricsTranslation) }
                 var shownTranslationBg by remember { mutableStateOf(state.lyricsTranslationBg) }
                 // Freeze the OLD lyrics' time while transitioning: once the song flips, progressMs resets
@@ -926,7 +929,7 @@ fun NowPlayingScreen(
                     lyricFade.snapTo(0f)
                     shownSongId = state.currentSong?.id
                     shownLyr = emptyList(); shownTranslation = emptyList(); shownTranslationBg = emptyList()
-                    shownCredits = emptyList(); shownOrigin = null; shownMaker = null; shownUploader = null
+                    shownCredits = emptyList(); shownOrigin = null; shownMaker = null; shownUploader = null; shownActualSource = ""
                     // Hold the panel BLANK for ~0.5s before bringing the new lyrics in. The new track is
                     // still settling (position snapping to 0, first lines not yet "active") right after a
                     // skip, so showing lyrics immediately looked like a hang. The deliberate blank beat
@@ -941,6 +944,7 @@ fun NowPlayingScreen(
                         shownLyr = state.lyrics; shownCredits = state.lyricsCredits
                         shownOrigin = state.lyricsOrigin; shownMaker = state.lyricsMaker
                         shownUploader = state.lyricsUploader; shownTranslation = state.lyricsTranslation; shownTranslationBg = state.lyricsTranslationBg
+                        shownActualSource = state.lyricsActualSource
                         lyricFade.animateTo(1f, tween(320))
                     }
                 }
@@ -956,6 +960,7 @@ fun NowPlayingScreen(
                         shownLyr = state.lyrics; shownCredits = state.lyricsCredits
                         shownOrigin = state.lyricsOrigin; shownMaker = state.lyricsMaker
                         shownUploader = state.lyricsUploader; shownTranslation = state.lyricsTranslation; shownTranslationBg = state.lyricsTranslationBg
+                        shownActualSource = state.lyricsActualSource
                         if (lyricFade.value < 1f) lyricFade.animateTo(1f, tween(450))
                     }
                 }
@@ -966,6 +971,7 @@ fun NowPlayingScreen(
                     if (state.currentSong?.id == shownSongId) {
                         shownCredits = state.lyricsCredits; shownOrigin = state.lyricsOrigin
                         shownMaker = state.lyricsMaker; shownUploader = state.lyricsUploader
+                        shownActualSource = state.lyricsActualSource
                     }
                 }
                 // Translation lands ~1s AFTER the lyrics (its own async update that doesn't touch
@@ -996,18 +1002,25 @@ fun NowPlayingScreen(
                     } else if (shownLyr.isNotEmpty()) {
                         Box(Modifier.fillMaxSize().graphicsLayer { alpha = lyricFade.value }) {
             val creditsOn = state.showLyricsCredits
+            // Spicy Lyrics' ToS make the provider line (and, for a community sync, the
+            // uploader/maker links) a BINDING condition of using their API — "it cannot be
+            // absent" — so the credits-off toggle must never suppress it when Spicy is who
+            // actually answered for what's on screen right now, even though the toggle is free
+            // to hide this for sources (Apple native, lrclib) that carry no such requirement.
+            val spicyRequiresCredits = shownActualSource == "spicy"
+            val showCredits = creditsOn || spicyRequiresCredits
                             SpicyLyricsPanel(
                                 lyrics = shownLyr,
-                                credits = if (creditsOn) shownCredits else emptyList(),
+                                credits = if (showCredits) shownCredits else emptyList(),
                                 progressState = lyricProgress,
                                 offsetMs = state.avLyricsMs,
                                 onSeek = { ms -> playerVm.seekToMs(ms) },
                                 fontScale = state.lyricsScale,
                                 isPlaying = state.isPlaying,
                                 richMotion = !state.lowPowerMode && !state.reduceMotion,
-                                origin = if (creditsOn) shownOrigin else null,
-                                maker = if (creditsOn) shownMaker else null,
-                                uploader = if (creditsOn) shownUploader else null,
+                                origin = if (showCredits) shownOrigin else null,
+                                maker = if (showCredits) shownMaker else null,
+                                uploader = if (showCredits) shownUploader else null,
                                 dpadFocus = lyricsFocus,
                                 escapeFocus = playFocus,
                                 romanize = state.lyricsRomanize,
@@ -1488,8 +1501,11 @@ private fun PlayerProgressBar(
     // 4->6dp jump) gives the same tactile "lift" the play button has.
     val barHeight by androidx.compose.animation.core.animateDpAsState(
         targetValue = if (seekBarFocused) 7.dp else 4.dp,
+        // dampingRatio 0.5 (underdamped) overshot past 7dp every focus, then settled back — the
+        // "bounce" complaint, which at the rounded-corner clip read as a jarring glitch rather than
+        // a lift. Critically damped (1f): same spring feel, no overshoot past the target height.
         animationSpec = androidx.compose.animation.core.spring(
-            dampingRatio = 0.5f,
+            dampingRatio = 1f,
             stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
         ),
         label = "seekBarPop",
@@ -1544,7 +1560,7 @@ private fun PlayerProgressBar(
 /** Looping, muted motion album-art video layered over the static cover. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f, fixedBufferDp: Dp = 0.dp, onTop: Boolean = false, cornerRadius: Dp = 0.dp, onReady: () -> Unit = {}, modifier: Modifier = Modifier) {
+internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f, fixedBufferDp: Dp = 0.dp, onTop: Boolean = false, cornerRadius: Dp = 0.dp, maxVideoWidth: Int = 720, maxVideoHeight: Int = 720, maxVideoBitrate: Int = 2_500_000, onReady: () -> Unit = {}, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val radiusPx = with(density) { cornerRadius.toPx() }
@@ -1569,9 +1585,12 @@ internal fun MotionCover(url: String, idle: Float = 0f, targetSizePx: Float = 0f
         // handled by fading it out as idle rises; the static cover does the breathing. Proven path.)
         val selector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
-                .setMaxVideoSize(720, 720)
-                .setMaxVideoBitrate(2_500_000)
+                .setMaxVideoSize(maxVideoWidth, maxVideoHeight)
+                .setMaxVideoBitrate(maxVideoBitrate)
                 .setMaxVideoFrameRate(30)
+                // These loops are already muted (volume=0f below) — skip decoding the audio
+                // track entirely rather than just silencing it, one less renderer running.
+                .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO, true)
                 .build()
         }
         androidx.media3.exoplayer.ExoPlayer.Builder(context).setTrackSelector(selector)
@@ -3494,7 +3513,14 @@ internal fun GetInfoDialog(
                 // honest "Resolving…" during that window instead of guessing.
                 GetInfoRow("Source", when {
                     npState.isLoading -> "Resolving…"
-                    standalone -> "On-device (direct)"
+                    // standaloneActive alone doesn't mean native lossless/Atmos — a failed
+                    // native acquire falls back to on-device Widevine/MUT AAC decrypt, which
+                    // is ALSO "standalone". servedCodec is only ever non-empty for a real
+                    // lossless/Atmos audio track (set from the same eac3/eac3-joc/flac/alac
+                    // format check that drives the quality badge), so it's the actual signal
+                    // for which of the two this track landed on.
+                    standalone && npState.servedCodec.isNotEmpty() -> "On-device (Lossless/Atmos)"
+                    standalone -> "On-device (MUT Fallback)"
                     else -> "Server (proxy)"
                 })
                 GetInfoRow("Codec", codec)

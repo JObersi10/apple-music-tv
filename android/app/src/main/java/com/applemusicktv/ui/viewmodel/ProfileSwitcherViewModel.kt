@@ -29,6 +29,9 @@ data class ProfileSwitcherState(
     val loginOutput: String = "",
     /** TV's own :8080 user page, native-login section (device sign-in no longer needs the PC proxy). */
     val tvSigninUrl: String = "",
+    /** TV's own :8080 add-a-named-MUT-profile page — scan to paste a long token from the phone
+     *  instead of typing it on the TV remote. */
+    val mutAddUrl: String = "",
     val nativeSignedIn: Boolean = false,
     val nativeEmail: String = "",
 )
@@ -49,6 +52,7 @@ class ProfileSwitcherViewModel @Inject constructor(
             activeId = profilePrefs.activeId.value,
             serverBaseUrl = serverPrefs.effectiveBaseUrl(),
             tvSigninUrl = webServer.serverUrl().trimEnd('/') + "/signin#native",
+            mutAddUrl = webServer.serverUrl().trimEnd('/') + "/add-mut",
             nativeSignedIn = webServer.nativeLoginState.value.signedIn,
         ),
     )
@@ -81,6 +85,8 @@ class ProfileSwitcherViewModel @Inject constructor(
             // in case DHCP changed it while the dialog is open.
             val url = webServer.serverUrl().trimEnd('/') + "/signin#native"
             if (url != _state.value.tvSigninUrl) _state.update { it.copy(tvSigninUrl = url) }
+            val addMutUrl = webServer.serverUrl().trimEnd('/') + "/add-mut"
+            if (addMutUrl != _state.value.mutAddUrl) _state.update { it.copy(mutAddUrl = addMutUrl) }
             runCatching { repo.refreshProfiles() }.onSuccess {
                 _state.update {
                     it.copy(

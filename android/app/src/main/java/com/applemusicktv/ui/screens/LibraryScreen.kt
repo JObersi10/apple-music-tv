@@ -88,6 +88,7 @@ fun LibraryScreen(
                                 onAlbumClick = onAlbumClick,
                                 onPlaylistClick = onPlaylistClick,
                                 onArtistClick = onArtistClick,
+                                isLocalPin = { type, id -> vm.isLocalPin(type, id) },
                                 onUnpin = { p ->
                                     // Apple-sourced pins (real account pins, no confirmed write
                                     // endpoint) aren't in the local store at all — toggling one
@@ -618,6 +619,7 @@ private fun PinsSection(
     onAlbumClick: (String) -> Unit,
     onPlaylistClick: (id: String, name: String, artworkUrl: String?) -> Unit,
     onArtistClick: (String) -> Unit,
+    isLocalPin: (type: String, id: String) -> Boolean = { _, _ -> false },
     onUnpin: (com.applemusicktv.data.PinItem) -> Unit,
 ) {
     if (pins.isEmpty()) {
@@ -683,6 +685,24 @@ private fun PinsSection(
                         } else {
                             Box(Modifier.fillMaxSize(), Alignment.Center) {
                                 com.applemusicktv.ui.components.Icon(com.applemusicktv.ui.components.Glyph.MUSIC_NOTE, size = 32.dp, color = Color(0xFF444444))
+                            }
+                        }
+                        // Marks items WE pinned here (PinsPreferences), as opposed to a real
+                        // Apple Music account pin mirrored in read-only — same shelf, different
+                        // origin, otherwise indistinguishable.
+                        if (isLocalPin(pin.type, pin.id)) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(22.dp)
+                                    .clip(androidx.compose.foundation.shape.CircleShape)
+                                    .background(Color(0xCC000000)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                com.applemusicktv.ui.components.Icon(
+                                    com.applemusicktv.ui.components.Glyph.PIN, size = 13.dp, color = Color.White,
+                                )
                             }
                         }
                     }

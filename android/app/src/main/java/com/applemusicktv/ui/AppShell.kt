@@ -615,10 +615,17 @@ fun AppShell(modifier: Modifier = Modifier) {
                                 // Also stop a music video — it runs on its own player, so stopPlayback
                                 // (audio only) left its audio going after Exit.
                                 playerVm.clearVideoRequest(); mvVm.close()
-                                // If there's no activity to background (or the task is
-                                // already at the root), fall back to finish() so the
-                                // popup never just sits there doing nothing.
-                                if (activity?.moveTaskToBack(true) != true) activity?.finish()
+                                // "Quit on exit (Low Power)" existed as a toggle + Dev Menu copy
+                                // describing exactly this choice, but this was the only real exit
+                                // path and it never read the setting — always backgrounded,
+                                // regardless of what the toggle said. If there's no activity to
+                                // background (or the task is already at the root), finish() is the
+                                // existing fallback either way so the popup never just sits there.
+                                if (playerVm.isQuitOnExit()) {
+                                    activity?.finish()
+                                } else if (activity?.moveTaskToBack(true) != true) {
+                                    activity?.finish()
+                                }
                             },
                             shape = RoundedCornerShape(10.dp),
                             containerColor = Color(0xFFB22222),

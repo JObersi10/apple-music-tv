@@ -183,7 +183,10 @@ fun PlaylistDetailScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                state.motionUrl?.let { MotionCover(url = it, modifier = Modifier.fillMaxSize()) }
+                state.motionUrl?.let {
+                    val mq = com.applemusicktv.data.MotionQualityPreferences.pxFor(androidx.compose.ui.platform.LocalContext.current)
+                    MotionCover(url = it, maxVideoWidth = mq.width, maxVideoHeight = mq.height, maxVideoBitrate = mq.bitrate, modifier = Modifier.fillMaxSize())
+                }
             }
             Spacer(Modifier.height(20.dp))
             Text(playlistName, fontSize = 20.sp, color = Color.White, fontWeight = FontWeight.Bold,

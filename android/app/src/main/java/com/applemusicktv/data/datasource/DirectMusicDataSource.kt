@@ -312,6 +312,49 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
         LibraryPlaylistsResponse(playlists = page.data.map { it.toPlaylistDto() })
     }
 
+    /** Real Apple Music "Pins" — standalone mirror of `server/src/routes/library.ts` GET /pins
+     *  (previously proxy-only: standalone users never saw Apple-sourced pins at all, only local
+     *  ones). Same defensive included[]/resources-map handling as the server route — a stub's
+     *  real object can live in either shape depending on the exact amp-api build that answers. */
+    suspend fun libraryPins(): Result<List<com.applemusicktv.data.PinItem>> = runCatching {
+        @Suppress("UNCHECKED_CAST")
+        val body = api.libraryPins()
+        val stubs = (body["data"] as? List<Map<String, Any>>) ?: emptyList()
+        val byId = mutableMapOf<String, Map<String, Any>>()
+        fun index(r: Any?) {
+            val m = r as? Map<String, Any> ?: return
+            val id = m["id"] as? String ?: return
+            val type = m["type"] as? String ?: return
+            byId["$type:$id"] = m
+        }
+        (body["included"] as? List<Any>)?.forEach(::index)
+        (body["resources"] as? Map<String, Any>)?.values?.forEach { byType ->
+            (byType as? Map<String, Any>)?.forEach { (id, r) ->
+                val m = r as? Map<String, Any> ?: return@forEach
+                index(m + mapOf("id" to (m["id"] ?: id), "type" to (m["type"] ?: "")))
+            }
+        }
+        stubs.mapNotNull { stub ->
+            val type = stub["type"] as? String ?: return@mapNotNull null
+            val id = stub["id"] as? String ?: return@mapNotNull null
+            val resolved = byId["$type:$id"] ?: stub
+            val attrs = resolved["attributes"] as? Map<String, Any>
+            if (attrs == null && resolved["relationships"] == null) return@mapNotNull null
+            val resolvedType = resolved["type"] as? String ?: type
+            val name = attrs?.get("name") as? String ?: return@mapNotNull null
+            val artworkUrl = (attrs["artwork"] as? Map<String, Any>)?.get("url") as? String
+            val (kind, subtitle) = when (resolvedType) {
+                "library-songs"        -> "song" to (attrs["artistName"] as? String).orEmpty()
+                "library-albums"       -> "album" to (attrs["artistName"] as? String).orEmpty()
+                "library-playlists"    -> "playlist" to (attrs["curatorName"] as? String).orEmpty()
+                "library-artists"      -> "artist" to ""
+                "library-music-videos" -> "song" to (attrs["artistName"] as? String).orEmpty()
+                else -> return@mapNotNull null
+            }
+            com.applemusicktv.data.PinItem(type = kind, id = id, title = name, subtitle = subtitle, artworkUrl = artworkUrl)
+        }
+    }
+
     suspend fun recommendations(): Result<List<Pair<String, List<AlbumDto>>>> = runCatching {
         val recs = api.recommendations()
         val sections = mutableListOf<Pair<String, List<AlbumDto>>>()

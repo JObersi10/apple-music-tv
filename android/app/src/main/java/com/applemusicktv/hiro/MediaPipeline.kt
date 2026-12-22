@@ -82,6 +82,11 @@ object MediaPipeline {
          *  required. */
         prefetched: Map<Int, ByteArray> = emptyMap(),
         log: (String) -> Unit = {},
+        /** Checked before starting each window — a stale acquire (song skipped past) bails out
+         *  here instead of running every remaining window to completion regardless, which is
+         *  what `Deferred.cancel()` alone did: it stopped the CALLER from using the result, but
+         *  this `runBlocking` loop has no link to that Job and kept fetching/decrypting anyway. */
+        isCancelled: () -> Boolean = { false },
     ): File {
         if (!overwrite && outPath.exists()) {
             throw MediaError(
@@ -109,6 +114,10 @@ object MediaPipeline {
                 val windowSize = 8
                 var windowStart = 0
                 while (windowStart < parts.size) {
+                    if (isCancelled()) {
+                        log("download aborted at segment $windowStart/${parts.size} (superseded)")
+                        throw MediaError("acquire cancelled (superseded by newer skip)", mapOf("at" to "$windowStart/${parts.size}"))
+                    }
                     val window = parts.subList(windowStart, minOf(windowStart + windowSize, parts.size))
                     val plains = runBlocking {
                         val sema = Semaphore(4)
