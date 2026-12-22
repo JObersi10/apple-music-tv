@@ -191,6 +191,15 @@ fun NowPlayingScreen(
                 tween(1600, easing = androidx.compose.animation.core.FastOutSlowInEasing),
             label = "idle",
         )
+        // This screen's steady-state draw (lyrics Canvas renderer + Lava Lamp + DynamicBackground)
+        // already measures ~15-20fps on this device (gfxinfo: 98.87% janky, many 150-1800ms
+        // stalls) — fine when nothing else is moving, but during the idle<->active transition it
+        // means the chrome/cover animation above only gets 2-3 real frames instead of ~20-90,
+        // which LOOKS like a single jarring jump rather than a slide (confirmed via two
+        // screenshots one frame apart showing a large single-step size change). Dropping the
+        // lyrics renderer's richMotion (glow/blur) for just this transition window gives the
+        // chrome animation a clean frame budget without touching the steady-state renderer at all.
+        val isIdleTransitioning = idle > 0.001f && idle < 0.999f
         // Cover grow is DECOUPLED from idle: idle's asymmetric spec (240ms back-in vs 1600ms
         // into idle, tuned for the chrome snap) made the artwork shrink ~7x faster than it
         // grew. coverGrow eases symmetrically (800ms both ways); MotionCover receives this
@@ -207,22 +216,16 @@ fun NowPlayingScreen(
             label = "coverGrow",
         )
         val chromeAlpha = 1f - idle
-        // The top spacer below (which positions the whole cover+title+transport block) was driven
-        // by coverGrow's SYMMETRIC 1000ms spec in both directions. Exiting idle, chromeAlpha/idle
-        // already snap the transport row back to full opacity/height in 240ms, so the controls
-        // looked fully "there" while the block was still sliding down into its final resting spot
-        // for up to another ~760ms — "the play button goes way too low in transitioning". Give the
-        // spacer its OWN asymmetric spec: fast exit matching chromeAlpha's snap, but keep the SAME
-        // slow entry coverGrow already uses (not idle's 1600ms) so the cover-size/position sync
-        // that was tuned to fix the earlier "motion overlay lagged the zoom-out" bug is untouched.
-        val topSpacerWeight by animateFloatAsState(
-            if (chromeVisible) 0f else 1f,
-            animationSpec = if (chromeVisible)
-                tween(240, easing = androidx.compose.animation.core.FastOutSlowInEasing)
-            else
-                tween(1000, easing = androidx.compose.animation.core.CubicBezierEasing(0.45f, 0f, 0.55f, 1f)),
-            label = "topSpacerWeight",
-        )
+        // This USED to be its own animateFloatAsState ("topSpacerWeight"), hand-tuned to always
+        // match idle's own spec exactly, because this spacer positions the SAME block idle's alpha
+        // fades — two independent animations standing in for one value. Every time idle's spec was
+        // retuned (e.g. lengthening its return-from-idle duration for a visible fade), this one had
+        // to be remembered and retuned to match, and twice it wasn't, which is exactly what read as
+        // "the controls and the layout clipping with each other" / "animations all over the place".
+        // There is no good reason for these to ever differ — it's the SAME transition, so it is now
+        // the SAME value. If the spacer's travel ever needs a different number from idle's alpha,
+        // give `idle` an explicit two-value animation (Animatable<Offset> or similar) that drives
+        // both outputs from one driver, not a second independent animateFloatAsState tuned by hand.
         val backgroundMode = if (screensaverOn && !state.screensaverKeepBackground)
             NowPlayingBackground.BLACK else state.nowPlayingBackground
         DynamicBackground(artworkUrlTemplate = song?.artworkUrl, songKey = song?.id ?: "", appleBgColor = song?.artworkBgColor, beatAnalyzer = playerVm.beatAnalyzer, beatMultiplier = state.beatIntensity, mode = backgroundMode, playing = state.isPlaying, orbSpeed = state.orbSpeed, reduceMotion = state.reduceMotion, lowPower = state.lowPowerMode)
@@ -468,7 +471,7 @@ fun NowPlayingScreen(
                 // controls to the extreme bottom (that over-spread it). On idle the top weight eases down
                 // (3.4→2.1) so the art+title ride a bit HIGHER in screensaver mode — a pure layout move
                 // (no graphicsLayer translate), so the motion cover stays locked to the static cover.
-                Spacer(Modifier.weight(androidx.compose.ui.util.lerp(4.1f, 1.8f, topSpacerWeight)))
+                Spacer(Modifier.weight(androidx.compose.ui.util.lerp(4.1f, 1.8f, idle)))
                 // Live radio: broadcast-style LIVE badge ABOVE the album art.
                 if (state.isLiveRadio) {
                     Row(
@@ -1017,7 +1020,7 @@ fun NowPlayingScreen(
                                 onSeek = { ms -> playerVm.seekToMs(ms) },
                                 fontScale = state.lyricsScale,
                                 isPlaying = state.isPlaying,
-                                richMotion = !state.lowPowerMode && !state.reduceMotion,
+                                richMotion = !state.lowPowerMode && !state.reduceMotion && !isIdleTransitioning,
                                 origin = if (showCredits) shownOrigin else null,
                                 maker = if (showCredits) shownMaker else null,
                                 uploader = if (showCredits) shownUploader else null,

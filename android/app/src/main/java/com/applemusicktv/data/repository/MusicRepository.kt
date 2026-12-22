@@ -331,6 +331,16 @@ class MusicRepository @Inject constructor(
     private fun CategorySectionDto.toGroup() =
         CategoryGroup(title, items.map { Curator(it.id, it.name, it.kind, it.isApple, it.artworkUrl) })
 
+    /** Search screen's "Browse Categories" grid — a distinct hand-curated Apple feed
+     *  (recommendations?name=search-landing), not the Genres/Moods/Decades rooms above. */
+    suspend fun getSearchLandingCategories(): Result<List<CategoryGroup>> =
+        if (!useProxy) runCatching { direct.getSearchLandingCategories().map { it.toGroup() } }
+        else runCatching {
+            api.getSearchLandingCategories().sections.map { s ->
+                CategoryGroup(s.title, s.items.map { Curator(it.id, it.name, it.kind, it.isApple, it.artworkUrl) })
+            }
+        }
+
     suspend fun getGenres() =
         if (!useProxy) direct.genres().map { g -> g.filter { it.name.isNotEmpty() && it.id != "34" } }
         else runCatching { api.getGenres().genres }

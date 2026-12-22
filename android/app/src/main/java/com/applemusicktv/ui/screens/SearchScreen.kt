@@ -419,26 +419,34 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
                                 }
                             }
                         }
-                        // Genre / mood / decade tiles — Apple's "Browse by Genre" grid.
-                        state.categories.forEach { group ->
+                        // "Browse Categories" — mirrors the official Apple Music TV app's Search
+                        // screen exactly: one flat 4-wide grid of ALL category/curator tiles
+                        // (Apple Music Pop, Hits, Hip-Hop, Country, R&B, Latin, ...), not separate
+                        // per-group rows (Genres/Moods/Decades) under their own headings. The
+                        // underlying groups (state.categories) are unchanged — just flattened here.
+                        val allCategoryItems = state.categories.flatMap { it.items }
+                        if (allCategoryItems.isNotEmpty()) {
                             item {
-                                Text(group.title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(bottom = 10.dp))
-                                // vertical contentPadding so the focused tile's border/glow isn't
-                                // sliced at the row's top/bottom edge.
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)) {
-                                    items(group.items, key = { it.id }) { cur ->
-                                        CategoryTile(cur.name, cur.artworkUrl) { onCuratorClick(cur.id, cur.kind) }
+                                Text("Browse Categories", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(bottom = 10.dp))
+                            }
+                            items(allCategoryItems.chunked(4), key = { row -> row.joinToString("-") { it.id } }) { rowItems ->
+                                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                    rowItems.forEach { cur ->
+                                        CategoryTile(cur.name, cur.artworkUrl, modifier = Modifier.weight(1f).height(110.dp)) { onCuratorClick(cur.id, cur.kind) }
                                     }
+                                    // Pad a short last row so its tiles don't stretch wider than the rest.
+                                    repeat(4 - rowItems.size) { Spacer(Modifier.weight(1f)) }
                                 }
                             }
                         }
                         // "More to Explore" — the editorial link list from apple.com's Browse footer.
-                        // Each opens an editorial room via the "room" curator kind.
+                        // Moods & Activities and Decades are a DIFFERENT dataset from the
+                        // "Browse Categories" grid above (that one is Apple's curated flagship
+                        // genre curators only) — only Browse by Genre overlaps it, and even that
+                        // not fully (the full A-Z Genres room has far more than the curated grid).
                         item {
                             Text("More to Explore", fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
                                 color = Color.White, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
-                            // Triple(label, id, kind): rooms open editorial rooms, grouping opens a
-                            // catalog grouping (Music Videos), apple-curator opens a curator page.
                             val links = listOf(
                                 Triple("Music Videos", "34", "grouping"),
                                 Triple("Behind the Songs", "1554941247", "apple-curator"),
@@ -533,13 +541,13 @@ private fun CuratorCard(cur: Curator, size: Int = 130, onClick: () -> Unit) {
 /** Colourful category tile (genre/mood/decade) — editorial art with label on a scrim. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun CategoryTile(name: String, artworkUrl: String?, onClick: () -> Unit) {
+private fun CategoryTile(name: String, artworkUrl: String?, modifier: Modifier = Modifier.width(180.dp).height(110.dp), onClick: () -> Unit) {
     com.applemusicktv.ui.components.AmClickBox(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
         containerColor = Color(0xFF1C1C1E), focusedColor = Color(0xFF1C1C1E),
         focusedScale = 1.06f,
-        modifier = Modifier.width(180.dp).height(110.dp),
+        modifier = modifier,
     ) {
         Box(Modifier.fillMaxSize()) {
             if (artworkUrl != null) AsyncImage(

@@ -16,6 +16,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -112,6 +116,33 @@ fun TopNavBar(
             // blur on SDK-30, so the low opacity + the white top sheen below carry the glass look).
             colors = SurfaceDefaults.colors(containerColor = Color(0xA61C1C1E)),
         ) {
+            // One floating pill that TRAVELS between tabs (measured position+width, animated with
+            // an overshoot easing) instead of each tab crossfading its own background in place —
+            // matches the reference motion model: the indicator slides and resizes to the newly
+            // selected tab rather than each tab fading independently.
+            val tabRects = remember { mutableStateMapOf<TopNavTab, androidx.compose.ui.geometry.Rect>() }
+            val selectedRect = tabRects[selected]
+            val pillX by animateFloatAsState(
+                selectedRect?.left ?: 0f,
+                animationSpec = tween(390, easing = CubicBezierEasing(0.22f, 1.18f, 0.36f, 1f)),
+                label = "pillX",
+            )
+            val pillWidth by animateFloatAsState(
+                selectedRect?.width ?: 0f,
+                animationSpec = tween(390, easing = CubicBezierEasing(0.22f, 1.18f, 0.36f, 1f)),
+                label = "pillWidth",
+            )
+            Box {
+                if (selectedRect != null) {
+                    Box(
+                        Modifier
+                            .offset { IntOffset(pillX.toInt(), 0) }
+                            .width(with(LocalDensity.current) { pillWidth.toDp() })
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White),
+                    )
+                }
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
@@ -123,17 +154,20 @@ fun TopNavBar(
             ) {
                 tabs.forEach { tab ->
                     val isSelected = tab == selected
-                    val bgColor by animateColorAsState(
-                        if (isSelected) Color.White else Color.Transparent, tween(180))
+                    // The floating pill above now carries the white background — this tab's own
+                    // background is only the focus-ring grey (when focused but not the pill target).
                     val textColor by animateColorAsState(
                         if (isSelected) Color.Black else Color(0xFF9A9A9A), tween(180))
 
                     // Foundation clickable (not a tv Surface) so a TOUCH TAP selects the tab as well
                     // as a D-pad press; it stays focusable, so remote nav + npTabFocus still work.
                     var tabFocused by remember { mutableStateOf(false) }
-                    val tabBg = if (tabFocused) (if (isSelected) Color.White else Color(0xFF2C2C2E)) else bgColor
+                    val tabBg = if (tabFocused && !isSelected) Color(0xFF2C2C2E) else Color.Transparent
                     Box(
                         modifier = (if (tab == TopNavTab.NowPlaying) Modifier.focusRequester(npTabFocus) else Modifier)
+                            .onGloballyPositioned { coords ->
+                                tabRects[tab] = coords.boundsInParent()
+                            }
                             .onFocusChanged { tabFocused = it.isFocused }
                             .clip(RoundedCornerShape(50))
                             .background(tabBg)
@@ -192,6 +226,7 @@ fun TopNavBar(
                         }
                     }
                 }
+            }
             }
         }
     }

@@ -178,7 +178,13 @@ fun ArtistDetailScreenV2(
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     jumpToTopSongs = {
         scope.launch {
-            listState.animateScrollToItem(1, 0)   // forces Top Songs (item 1) to compose
+            // Top Songs (item 1) sits entirely below the fold behind the full-viewport hero, so
+            // this is its FIRST composition — many SongCell images composing+requesting all at
+            // once. Animating this scroll meant that burst of composition work competed with the
+            // scroll's own animation frames, which is what "chops heavily" (only going down, since
+            // going back up the row is already composed — nothing left to compose). A plain
+            // instant jump has no animation frames to drop in the first place.
+            listState.scrollToItem(1, 0)
             withFrameNanos {}                      // let that layout pass land
             runCatching { topSongsFirstFocus.requestFocus() }
         }

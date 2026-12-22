@@ -454,6 +454,11 @@ interface ProxyApi {
     @GET("api/browse/categories")
     suspend fun getCategories(): CategoriesResponse
 
+    /** The Search screen's "Browse Categories" grid — a different, hand-curated Apple feed
+     *  (recommendations?name=search-landing), not the Genres/Moods/Decades rooms above. */
+    @GET("api/browse/search-landing")
+    suspend fun getSearchLandingCategories(): CategoriesResponse
+
     @GET("api/browse/genres")
     suspend fun getGenres(): GenresResponse
 

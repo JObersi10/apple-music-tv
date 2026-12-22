@@ -6,6 +6,26 @@ All notable user-facing changes, newest first. Versions match the
 ## [Unreleased]
 
 ### Added
+- **Native ALAC decode** — the bundled FFmpeg decoder is now built with ALAC support (it was
+  AAC-only), and the app's own capability check was also fixed to actually probe for it instead
+  of only checking for a hardware decoder this device doesn't have, so native-lossless ALAC files
+  play instead of ending instantly.
+- **"Load highest quality first" now upgrades in place** — if its wait window expires before the
+  native-lossless file is ready, playback starts on AAC and silently swaps to the finished
+  lossless/Atmos file once it lands, instead of staying on AAC for the rest of the track.
+- Library Pins: a small pin badge now marks items pinned **locally**, distinguishing them from
+  pins synced from your real Apple Music account.
+- Play history now reports directly to Apple from the device — no PC proxy required.
+- **Motion artwork quality** setting (Settings → Playback): 540p/720p/1080p, to trade quality for
+  less decode load on weaker boxes.
+- Search screen's **Browse Categories** grid now matches the real Apple Music app: a single flat
+  grid of Apple's actual curated categories (Pop, Hits, Hip-Hop, Country, seasonal spotlights,
+  etc.), fetched live from the same feed the official app uses — not the Browse tab's full A-Z
+  genre list.
+- Rich curator pages (e.g. Apple Music Classical) now show Apple's own big spotlight cards at the
+  top — same card style the Browse "New" shelf already uses — instead of treating every shelf the
+  same small-tile way. That editorial content existed on Apple's side already; it was just being
+  silently skipped.
 - **Native lossless/Atmos decrypt, on-device, no PC needed** — a from-scratch Kotlin port of the
   FairPlay provisioning + key-exchange + CBCS segment decrypt chain (no mitm, no third-party
   server), with a cold-start speedup (the FPS certificate fetch and the first audio segment
@@ -22,6 +42,56 @@ All notable user-facing changes, newest first. Versions match the
   colour backdrop at all, got the same treatment.
 
 ### Fixed
+- **A library-space track's Widevine license request could be rejected outright** ("No value for
+  license") because the request always claimed catalog namespace regardless of which one the
+  track actually resolved against — now sends the real namespace it was actually found in.
+- Rapid skipping left every skipped-past song's native-lossless download still running
+  concurrently in the background, competing for bandwidth/CPU with the song actually playing.
+  Skipping now cancels stale acquires for anything that isn't the current or next song, and that
+  cancellation now actually stops the in-flight segment download instead of only abandoning the
+  result (it kept downloading in the background regardless). An intentionally-cancelled acquire
+  no longer counts as a failure, so the song isn't penalized with an hour-long retry cooldown.
+- **Wrong-language lyrics** — Spicy Lyrics' Spotify-track matching could pick a same-duration
+  cover/remix over the real song purely because its runtime happened to line up slightly better,
+  with no check that the result was actually the right song (surfaced as Korean lyrics on an
+  English track). An exact title match is now preferred over a loose substring match.
+- Settings buttons (Playback/Audio/System/Logs categories): the label was pinned to the top of
+  the button instead of centered; the first fix for this accidentally made the button swallow all
+  available row width, squeezing an adjacent label (e.g. "App version") down to nothing.
+- Artist page: scrolling down was noticeably laggier than the rest of the app — a scroll-driven
+  dim overlay was recomposing on every animation frame instead of just redrawing, which also
+  fixed a related recomposition cost on this screen.
+- Artist page: pressing Down from the hero (Shuffle/Play/Radio) could do **nothing at all** — the
+  very next row sits entirely below the fold on a full-bleed hero, so it was never composed, and
+  a focus jump to an uncomposed target silently no-ops. Now scrolls first, then moves focus.
+- That same fix then visibly "chopped" going down into Top Songs (never going back up) — the first
+  time that row's images compose, they were competing with the scroll's own animation frames for
+  the same budget. Swapped the animated scroll for an instant jump, since there was nothing to
+  visually animate in the first place once the row needs to cold-compose anyway.
+- Artist page's Top Songs grid showed a sliver of a clipped 4th column at the right edge — its
+  column width was computed from a device metric that didn't always match the real on-screen
+  width; now measured directly.
+- Now Playing's Get Info could still show "On-device (MUT Fallback)" for a track that was
+  genuinely playing Atmos or Lossless, specifically when it arrived via the emergency "song ended
+  mid-crossfade" path rather than a normal crossfade finish.
+- Settings → Logs: app and network log lines were three separate, non-interleaved lists (each
+  only locally newest-first), so app log lines could be buried far from where they actually
+  happened; now one true timeline, sorted by real timestamp. The pane also had no way to scroll
+  it with the remote at all — Up/Down just moved focus elsewhere on the page.
+- Now Playing's seek bar visibly bounced/glitched at its rounded corners when focused — an
+  underdamped spring overshot past its target size every time, now critically damped.
+- Now Playing: returning from idle was an abrupt ~240ms snap rather than a visible fade; it's now
+  long enough to actually read as a fade, with the surrounding layout's own return-from-idle timing
+  kept in sync with it (letting them drift apart was what caused the controls to visibly "jump"
+  relative to the rest of the screen).
+- Now Playing's idle↔active transition could look like a single jarring jump instead of a slide on
+  this device — confirmed via frame-by-frame capture that this screen's steady-state render cost
+  (lyrics renderer + background effects) was dropping frames during the transition. The lyrics
+  renderer's glow/blur now steps down for just that transition window, giving the chrome animation
+  a clean frame budget without touching normal playback.
+- A class of artwork URLs (some editorial curator art) carried a literal, never-filled-in crop-mode
+  placeholder in their template — any artwork using it 404'd. Affected both the server and the
+  on-device (standalone) code paths.
 - A skip-triggered AutoMix crossfade could silently **skip the next track entirely**: a format
   fallback's extra decrypt time ran the beat-match prep past the song's natural end, the prep
   aborted, and the hard "song ended" advance landed past the track instead of on it. AutoMix now

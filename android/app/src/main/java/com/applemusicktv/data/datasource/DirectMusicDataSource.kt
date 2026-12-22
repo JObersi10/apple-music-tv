@@ -77,8 +77,10 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
     }
 
     // ── Editorial categories (curators + multirooms) — standalone parity ──────
+    // Some editorialArtwork (brandLogo/subscriptionCover) templates carry a literal "{c}" crop-mode
+    // placeholder instead of a baked-in one — left unresolved it 404s. "bb" is Apple's default crop.
     private fun resolveArt(url: String?, size: Int = 400): String? = url
-        ?.replace("{w}", "$size")?.replace("{h}", "$size")?.replace("{f}", "jpg")
+        ?.replace("{w}", "$size")?.replace("{h}", "$size")?.replace("{c}", "bb")?.replace("{f}", "jpg")
 
     private fun edItemToAlbumDto(it: EdItem): AlbumDto? {
         val a = it.attributes ?: return null
@@ -168,6 +170,67 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
             if (items.isEmpty()) null else CategorySectionDto(title, items)
         }
     }
+
+    // Search screen's "Browse Categories" grid — a distinct named recommendations feed
+    // (recommendations?name=search-landing), NOT the Genres/Moods/Decades rooms above. Apple's own
+    // page splits it into a short "Holiday"-only shelf plus a long unlabeled continuation shelf;
+    // concatenating every shelf's contents in data[] order reconstructs the single flat grid.
+    suspend fun getSearchLandingCategories(): List<CategorySectionDto> = runCatching {
+        val body = api.recommendations(storefront, name = "search-landing", types = "activities,apple-curators,editorial-items").string()
+        val root = org.json.JSONObject(body)
+        val top = root.optJSONArray("data") ?: org.json.JSONArray()
+        val resources = root.optJSONObject("resources") ?: org.json.JSONObject()
+        val curators = resources.optJSONObject("apple-curators") ?: org.json.JSONObject()
+        val edits = resources.optJSONObject("editorial-items") ?: org.json.JSONObject()
+        val shelves = resources.optJSONObject("personal-recommendation") ?: org.json.JSONObject()
+        val items = mutableListOf<CuratorDto>()
+        for (i in 0 until top.length()) {
+            val shelfId = top.getJSONObject(i).optString("id")
+            val shelf = shelves.optJSONObject(shelfId) ?: continue
+            val contents = shelf.optJSONObject("relationships")?.optJSONObject("contents")?.optJSONArray("data") ?: continue
+            for (j in 0 until contents.length()) {
+                val it = contents.getJSONObject(j)
+                val type = it.optString("type")
+                val id = it.optString("id")
+                if (type == "apple-curators") {
+                    val a = curators.optJSONObject(id)?.optJSONObject("attributes") ?: continue
+                    val ea = a.optJSONObject("editorialArtwork")
+                    val url = resolveArt(
+                        ea?.optJSONObject("subscriptionCover")?.optString("url")
+                            ?: ea?.optJSONObject("brandLogo")?.optString("url")
+                            ?: a.optJSONObject("artwork")?.optString("url"), 600,
+                    ) ?: continue
+                    val name = a.optString("name", "Unknown")
+                        .replace(Regex("^Apple Music (?=\\S)"), "").replace(Regex("^Apple (?=\\S)"), "")
+                    items += CuratorDto(id = id, name = name, kind = "apple-curator", isApple = true, artworkUrl = url)
+                } else if (type == "editorial-items") {
+                    val a = edits.optJSONObject(id)?.optJSONObject("attributes") ?: continue
+                    val link = a.optJSONObject("link")
+                    val feature = link?.optString("feature") ?: ""
+                    val name = a.optJSONObject("editorialNotes")?.optString("name") ?: ""
+                    val ea = a.optJSONObject("editorialArtwork")
+                    val url = resolveArt(
+                        ea?.optJSONObject("subscriptionCover")?.optString("url")
+                            ?: ea?.optJSONObject("brandLogo")?.optString("url")
+                            ?: a.optJSONObject("artwork")?.optString("url"), 600,
+                    ) ?: continue
+                    if (feature == "multirooms") {
+                        val linkUrl = link?.optString("url") ?: a.optString("url", "")
+                        Regex("multi-?room[s]?/(\\d+)").find(linkUrl)?.let { m ->
+                            items += CuratorDto(id = m.groupValues[1], name = name, kind = "multiroom", isApple = false, artworkUrl = url)
+                        }
+                    } else if (Regex("top-charts|charts", RegexOption.IGNORE_CASE).containsMatchIn(feature) ||
+                        name.equals("Charts", ignoreCase = true)) {
+                        // "Charts" links to an old iTunes WebObjects URL we can't open — route to
+                        // our own in-app Charts room instead (same room "More to Explore" uses).
+                        items += CuratorDto(id = "6503108310", name = "Charts", kind = "room", isApple = false, artworkUrl = url)
+                    }
+                    // feature == "external" (e.g. "Concerts") has no in-app destination — skip.
+                }
+            }
+        }
+        if (items.isEmpty()) emptyList() else listOf(CategorySectionDto("Browse Categories", items))
+    }.getOrDefault(emptyList())
 
     suspend fun getCurator(id: String, isApple: Boolean): MultiRoomDto {
         val kind = if (isApple) "apple-curators" else "curators"

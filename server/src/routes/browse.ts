@@ -15,7 +15,10 @@ const hdrs = (mut?: string) => ({
 
 function artUrl(raw: string | undefined, size = 500): string | null {
   if (!raw) return null;
-  return raw.replace("{w}", String(size)).replace("{h}", String(size)).replace("{f}", "jpg");
+  // Most artwork templates are "{w}x{h}bb.{f}" (crop mode baked into the literal text), but some
+  // editorialArtwork (brandLogo/subscriptionCover) templates carry an actual "{c}" crop-mode
+  // placeholder instead — left unresolved, that 404s. "bb" (center square crop) is Apple's default.
+  return raw.replace("{w}", String(size)).replace("{h}", String(size)).replace("{c}", "bb").replace("{f}", "jpg");
 }
 
 /** Fill a wide editorial-art template at the artwork's OWN aspect ratio (no letterbox padding —
@@ -289,6 +292,74 @@ browse.get("/categories", async (c) => {
   }
 });
 
+// The real Search screen's "Browse Categories" grid (music.apple.com/us/search — a named
+// recommendations feed, NOT the Genres editorial room /categories above uses). Found by reading
+// the actual network request the web client makes: GET /v1/recommendations/{sf}?name=search-landing
+// &types=activities,apple-curators,editorial-items. It returns one or more "personal-recommendation"
+// shelves (despite the name, no MUT needed — same default feed for everyone); Apple's own page
+// visually splits this into a short "Holiday"-only shelf plus a long unlabeled continuation shelf,
+// so we concatenate every returned shelf's inline relationships.contents in data[] order to
+// reconstruct the single flat grid exactly as the site shows it (Holiday first, then the rest).
+browse.get("/search-landing", async (c) => {
+  const mut = c.req.header("X-Music-User-Token") || getMUT();
+  const sf = getStorefront() || "us";
+  try {
+    const res = await axios.get(`${APPLE}/v1/recommendations/${sf}`, {
+      headers: hdrs(mut),
+      params: {
+        "art[url]": "c,f", extend: "editorialArtwork", "format[resources]": "map",
+        l: "en-US", name: "search-landing", "omit[resource]": "autos", platform: "web",
+        types: "activities,apple-curators,editorial-items",
+      },
+    });
+    const top: any[] = res.data?.data ?? [];
+    const curators = res.data?.resources?.["apple-curators"] ?? {};
+    const edits = res.data?.resources?.["editorial-items"] ?? {};
+    const shelves = res.data?.resources?.["personal-recommendation"] ?? {};
+    // Same flat shape SearchViewModel/CategoryGroup already deserialize for /categories:
+    // {id, name, kind, isApple, artworkUrl} — the client (AppShell.onCuratorClick) derives its
+    // own navigation prefix ("ac-"/"mr-"/"room-") from `kind`, so ids here stay UNPREFIXED.
+    const items: any[] = [];
+    for (const t of top) {
+      const shelf = shelves[t.id];
+      const contents: any[] = shelf?.relationships?.contents?.data ?? [];
+      for (const it of contents) {
+        if (it.type === "apple-curators") {
+          const a = curators[it.id]?.attributes ?? {};
+          const ea = a.editorialArtwork ?? {};
+          const url = artUrl((ea.subscriptionCover ?? ea.brandLogo ?? a.artwork)?.url, 600);
+          if (url) items.push({
+            id: it.id,
+            name: (a.name ?? "Unknown").replace(/^Apple Music (?=\S)/, "").replace(/^Apple (?=\S)/, ""),
+            kind: "apple-curator", isApple: true, artworkUrl: url,
+          });
+        } else if (it.type === "editorial-items") {
+          const attr = edits[it.id]?.attributes ?? {};
+          const link = attr.link ?? {};
+          const name = attr.editorialNotes?.name ?? "";
+          const ea = attr.editorialArtwork ?? {};
+          const url = artUrl((ea.subscriptionCover ?? ea.brandLogo ?? attr.artwork)?.url, 600);
+          if (!url) continue;
+          if (link.feature === "multirooms") {
+            const m = String(link.url ?? attr.url ?? "").match(/multi-?room[s]?\/(\d+)/);
+            if (m) items.push({ id: m[1], name, kind: "multiroom", isApple: false, artworkUrl: url });
+          } else if (/top-charts|charts/i.test(link.feature ?? "") || /^charts$/i.test(name)) {
+            // "Charts" here links to an old iTunes WebObjects URL we can't open — route to our
+            // own existing in-app Charts room instead (same destination, same editorial room id
+            // "More to Explore" already uses elsewhere).
+            items.push({ id: "6503108310", name: "Charts", kind: "room", isApple: false, artworkUrl: url });
+          }
+          // link.feature === "external" (e.g. "Concerts" -> music.apple.com/concerts) has no
+          // in-app destination at all — skip it rather than render a dead tile.
+        }
+      }
+    }
+    return c.json({ sections: items.length ? [{ title: "Browse Categories", items }] : [] });
+  } catch (e: any) {
+    return c.json({ error: e?.response?.data?.errors?.[0]?.detail ?? e?.message ?? "failed", sections: [] }, 200);
+  }
+});
+
 // An editorial grouping → its default tab's children are named content shelves.
 // Shelf title is `attributes.name` (NOT `title` — that field is empty here).
 async function groupingSections(sf: string, groupingId: string, mut?: string): Promise<Array<{ title: string; albums?: any[]; videos?: any[] }>> {
@@ -319,6 +390,31 @@ async function groupingSections(sf: string, groupingId: string, mut?: string): P
           : itemFromRaw(it)).filter(Boolean);
       if (title && albums.length) out.push({ title, albums });
     }
+    // A rich curator's own grouping can carry the SAME big spotlight-card block the Browse "New"
+    // shelf uses (editorialElementKind 316 — children are designBadge-tagged editorial cards, one
+    // content item each: album/playlist/curator/station), e.g. "Apple Music Classical"'s "Updated
+    // Playlist"/"Christmas Album" pair. Previously only kind 326/345 plain shelves were read here,
+    // so this block was silently dropped entirely instead of just being styled wrong.
+    const featuredEl = kids.find((k: any) => k.attributes?.editorialElementKind === "316");
+    const featured: any[] = [];
+    const fseen = new Set<string>();
+    for (const card of featuredEl?.relationships?.children?.data ?? []) {
+      const content = card.relationships?.contents?.data?.[0];
+      if (!content) continue;
+      const t = content.type;
+      if (t === "stations" && content.attributes?.isLive !== true) continue;
+      const obj = (t === "playlists") ? playlistCard(content)
+        : (t === "apple-curators" || t === "curators") ? curatorCard(content)
+        : (t === "songs" || t === "music-videos") ? songCard(content)
+        : itemFromRaw(content);
+      if (!obj || fseen.has(obj.id)) continue;
+      fseen.add(obj.id);
+      obj.tagline = card.attributes?.designBadge ?? obj.tagline ?? null;
+      obj.editorialNotes = obj.editorialNotes ?? shortNote(content.attributes) ?? card.attributes?.designTag ?? null;
+      if (!obj.wideArtworkUrl) obj.wideArtworkUrl = wideArtFrom(content.attributes?.editorialArtwork);
+      featured.push(obj);
+    }
+    if (featured.length >= 2) out.unshift({ title: "Spotlight", albums: featured, style: "spotlight" } as any);
     return out;
   } catch { return []; }
 }

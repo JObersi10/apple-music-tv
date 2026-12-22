@@ -617,6 +617,23 @@ interface DirectAppleApi {
         @Query("l") l: String = "en-US",
         @Query("platform") platform: String = "web",
     ): EdDataResponse
+
+    /** Named recommendations feed — e.g. name="search-landing" is the real Search screen's
+     *  "Browse Categories" grid on music.apple.com. Shape is too irregular (a resources map keyed
+     *  by arbitrary ids, split across several differently-typed shelves) for a typed Moshi model,
+     *  so this returns the raw body for org.json parsing in DirectMusicDataSource. */
+    @GET("v1/recommendations/{sf}")
+    suspend fun recommendations(
+        @Path("sf") storefront: String,
+        @Query("name") name: String,
+        @Query("types") types: String,
+        @Query("art[url]") artUrl: String = "c,f",
+        @Query("extend") extend: String = "editorialArtwork",
+        @Query("format[resources]") formatResources: String = "map",
+        @Query("l") l: String = "en-US",
+        @Query("omit[resource]") omitResource: String = "autos",
+        @Query("platform") platform: String = "web",
+    ): okhttp3.ResponseBody
 }
 
 @JsonClass(generateAdapter = true)
