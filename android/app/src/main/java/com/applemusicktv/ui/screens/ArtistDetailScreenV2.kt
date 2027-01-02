@@ -47,6 +47,7 @@ import com.applemusicktv.data.model.Song
 import com.applemusicktv.ui.components.AmCard
 import com.applemusicktv.ui.components.SectionHeader
 import com.applemusicktv.ui.theme.AmTokens
+import com.applemusicktv.util.tr
 import com.applemusicktv.ui.viewmodel.ArtistDetailViewModel
 import com.applemusicktv.ui.viewmodel.PlayerViewModel
 
@@ -316,7 +317,7 @@ fun ArtistDetailScreenV2(
             }
             item {
                 com.applemusicktv.ui.components.SongGridRow(
-                    title = "Top Songs",
+                    title = tr("Top Songs", "热门歌曲"),
                     items = state.topSongs,
                     title2 = { it.title },
                     subtitle = { it.artistName },
@@ -328,7 +329,7 @@ fun ArtistDetailScreenV2(
         }
 
         if (state.musicVideos.isNotEmpty()) {
-            item { HeaderV2("Music Videos") }
+            item { HeaderV2(tr("Music Videos", "音乐视频")) }
             item {
                 LazyRow(contentPadding = PaddingValues(start = 24.dp, top = 10.dp, end = 24.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(state.musicVideos.size) { i ->
@@ -356,7 +357,7 @@ fun ArtistDetailScreenV2(
         }
 
         state.latestRelease?.let { latest ->
-            item { HeaderV2("Latest Release") }
+            item { HeaderV2(tr("Latest Release", "最新发布")) }
             item {
                 Box(Modifier.padding(start = 24.dp, top = 2.dp)) {
                     AmCard(title = latest.title, subtitle = latest.artistName.ifBlank { null },
@@ -366,16 +367,16 @@ fun ArtistDetailScreenV2(
         }
 
         if (state.albums.isNotEmpty()) {
-            item { HeaderV2("Albums") }
+            item { HeaderV2(tr("Albums", "专辑")) }
             item { AlbumRowV2(state.albums, onAlbumClick) }
         }
         if (state.featuredAlbums.isNotEmpty()) {
-            item { HeaderV2("Featured") }
+            item { HeaderV2(tr("Featured", "精选作品")) }
             item { AlbumRowV2(state.featuredAlbums, onAlbumClick) }
         }
         // Artist playlists (Essentials, Deep Cuts, etc.).
         if (state.playlists.isNotEmpty()) {
-            item { HeaderV2("Playlists") }
+            item { HeaderV2(tr("Playlists", "播放列表")) }
             item {
                 LazyRow(contentPadding = PaddingValues(start = 24.dp, top = 10.dp, end = 24.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(AmTokens.Space.md)) {
                     items(state.playlists, key = { it.id }) { pl ->
@@ -391,7 +392,7 @@ fun ArtistDetailScreenV2(
         val aboutBio = (state.fullBio ?: state.bio)?.let(::stripHtml)
         val hasFacts = state.origin != null || state.born != null || state.genres.isNotEmpty()
         if (aboutBio != null || hasFacts) {
-            item { HeaderV2("About ${state.name}") }
+            item { HeaderV2("${tr("About ", "关于 ")}${state.name}") }
             item {
                 Row(Modifier.padding(start = 24.dp, end = 24.dp, top = 2.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                     if (aboutBio != null) {
@@ -406,16 +407,16 @@ fun ArtistDetailScreenV2(
                             Column(Modifier.padding(18.dp)) {
                                 Text(aboutBio, fontSize = 13.sp, color = AmTokens.Color.TextSecondary, lineHeight = 20.sp, maxLines = 8,
                                     overflow = TextOverflow.Ellipsis)
-                                Text("Read more", fontSize = 11.sp, color = AmTokens.Color.Accent,
+                                Text(tr("Read more", "阅读更多"), fontSize = 11.sp, color = AmTokens.Color.Accent,
                                     fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
                             }
                         }
                     }
                     if (hasFacts) {
                         Column(Modifier.width(220.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            state.origin?.let { AboutFact("FROM", it) }
-                            state.born?.let { AboutFact("BORN", it) }
-                            if (state.genres.isNotEmpty()) AboutFact("GENRE", state.genres.joinToString(", "))
+                            state.origin?.let { AboutFact(tr("FROM", "来自"), it) }
+                            state.born?.let { AboutFact(tr("BORN", "出生"), it) }
+                            if (state.genres.isNotEmpty()) AboutFact(tr("GENRE", "流派"), state.genres.joinToString(", "))
                         }
                     }
                 }
@@ -423,7 +424,7 @@ fun ArtistDetailScreenV2(
         }
 
         if (state.similarArtists.isNotEmpty()) {
-            item { HeaderV2("Similar Artists") }
+            item { HeaderV2(tr("Similar Artists", "相似艺人")) }
             item {
                 LazyRow(contentPadding = PaddingValues(start = 24.dp, top = 6.dp, end = 24.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(state.similarArtists, key = { it.id }) { a ->
@@ -483,12 +484,12 @@ fun ArtistDetailScreenV2(
                                 }
                             },
                     ) {
-                        Text("About ${state.name}", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text("${tr("About ", "关于 ")}${state.name}", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         Spacer(Modifier.height(16.dp))
                         Text(fullBio, fontSize = 15.sp, color = AmTokens.Color.TextSecondary, lineHeight = 24.sp,
                             modifier = Modifier.weight(1f).verticalScroll(scroll))
                         Spacer(Modifier.height(14.dp))
-                        Text("Press OK or Back to close  ·  Up/Down to scroll", fontSize = 11.sp, color = Color(0xFF8A8A8E))
+                        Text(tr("Press OK or Back to close  ·  Up/Down to scroll", "按确认键或返回键关闭  ·  上下键滚动"), fontSize = 11.sp, color = Color(0xFF8A8A8E))
                     }
                 }
             }
@@ -504,13 +505,13 @@ fun ArtistDetailScreenV2(
                 artworkUrl = s.artworkUrl,
                 onDismiss = dismiss,
                 actions = buildList {
-                    add(com.applemusicktv.ui.components.AmMenuAction("Play Next", com.applemusicktv.ui.components.Glyph.PLAY_NEXT) { playerVm.playNext(s); dismiss() })
-                    add(com.applemusicktv.ui.components.AmMenuAction("Add to Queue", com.applemusicktv.ui.components.Glyph.QUEUE_ADD) { playerVm.addToQueue(s); dismiss() })
-                    add(com.applemusicktv.ui.components.AmMenuAction("Add to…", com.applemusicktv.ui.components.Glyph.ADD_TO) { addToSong = s; dismiss() })
-                    add(com.applemusicktv.ui.components.AmMenuAction("Create Station", com.applemusicktv.ui.components.Glyph.RADIO) { playerVm.createSongStation(s); dismiss() })
-                    add(com.applemusicktv.ui.components.AmMenuAction("Love", com.applemusicktv.ui.components.Glyph.STAR) { playerVm.rateSong(s, 1); dismiss() })
-                    add(com.applemusicktv.ui.components.AmMenuAction("Dislike", com.applemusicktv.ui.components.Glyph.CLOSE) { playerVm.rateSong(s, -1); dismiss() })
-                    s.albumId?.let { alid -> add(com.applemusicktv.ui.components.AmMenuAction("Go to Album", com.applemusicktv.ui.components.Glyph.ALBUM) { onAlbumClick(alid); dismiss() }) }
+                    add(com.applemusicktv.ui.components.AmMenuAction(tr("Play Next", "下一首播放"), com.applemusicktv.ui.components.Glyph.PLAY_NEXT) { playerVm.playNext(s); dismiss() })
+                    add(com.applemusicktv.ui.components.AmMenuAction(tr("Add to Queue", "添加到待播清单"), com.applemusicktv.ui.components.Glyph.QUEUE_ADD) { playerVm.addToQueue(s); dismiss() })
+                    add(com.applemusicktv.ui.components.AmMenuAction(tr("Add to…", "添加到…"), com.applemusicktv.ui.components.Glyph.ADD_TO) { addToSong = s; dismiss() })
+                    add(com.applemusicktv.ui.components.AmMenuAction(tr("Create Station", "创建电台"), com.applemusicktv.ui.components.Glyph.RADIO) { playerVm.createSongStation(s); dismiss() })
+                    add(com.applemusicktv.ui.components.AmMenuAction(tr("Love", "喜爱"), com.applemusicktv.ui.components.Glyph.STAR) { playerVm.rateSong(s, 1); dismiss() })
+                    add(com.applemusicktv.ui.components.AmMenuAction(tr("Dislike", "减少推荐"), com.applemusicktv.ui.components.Glyph.CLOSE) { playerVm.rateSong(s, -1); dismiss() })
+                    s.albumId?.let { alid -> add(com.applemusicktv.ui.components.AmMenuAction(tr("Go to Album", "前往专辑"), com.applemusicktv.ui.components.Glyph.ALBUM) { onAlbumClick(alid); dismiss() }) }
                 },
             )
         }

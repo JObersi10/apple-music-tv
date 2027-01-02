@@ -50,11 +50,11 @@ fun HomeScreenV2(
     if (state.error != null) {
         Box(modifier.fillMaxSize(), Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Could not connect to server", color = Color(0xFFFF453A), fontSize = 16.sp)
+                Text(com.applemusicktv.util.tr("Could not connect to server", "无法连接到服务器"), color = Color(0xFFFF453A), fontSize = 16.sp)
                 Text(state.error ?: "", color = Color(0xFF555555), fontSize = 12.sp)
                 Spacer(Modifier.height(16.dp))
                 com.applemusicktv.ui.components.AmClickBox(onClick = vm::load, containerColor = AmTokens.Color.Accent, focusedColor = AmTokens.Color.Accent) {
-                    Text("Retry", color = Color.White, modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp))
+                    Text(com.applemusicktv.util.tr("Retry", "重试"), color = Color.White, modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp))
                 }
             }
         }
@@ -62,7 +62,7 @@ fun HomeScreenV2(
     }
     if (state.sections.isEmpty()) {
         Box(modifier.fillMaxSize(), Alignment.Center) {
-            Text("No content — set your Music User Token", color = Color(0xFF555555), fontSize = 14.sp)
+            Text(com.applemusicktv.util.tr("No content — set your Music User Token", "暂无内容 — 请先设置 Music User Token"), color = Color(0xFF555555), fontSize = 14.sp)
         }
         return
     }
@@ -161,12 +161,12 @@ private fun HomeRefreshBanner(isLoading: Boolean, onRefresh: () -> Unit) {
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Oops — there was an issue loading your music", color = Color.White, fontSize = 15.sp)
-                Text(if (spinning) "Refreshing…" else "Showing charts for now. Select to try again.",
+                Text(com.applemusicktv.util.tr("Oops — there was an issue loading your music", "加载推荐内容时出现问题"), color = Color.White, fontSize = 15.sp)
+                Text(if (spinning) com.applemusicktv.util.tr("Refreshing…", "正在刷新…") else com.applemusicktv.util.tr("Showing charts for now. Select to try again.", "当前暂以排行榜替代，点击重试。"),
                     color = Color(0xB3FFFFFF), fontSize = 12.sp)
             }
             if (spinning) RefreshSpinner(Modifier.padding(start = 16.dp).size(18.dp))
-            else Text("↻  Refresh", color = Color(0xFFFF453A), fontSize = 15.sp, modifier = Modifier.padding(start = 16.dp))
+            else Text(com.applemusicktv.util.tr("↻  Refresh", "↻  刷新"), color = Color(0xFFFF453A), fontSize = 15.sp, modifier = Modifier.padding(start = 16.dp))
         }
     }
 }

@@ -101,6 +101,7 @@ import com.applemusicktv.data.network.LyricWord
 import com.applemusicktv.ui.viewmodel.NavigationViewModel
 import com.applemusicktv.ui.viewmodel.NowPlayingBackground
 import com.applemusicktv.ui.viewmodel.PlayerViewModel
+import com.applemusicktv.util.tr
 import com.applemusicktv.data.GuestLevel
 import com.applemusicktv.ui.components.Glyph
 import com.applemusicktv.util.QrCode
@@ -210,7 +211,7 @@ fun NowPlayingScreen(
 
         if (song == null) {
             Box(Modifier.fillMaxSize(), Alignment.Center) {
-                Text("Nothing playing", color = Color(0xFF666666), fontSize = 18.sp)
+                Text(tr("Nothing playing", "当前未在播放"), color = Color(0xFF666666), fontSize = 18.sp)
             }
             return@Box
         }
@@ -704,12 +705,12 @@ fun NowPlayingScreen(
                             verticalArrangement = Arrangement.spacedBy(1.dp),
                         ) {
                             if (showSleepSubmenu) {
-                                NpMenuItem("Back", Modifier.focusRequester(menuFocus), icon = Glyph.BACK) { showSleepSubmenu = false }
+                                NpMenuItem(tr("Back", "返回"), Modifier.focusRequester(menuFocus), icon = Glyph.BACK) { showSleepSubmenu = false }
                                 if (state.sleepTimerEndsAt != null || state.sleepAfterSong)
-                                    NpMenuItem("Cancel Timer") { playerVm.cancelSleepTimer(); showOptionsMenu = false }
-                                NpMenuItem("End of Song", checked = state.sleepAfterSong) { playerVm.setSleepAfterSong(); showOptionsMenu = false }
+                                    NpMenuItem(tr("Cancel Timer", "取消定时停止")) { playerVm.cancelSleepTimer(); showOptionsMenu = false }
+                                NpMenuItem(tr("End of Song", "播完本首后停止"), checked = state.sleepAfterSong) { playerVm.setSleepAfterSong(); showOptionsMenu = false }
                                 listOf(15, 30, 45, 60).forEach { min ->
-                                    NpMenuItem("$min minutes") { playerVm.setSleepTimer(min); showOptionsMenu = false }
+                                    NpMenuItem(tr("$min minutes", "${min} 分钟后停止")) { playerVm.setSleepTimer(min); showOptionsMenu = false }
                                 }
                             } else {
                                 // Quick-toggle strip (fixed 44dp squares): Shuffle · Repeat · Love · Dislike.
@@ -748,19 +749,19 @@ fun NowPlayingScreen(
                                 // ── Lyrics ──
                                 if (state.lyrics.isNotEmpty()) {
                                     NpMenuDivider()
-                                    NpMenuItem("Full-Screen Lyrics", icon = Glyph.LYRICS) { fullScreenLyrics = true; showOptionsMenu = false }
-                                    NpMenuItem("Translate Lyrics", icon = Glyph.TRANSLATE, checked = state.translateLyrics) { playerVm.toggleTranslateLyrics() }
+                                    NpMenuItem(tr("Full-Screen Lyrics", "全屏歌词"), icon = Glyph.LYRICS) { fullScreenLyrics = true; showOptionsMenu = false }
+                                    NpMenuItem(tr("Translate Lyrics", "歌词翻译"), icon = Glyph.TRANSLATE, checked = state.translateLyrics) { playerVm.toggleTranslateLyrics() }
                                 }
                                 // ── This song ──
                                 NpMenuDivider()
-                                NpMenuItem("Add to Playlist", icon = Glyph.ADD_TO) { showAddTo = true; showOptionsMenu = false }
-                                NpMenuItem("Get Info", icon = Glyph.INFO) { playerVm.logAction("MENU get-info open"); showGetInfo = true; showOptionsMenu = false }
-                                if (song.artistId != null) NpMenuItem("Go to Artist", icon = Glyph.ARTIST) { onArtistClick(song.artistId); showOptionsMenu = false }
-                                if (song.albumId != null) NpMenuItem("Go to Album", icon = Glyph.ALBUM) { onAlbumClick(song.albumId); showOptionsMenu = false }
+                                NpMenuItem(tr("Add to Playlist", "添加到播放列表"), icon = Glyph.ADD_TO) { showAddTo = true; showOptionsMenu = false }
+                                NpMenuItem(tr("Get Info", "查看歌曲信息"), icon = Glyph.INFO) { playerVm.logAction("MENU get-info open"); showGetInfo = true; showOptionsMenu = false }
+                                if (song.artistId != null) NpMenuItem(tr("Go to Artist", "前往艺人"), icon = Glyph.ARTIST) { onArtistClick(song.artistId); showOptionsMenu = false }
+                                if (song.albumId != null) NpMenuItem(tr("Go to Album", "前往专辑"), icon = Glyph.ALBUM) { onAlbumClick(song.albumId); showOptionsMenu = false }
                                 // ── More ──
                                 NpMenuDivider()
-                                if (guestEnabled) NpMenuItem("Guest Queue", icon = Glyph.QUEUE) { playerVm.logAction("MENU guest-queue open"); showGuestQueue = true; showOptionsMenu = false }
-                                NpMenuItem("Start Screensaver", icon = Glyph.MUSIC_NOTE_TV) { lastInteractionMs = System.currentTimeMillis(); screensaverOn = true; showOptionsMenu = false }
+                                if (guestEnabled) NpMenuItem(tr("Guest Queue", "访客点歌"), icon = Glyph.QUEUE) { playerVm.logAction("MENU guest-queue open"); showGuestQueue = true; showOptionsMenu = false }
+                                NpMenuItem(tr("Start Screensaver", "启动屏保"), icon = Glyph.MUSIC_NOTE_TV) { lastInteractionMs = System.currentTimeMillis(); screensaverOn = true; showOptionsMenu = false }
                             }
                         }
                     }
@@ -808,9 +809,9 @@ fun NowPlayingScreen(
             Column(modifier = Modifier.weight(1f).fillMaxHeight().graphicsLayer { alpha = if (showingLyrics) 1f else chromeAlpha }) {
                 val label = when {
                     state.isLiveRadio -> ""       // live radio has no queue/lyrics panel
-                    showQueue -> "Queue  •  Menu = Lyrics"
-                    state.lyrics.isNotEmpty() -> "Lyrics  •  Menu = Queue"
-                    else -> "Menu = Queue"
+                    showQueue -> tr("Queue  •  Menu = Lyrics", "待播清单  •  菜单键 = 歌词")
+                    state.lyrics.isNotEmpty() -> tr("Lyrics  •  Menu = Queue", "歌词  •  菜单键 = 待播清单")
+                    else -> tr("Menu = Queue", "菜单键 = 待播清单")
                 }
                 Text(
                     label,
@@ -3047,8 +3048,8 @@ private fun QueuePanel(
     // Shifted up a touch per user ("move up next a little up").
     Column(modifier = Modifier.fillMaxSize().offset(y = (-14).dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Up Next", style = TextStyle(fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.Medium, shadow = QueueTextShadow))
-            if (movingIndex != null) Text("Hold OK to drop", fontSize = 10.sp, color = Color(0xFF888888))
+            Text(tr("Up Next", "待播清单"), style = TextStyle(fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.Medium, shadow = QueueTextShadow))
+            if (movingIndex != null) Text(tr("Hold OK to drop", "长按确认键放置"), fontSize = 10.sp, color = Color(0xFF888888))
         }
         Spacer(Modifier.height(12.dp))
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -3058,7 +3059,7 @@ private fun QueuePanel(
             // below the whole main queue. Main-queue rows follow below.
             if (userQueue.isNotEmpty()) {
                 item {
-                    Text("Guest Queue", fontSize = 10.sp, color = Color(0xFFFA233B), fontWeight = FontWeight.SemiBold,
+                    Text(tr("Guest Queue", "访客点歌"), fontSize = 10.sp, color = Color(0xFFFA233B), fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                 }
                 items(userQueue.size, key = { "uq_${userQueue[it].id}_$it" }) { idx ->
@@ -3215,9 +3216,9 @@ private fun QueueRow(song: com.applemusicktv.data.model.Song, trailing: String, 
 
 /** "Off" / "5 min" / "1 h" / "2 h" for a screensaver timeout in minutes. */
 internal fun screensaverLabel(min: Int): String = when {
-    min <= 0    -> "Off"
-    min % 60 == 0 -> "${min / 60} h"
-    else        -> "$min min"
+    min <= 0    -> tr("Off", "关闭")
+    min % 60 == 0 -> "${min / 60} ${tr("h", "小时")}"
+    else        -> "$min ${tr("min", "分钟")}"
 }
 
 private enum class TransportIcon { Play, Pause, Prev, Next, Panel }
@@ -3414,42 +3415,42 @@ internal fun GetInfoDialog(
             // Live playback badge — the honest decoded stream (AAC via ctrp is the ceiling on this app).
             // Only shown for the track that is actually playing; a list item has no live format to report.
             if (isActiveSong) {
-                GetInfoSection("NOW PLAYING")
+                GetInfoSection(tr("NOW PLAYING", "正在播放"))
                 val codec = when {
                     fmt?.sampleMimeType?.contains("mp4a") == true || fmt?.sampleMimeType?.contains("aac") == true -> "AAC"
                     fmt?.sampleMimeType != null -> fmt.sampleMimeType!!.substringAfter('/').uppercase()
                     else -> "—"
                 }
-                GetInfoRow("Source", if (standalone) "On-device (direct)" else "Server (proxy)")
-                GetInfoRow("Codec", codec)
-                if ((fmt?.bitrate ?: -1) > 0) GetInfoRow("Bitrate", "${fmt!!.bitrate / 1000} kbps")
-                if ((fmt?.sampleRate ?: -1) > 0) GetInfoRow("Sample rate", "${fmt!!.sampleRate} Hz")
-                if ((fmt?.channelCount ?: -1) > 0) GetInfoRow("Channels", if (fmt!!.channelCount == 2) "Stereo" else "${fmt.channelCount}")
+                GetInfoRow(tr("Source", "来源"), if (standalone) tr("On-device (direct)", "本机直连解码") else tr("Server (proxy)", "代理服务器"))
+                GetInfoRow(tr("Codec", "编码"), codec)
+                if ((fmt?.bitrate ?: -1) > 0) GetInfoRow(tr("Bitrate", "码率"), "${fmt!!.bitrate / 1000} kbps")
+                if ((fmt?.sampleRate ?: -1) > 0) GetInfoRow(tr("Sample rate", "采样率"), "${fmt!!.sampleRate} Hz")
+                if ((fmt?.channelCount ?: -1) > 0) GetInfoRow(tr("Channels", "声道"), if (fmt!!.channelCount == 2) tr("Stereo", "立体声") else "${fmt.channelCount}")
                 Spacer(Modifier.height(14.dp))
             }
-            GetInfoSection("TRACK")
-            GetInfoRow("Duration", song.durationFormatted)
+            GetInfoSection(tr("TRACK", "曲目信息"))
+            GetInfoRow(tr("Duration", "时长"), song.durationFormatted)
             audioFeats?.let { f ->
                 val parts = listOfNotNull(
                     f.bpm?.let { "${it.toInt()} BPM" },
-                    f.key?.let { "key $it" },
+                    f.key?.let { "${tr("key ", "调性 ")}$it" },
                     f.timeSignature?.let { "$it/4" },
                 )
-                if (parts.isNotEmpty()) GetInfoRow("BPM · Key · Time sig", parts.joinToString(" · "))
+                if (parts.isNotEmpty()) GetInfoRow(tr("BPM · Key · Time sig", "节拍与调性"), parts.joinToString(" · "))
             }
-            if (song.genreNames.isNotEmpty()) GetInfoRow("Genre", song.genreNames.joinToString(", "))
-            song.trackNumber?.let { GetInfoRow("Track", "$it") }
-            info?.releaseDate?.takeIf { it.isNotBlank() }?.let { GetInfoRow("Released", it) }
-            info?.contentRating?.takeIf { it == "explicit" }?.let { GetInfoRow("Rating", "Explicit") }
-            GetInfoRow("Lyrics", if (song.hasLyrics) "Available" else "—")
+            if (song.genreNames.isNotEmpty()) GetInfoRow(tr("Genre", "流派"), song.genreNames.joinToString(", "))
+            song.trackNumber?.let { GetInfoRow(tr("Track", "曲目号"), "$it") }
+            info?.releaseDate?.takeIf { it.isNotBlank() }?.let { GetInfoRow(tr("Released", "发行日期"), it) }
+            info?.contentRating?.takeIf { it == "explicit" }?.let { GetInfoRow(tr("Rating", "分级"), tr("Explicit", "儿童不宜")) }
+            GetInfoRow(tr("Lyrics", "歌词"), if (song.hasLyrics) tr("Available", "有") else "—")
             Spacer(Modifier.height(14.dp))
             // Songwriters / composer / label / copyright — the credits the user asked for.
             val composer = info?.composer?.takeIf { it.isNotBlank() }
             if (writtenBy.isNotEmpty() || composer != null || info?.recordLabel != null || info?.copyright != null || info?.isrc != null) {
-                GetInfoSection("CREDITS")
-                writtenBy.forEach { GetInfoRow("Written by", it) }
-                if (composer != null && writtenBy.isEmpty()) GetInfoRow("Composer", composer)
-                info?.recordLabel?.takeIf { it.isNotBlank() }?.let { GetInfoRow("Label", it) }
+                GetInfoSection(tr("CREDITS", "制作人员与版权"))
+                writtenBy.forEach { GetInfoRow(tr("Written by", "词曲作者"), it) }
+                if (composer != null && writtenBy.isEmpty()) GetInfoRow(tr("Composer", "作曲"), composer)
+                info?.recordLabel?.takeIf { it.isNotBlank() }?.let { GetInfoRow(tr("Label", "厂牌"), it) }
                 info?.isrc?.takeIf { it.isNotBlank() }?.let { GetInfoRow("ISRC", it) }
                 info?.copyright?.takeIf { it.isNotBlank() }?.let {
                     // Copyright can be long — give it its own full-width line rather than a cramped row.
@@ -3458,7 +3459,7 @@ internal fun GetInfoDialog(
                 }
                 Spacer(Modifier.height(14.dp))
             }
-            GetInfoSection("TECHNICAL")
+            GetInfoSection(tr("TECHNICAL", "技术信息"))
             GetInfoRow("ID", song.id)
             Spacer(Modifier.height(18.dp))
             AmClickBox(
@@ -3466,7 +3467,7 @@ internal fun GetInfoDialog(
                 containerColor = Color(0xFF2A2A2C), focusedColor = Color(0xFF3A3A3C),
                 modifier = Modifier.fillMaxWidth().focusRequester(doneFocus),
             ) { Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), Alignment.Center) {
-                Text("Done", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                Text(tr("Done", "完成"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White)
             } }
         }
     }

@@ -522,7 +522,7 @@ fun AppShell(modifier: Modifier = Modifier) {
                     .padding(horizontal = 16.dp, vertical = 10.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                    androidx.compose.material3.Text("Token expired — re-enter at :8080", color = androidx.compose.ui.graphics.Color.White, fontSize = 13.sp)
+                    androidx.compose.material3.Text(com.applemusicktv.util.tr("Token expired — re-enter at :8080", "Token 已过期 — 请在 :8080 网页重新填入"), color = androidx.compose.ui.graphics.Color.White, fontSize = 13.sp)
                     com.applemusicktv.ui.components.AmClickBox(
                         onClick = { playerVm.dismissMutExpired() },
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
@@ -544,7 +544,7 @@ fun AppShell(modifier: Modifier = Modifier) {
                     .padding(horizontal = 14.dp, vertical = 6.dp),
             ) {
                 androidx.compose.material3.Text(
-                    "PLAYING PREVIEWS — set token at :8080",
+                    com.applemusicktv.util.tr("PLAYING PREVIEWS — set token at :8080", "当前为试听模式 — 请在 :8080 网页设置 Token"),
                     color = androidx.compose.ui.graphics.Color.White,
                     fontSize = 11.sp,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
@@ -572,7 +572,7 @@ fun AppShell(modifier: Modifier = Modifier) {
                     verticalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
                     androidx.compose.material3.Text(
-                        androidx.compose.ui.res.stringResource(com.applemusicktv.R.string.exit_title),
+                        com.applemusicktv.util.tr("Exit Apple Music TV?", "退出 Apple Music TV？"),
                         color = Color.White,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -586,7 +586,7 @@ fun AppShell(modifier: Modifier = Modifier) {
                             focusedColor = Color(0xFF5A5A5C),
                         ) {
                             androidx.compose.material3.Text(
-                                androidx.compose.ui.res.stringResource(com.applemusicktv.R.string.action_cancel),
+                                com.applemusicktv.util.tr("Cancel", "取消"),
                                 color = Color.White,
                                 modifier = Modifier.padding(horizontal = 28.dp, vertical = 12.dp),
                             )
@@ -611,7 +611,7 @@ fun AppShell(modifier: Modifier = Modifier) {
                             focusedColor = Color(0xFFD44040),
                         ) {
                             androidx.compose.material3.Text(
-                                androidx.compose.ui.res.stringResource(com.applemusicktv.R.string.action_exit),
+                                com.applemusicktv.util.tr("Exit", "退出"),
                                 color = Color.White,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(horizontal = 28.dp, vertical = 12.dp),
@@ -816,7 +816,7 @@ fun AppShell(modifier: Modifier = Modifier) {
                         // Warn here (tab-open only) — NOT on Back, where the hint makes no sense.
                         if (isOnNowPlaying && videoActive && tab != TopNavTab.NowPlaying) {
                             android.widget.Toast.makeText(
-                                appContext, "Press Back to return to the previous screen",
+                                appContext, com.applemusicktv.util.tr("Press Back to return to the previous screen", "按返回键回到上一页"),
                                 android.widget.Toast.LENGTH_SHORT
                             ).show()
                         }

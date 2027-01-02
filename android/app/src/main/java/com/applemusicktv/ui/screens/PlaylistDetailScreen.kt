@@ -32,6 +32,7 @@ import com.applemusicktv.data.model.Song
 import com.applemusicktv.ui.components.Glyph
 import com.applemusicktv.ui.components.Icon
 import com.applemusicktv.ui.components.AmClickBox
+import com.applemusicktv.util.tr
 import com.applemusicktv.ui.viewmodel.PlaylistDetailViewModel
 import com.applemusicktv.ui.viewmodel.PlayerViewModel
 
@@ -149,7 +150,7 @@ fun PlaylistDetailScreen(
             if (state.curatorName.isNotEmpty())
                 Text(state.curatorName, fontSize = 15.sp, color = Color(0xFFFA233B), modifier = Modifier.padding(top = 4.dp))
             if (state.tracks.isNotEmpty())
-                Text("${state.tracks.size} songs", fontSize = 12.sp, color = Color(0xFF555555), modifier = Modifier.padding(top = 4.dp))
+                Text(tr("${state.tracks.size} songs", "共 ${state.tracks.size} 首歌曲"), fontSize = 12.sp, color = Color(0xFF555555), modifier = Modifier.padding(top = 4.dp))
         }
 
         // Right panel — Play/Shuffle header + track list
@@ -159,7 +160,7 @@ fun PlaylistDetailScreen(
                     CircularProgressIndicator(color = Color(0xFFFA233B))
                 }
                 state.tracks.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) {
-                    Text("No tracks", color = Color(0xFF555555), fontSize = 14.sp)
+                    Text(tr("No tracks", "暂无曲目"), color = Color(0xFF555555), fontSize = 14.sp)
                 }
                 else -> {
                     LazyColumn(
@@ -175,13 +176,13 @@ fun PlaylistDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            PillButton(Glyph.PLAY, "Play", Color(0xFFFA233B), Color(0xFFFF3B54)) {
+                            PillButton(Glyph.PLAY, tr("Play", "播放"), Color(0xFFFA233B), Color(0xFFFF3B54)) {
                                 playerVm.playAlbum(sortedTracks, 0,
                                     containerGlobalId = playlistId.takeIf { it.startsWith("pl.") },
                                     containerLibraryId = playlistId.takeIf { it.startsWith("p.") },
                                     featureName = "playlist_detail")   // mixed queue; videos route to the video player
                             }
-                            PillButton(Glyph.SHUFFLE, "Shuffle", Color(0xFF2A2A2C), Color(0xFF3A3A3C)) {
+                            PillButton(Glyph.SHUFFLE, tr("Shuffle", "随机播放"), Color(0xFF2A2A2C), Color(0xFF3A3A3C)) {
                                 playerVm.playAlbum(sortedTracks.shuffled(), 0, shuffle = true,
                                     containerGlobalId = playlistId.takeIf { it.startsWith("pl.") },
                                     containerLibraryId = playlistId.takeIf { it.startsWith("p.") },
@@ -213,15 +214,15 @@ fun PlaylistDetailScreen(
             artworkUrl = s.artworkUrl,
             onDismiss = dismissMenu,
             actions = buildList {
-                add(com.applemusicktv.ui.components.AmMenuAction("Play Next", com.applemusicktv.ui.components.Glyph.PLAY_NEXT) { playerVm.playNext(s); dismissMenu() })
-                add(com.applemusicktv.ui.components.AmMenuAction("Add to Queue", com.applemusicktv.ui.components.Glyph.QUEUE_ADD) { playerVm.addToQueue(s); dismissMenu() })
-                add(com.applemusicktv.ui.components.AmMenuAction("Create Station", com.applemusicktv.ui.components.Glyph.RADIO) { playerVm.createSongStation(s); dismissMenu() })
-                add(com.applemusicktv.ui.components.AmMenuAction("Add to…", com.applemusicktv.ui.components.Glyph.ADD_TO) { addToSong = s; dismissMenu() })
-                add(com.applemusicktv.ui.components.AmMenuAction("Love", com.applemusicktv.ui.components.Glyph.STAR) { playerVm.rateSong(s, 1); dismissMenu() })
-                add(com.applemusicktv.ui.components.AmMenuAction("Dislike", com.applemusicktv.ui.components.Glyph.CLOSE) { playerVm.rateSong(s, -1); dismissMenu() })
-                add(com.applemusicktv.ui.components.AmMenuAction("Get Info", com.applemusicktv.ui.components.Glyph.INFO) { infoSong = s; dismissMenu() })
-                s.artistId?.let { aid -> add(com.applemusicktv.ui.components.AmMenuAction("Go to Artist", com.applemusicktv.ui.components.Glyph.ARTIST) { onArtistClick(aid); dismissMenu() }) }
-                s.albumId?.let  { alid -> add(com.applemusicktv.ui.components.AmMenuAction("Go to Album", com.applemusicktv.ui.components.Glyph.ALBUM) { onAlbumClick(alid); dismissMenu() }) }
+                add(com.applemusicktv.ui.components.AmMenuAction(tr("Play Next", "下一首播放"), com.applemusicktv.ui.components.Glyph.PLAY_NEXT) { playerVm.playNext(s); dismissMenu() })
+                add(com.applemusicktv.ui.components.AmMenuAction(tr("Add to Queue", "添加到待播清单"), com.applemusicktv.ui.components.Glyph.QUEUE_ADD) { playerVm.addToQueue(s); dismissMenu() })
+                add(com.applemusicktv.ui.components.AmMenuAction(tr("Create Station", "创建电台"), com.applemusicktv.ui.components.Glyph.RADIO) { playerVm.createSongStation(s); dismissMenu() })
+                add(com.applemusicktv.ui.components.AmMenuAction(tr("Add to…", "添加到…"), com.applemusicktv.ui.components.Glyph.ADD_TO) { addToSong = s; dismissMenu() })
+                add(com.applemusicktv.ui.components.AmMenuAction(tr("Love", "喜爱"), com.applemusicktv.ui.components.Glyph.STAR) { playerVm.rateSong(s, 1); dismissMenu() })
+                add(com.applemusicktv.ui.components.AmMenuAction(tr("Dislike", "减少推荐"), com.applemusicktv.ui.components.Glyph.CLOSE) { playerVm.rateSong(s, -1); dismissMenu() })
+                add(com.applemusicktv.ui.components.AmMenuAction(tr("Get Info", "查看歌曲信息"), com.applemusicktv.ui.components.Glyph.INFO) { infoSong = s; dismissMenu() })
+                s.artistId?.let { aid -> add(com.applemusicktv.ui.components.AmMenuAction(tr("Go to Artist", "前往艺人"), com.applemusicktv.ui.components.Glyph.ARTIST) { onArtistClick(aid); dismissMenu() }) }
+                s.albumId?.let  { alid -> add(com.applemusicktv.ui.components.AmMenuAction(tr("Go to Album", "前往专辑"), com.applemusicktv.ui.components.Glyph.ALBUM) { onAlbumClick(alid); dismissMenu() }) }
             },
         )
     }
@@ -236,8 +237,10 @@ fun PlaylistDetailScreen(
     } // outer Box
 }
 
-private enum class PlaylistSort(val label: String) {
-    DEFAULT("Default"), TITLE("Title"), ARTIST("Artist"), ALBUM("Album")
+private enum class PlaylistSort(private val enLabel: String, private val zhLabel: String) {
+    DEFAULT("Default", "默认顺序"), TITLE("Title", "标题"), ARTIST("Artist", "艺人"), ALBUM("Album", "专辑");
+
+    val label: String get() = tr(enLabel, zhLabel)
 }
 
 /** Round sort button (right side of the header) — opens the sort popup. */
@@ -273,7 +276,7 @@ private fun PlaylistSortDialog(
             modifier = Modifier.width(340.dp),
         ) {
             Column(Modifier.padding(vertical = 18.dp)) {
-                Text("Sort By", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                Text(tr("Sort By", "排序方式"), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White,
                     modifier = Modifier.padding(start = 22.dp, bottom = 10.dp))
                 PlaylistSort.entries.forEachIndexed { i, opt ->
                     PlaylistSortRow(opt.label, opt == current,
@@ -283,8 +286,8 @@ private fun PlaylistSortDialog(
                 }
                 Box(Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 22.dp)
                     .height(1.dp).background(Color(0xFF3A3A3C)))
-                PlaylistSortRow("Ascending", !descending) { onPick(current, false) }
-                PlaylistSortRow("Descending", descending) { onPick(current, true) }
+                PlaylistSortRow(tr("Ascending", "升序"), !descending) { onPick(current, false) }
+                PlaylistSortRow(tr("Descending", "降序"), descending) { onPick(current, true) }
             }
         }
         LaunchedEffect(Unit) { firstFocus.requestFocus() }

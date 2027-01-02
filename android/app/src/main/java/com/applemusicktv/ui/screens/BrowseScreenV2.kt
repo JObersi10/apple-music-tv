@@ -61,11 +61,11 @@ fun BrowseScreenV2(
     if (state.error != null) {
         Box(modifier.fillMaxSize(), Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Could not connect to server", color = Color(0xFFFF453A), fontSize = 16.sp)
+                Text(com.applemusicktv.util.tr("Could not connect to server", "无法连接到服务器"), color = Color(0xFFFF453A), fontSize = 16.sp)
                 Text(state.error ?: "", color = Color(0xFF555555), fontSize = 12.sp)
                 Spacer(Modifier.height(16.dp))
                 com.applemusicktv.ui.components.AmClickBox(onClick = vm::load, containerColor = AmTokens.Color.Accent, focusedColor = AmTokens.Color.Accent) {
-                    Text("Retry", color = Color.White, modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp))
+                    Text(com.applemusicktv.util.tr("Retry", "重试"), color = Color.White, modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp))
                 }
             }
         }
@@ -73,7 +73,7 @@ fun BrowseScreenV2(
     }
     if (state.shelves.isEmpty()) {
         Box(modifier.fillMaxSize(), Alignment.Center) {
-            Text("No content available", color = Color(0xFF555555), fontSize = 14.sp)
+            Text(com.applemusicktv.util.tr("No content available", "暂无可用内容"), color = Color(0xFF555555), fontSize = 14.sp)
         }
         return
     }

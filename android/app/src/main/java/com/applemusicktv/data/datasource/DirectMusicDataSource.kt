@@ -51,7 +51,10 @@ class DirectMusicDataSource @Inject constructor(private val api: DirectAppleApi)
     suspend fun detectStorefront() {
         runCatching {
             val sf = api.storefront().data.firstOrNull()?.id
-            if (!sf.isNullOrEmpty()) storefront = sf
+            if (!sf.isNullOrEmpty()) {
+                storefront = sf
+                com.applemusicktv.util.AppLang.updateStorefront(sf)
+            }
         }
     }
 

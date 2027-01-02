@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.*
 import coil.compose.AsyncImage
+import com.applemusicktv.util.tr
 import com.applemusicktv.ui.theme.AmTokens
 
 /**
@@ -215,7 +216,7 @@ fun SectionHeader(title: String, modifier: Modifier = Modifier, onSeeAll: (() ->
         )
         if (onSeeAll != null) {
             Text(
-                text = "See All",
+                text = tr("See All", "查看全部"),
                 color = AmTokens.Color.Accent,
                 fontSize = AmTokens.Type.SubtitleSize,
                 fontWeight = AmTokens.Type.TitleWeight,
@@ -510,21 +511,21 @@ fun CardContextMenu(
     val pinned = pinsVm.isPinned(pinType, item.id)
     if (addTo) { AddToDialog(playerVm, song, onDismiss = { addTo = false; onDismiss() }); return }
     val actions = buildList {
-        add(AmMenuAction(if (pinned) "Unpin" else "Pin", Glyph.PIN) { pinsVm.togglePin(pinItem); onDismiss() })
+        add(AmMenuAction(if (pinned) tr("Unpin", "取消置顶") else tr("Pin", "置顶"), Glyph.PIN) { pinsVm.togglePin(pinItem); onDismiss() })
         if (isSong || isVideo) {
-            add(AmMenuAction("Play Next", Glyph.PLAY_NEXT) { playerVm.playNext(song); onDismiss() })
-            add(AmMenuAction("Add to Queue", Glyph.QUEUE_ADD) { playerVm.addToQueue(song); onDismiss() })
-            if (isSong) add(AmMenuAction("Add to…", Glyph.ADD_TO) { addTo = true })
+            add(AmMenuAction(tr("Play Next", "下一首播放"), Glyph.PLAY_NEXT) { playerVm.playNext(song); onDismiss() })
+            add(AmMenuAction(tr("Add to Queue", "添加到待播清单"), Glyph.QUEUE_ADD) { playerVm.addToQueue(song); onDismiss() })
+            if (isSong) add(AmMenuAction(tr("Add to…", "添加到…"), Glyph.ADD_TO) { addTo = true })
             if (isSong) {
-                add(AmMenuAction("Love", Glyph.STAR) { playerVm.rateSong(song, 1); onDismiss() })
-                add(AmMenuAction("Dislike", Glyph.CLOSE) { playerVm.rateSong(song, -1); onDismiss() })
+                add(AmMenuAction(tr("Love", "喜爱"), Glyph.STAR) { playerVm.rateSong(song, 1); onDismiss() })
+                add(AmMenuAction(tr("Dislike", "减少推荐"), Glyph.CLOSE) { playerVm.rateSong(song, -1); onDismiss() })
             }
         }
         if (showGoToArtist) artistId?.takeIf { it.isNotBlank() }?.let { aid ->
-            add(AmMenuAction("Go to Artist", Glyph.ARTIST) { onArtist(aid); onDismiss() })
+            add(AmMenuAction(tr("Go to Artist", "前往艺人"), Glyph.ARTIST) { onArtist(aid); onDismiss() })
         }
-        if (isSong) add(AmMenuAction("Go to Album", Glyph.ALBUM) { onAlbum(albumId ?: item.id); onDismiss() })
-        if (!isSong && !isVideo) add(AmMenuAction("Open", Glyph.ALBUM) { onAlbum(item.id); onDismiss() })
+        if (isSong) add(AmMenuAction(tr("Go to Album", "前往专辑"), Glyph.ALBUM) { onAlbum(albumId ?: item.id); onDismiss() })
+        if (!isSong && !isVideo) add(AmMenuAction(tr("Open", "打开"), Glyph.ALBUM) { onAlbum(item.id); onDismiss() })
     }
     AmContextMenu(
         title = item.title,

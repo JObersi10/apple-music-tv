@@ -25,11 +25,13 @@ import javax.inject.Singleton
  * start the blend mid-song (a true DJ cut) — the outgoing track is faded out early at that point and
  * the next one mixed in on-beat. Tempo-lock still adapts automatically regardless of the start point.
  */
-enum class AutoMixPoint(val id: Int, val label: String, val frac: Float) {
-    END(0, "End of song", 1f),
-    DYNAMIC(1, "Dynamic (auto-detect)", 1f),
-    LATER(2, "Last quarter", 0.75f),
-    HALF(3, "Halfway", 0.5f);
+enum class AutoMixPoint(val id: Int, private val enLabel: String, private val zhLabel: String, val frac: Float) {
+    END(0, "End of song", "曲末过渡", 1f),
+    DYNAMIC(1, "Dynamic (auto-detect)", "智能识别", 1f),
+    LATER(2, "Last quarter", "后四分之一", 0.75f),
+    HALF(3, "Halfway", "歌曲中段", 0.5f);
+
+    val label: String get() = com.applemusicktv.util.tr(enLabel, zhLabel)
     companion object {
         fun from(id: Int) = entries.firstOrNull { it.id == id } ?: END
         /** Basic view cycles END↔DYNAMIC only; LATER/HALF are advanced manual overrides. */

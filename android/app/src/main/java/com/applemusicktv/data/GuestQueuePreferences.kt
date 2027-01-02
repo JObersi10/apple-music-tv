@@ -10,11 +10,14 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /** What a guest phone may do, set on the TV. Ordered — each level includes everything below it. */
-enum class GuestLevel(val label: String, val hint: String) {
-    OFF("Off", "Guests can't connect at all — every guest route returns 403."),
-    ADD("Add only", "Guests can search and add songs / play-next. No reordering, no transport."),
-    REORDER("+ Reorder", "Guests can also reorder the guest queue (↑ / ↓)."),
-    TRANSPORT("+ Transport", "Guests can also play / pause from their phone.");
+enum class GuestLevel(private val enLabel: String, private val zhLabel: String, private val enHint: String, private val zhHint: String) {
+    OFF("Off", "关闭", "Guests can't connect at all — every guest route returns 403.", "禁止访客连接，所有访客请求将被拒绝。"),
+    ADD("Add only", "仅点歌", "Guests can search and add songs / play-next. No reordering, no transport.", "允许访客搜索并添加歌曲或下一首播放，不可排序或控制播放。"),
+    REORDER("+ Reorder", "+ 调整顺序", "Guests can also reorder the guest queue (↑ / ↓).", "同时允许访客调整待播清单中的歌曲顺序。"),
+    TRANSPORT("+ Transport", "+ 播放控制", "Guests can also play / pause from their phone.", "同时允许访客在手机端控制播放与暂停。");
+
+    val label: String get() = com.applemusicktv.util.tr(enLabel, zhLabel)
+    val hint: String get() = com.applemusicktv.util.tr(enHint, zhHint)
 
     val canAdd: Boolean get() = ordinal >= ADD.ordinal
     val canReorder: Boolean get() = ordinal >= REORDER.ordinal

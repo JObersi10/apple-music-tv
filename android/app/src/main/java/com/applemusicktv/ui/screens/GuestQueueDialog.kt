@@ -64,15 +64,15 @@ fun GuestQueueDialog(
                     // shows in full (they were being cut off). Selected row = red-tint fill + check,
                     // hairline dividers between rows — Apple-style.
                     Column(Modifier.weight(1f)) {
-                        Text("Guest Queue", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(com.applemusicktv.util.tr("Guest Queue", "访客点歌"), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            "Scan with a phone to search and add songs to the queue.",
+                            com.applemusicktv.util.tr("Scan with a phone to search and add songs to the queue.", "使用手机扫码即可搜索并添加歌曲到待播清单。"),
                             fontSize = 12.sp, color = Color(0xFF9A9A9C),
                         )
                         Spacer(Modifier.height(16.dp))
                         Text(
-                            "GUESTS MAY",
+                            com.applemusicktv.util.tr("GUESTS MAY", "访客权限"),
                             fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF808082),
                             letterSpacing = 0.8.sp,
                         )
@@ -128,7 +128,7 @@ fun GuestQueueDialog(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Box(Modifier.fillMaxWidth().padding(vertical = 13.dp), Alignment.Center) {
-                        Text("Done", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                        Text(com.applemusicktv.util.tr("Done", "完成"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                     }
                 }
             }
