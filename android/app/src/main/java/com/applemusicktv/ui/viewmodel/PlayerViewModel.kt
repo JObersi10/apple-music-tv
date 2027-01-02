@@ -92,12 +92,14 @@ private const val CAPTURE_PCM = false
  *   beat — only size moves — so the black never pumps.
  * - [BLACK]: plain black, no blobs, no beat.
  */
-enum class NowPlayingBackground(val label: String) {
-    DYNAMIC("Dynamic"),
-    LAVALAMP("Lava Lamp"),
-    PROJECTOR("Projector"),
-    BLACK("Black"),
+enum class NowPlayingBackground(private val enLabel: String, private val zhLabel: String) {
+    DYNAMIC("Dynamic", "动态流光"),
+    LAVALAMP("Lava Lamp", "熔岩灯"),
+    PROJECTOR("Projector", "投影光晕"),
+    BLACK("Black", "纯黑"),
     ;
+
+    val label: String get() = com.applemusicktv.util.tr(enLabel, zhLabel)
 
     companion object {
         fun fromName(name: String?): NowPlayingBackground =

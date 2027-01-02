@@ -36,6 +36,7 @@ import com.applemusicktv.data.model.Song
 import com.applemusicktv.ui.components.Glyph
 import com.applemusicktv.ui.components.Icon
 import com.applemusicktv.ui.components.AmClickBox
+import com.applemusicktv.util.tr
 import com.applemusicktv.ui.viewmodel.AlbumDetailViewModel
 import com.applemusicktv.ui.viewmodel.PlayerViewModel
 
@@ -201,11 +202,11 @@ fun AlbumDetailScreen(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    PillButton(Glyph.PLAY, "Play", Color(0xFFFA233B), Color(0xFFFF3B54),
+                    PillButton(Glyph.PLAY, tr("Play", "播放"), Color(0xFFFA233B), Color(0xFFFF3B54),
                         modifier = Modifier.focusRequester(playFocus)) {
                         playerVm.playAlbum(state.tracks)
                     }
-                    PillButton(Glyph.SHUFFLE, "Shuffle", Color(0xFF2A2A2C), Color(0xFF3A3A3C)) {
+                    PillButton(Glyph.SHUFFLE, tr("Shuffle", "随机播放"), Color(0xFF2A2A2C), Color(0xFF3A3A3C)) {
                         playerVm.playAlbum(state.tracks.shuffled(), shuffle = true)
                     }
                 }
@@ -224,7 +225,7 @@ fun AlbumDetailScreen(
             // Music Videos shelf — the album's own MVs (or the artist's related ones), at the bottom.
             if (state.musicVideos.isNotEmpty()) {
                 item {
-                    Text("Music Videos", color = androidx.compose.ui.graphics.Color.White,
+                    Text(tr("Music Videos", "音乐视频"), color = androidx.compose.ui.graphics.Color.White,
                         fontSize = 18.sp, fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(start = 4.dp, top = 20.dp, bottom = 8.dp))
                 }
@@ -282,15 +283,15 @@ fun AlbumDetailScreen(
             artworkUrl = s.artworkUrl,
             onDismiss = dismissMenu,
             actions = buildList {
-                add(com.applemusicktv.ui.components.AmMenuAction("Play Next", com.applemusicktv.ui.components.Glyph.PLAY_NEXT) { playerVm.playNext(s); dismissMenu() })
-                add(com.applemusicktv.ui.components.AmMenuAction("Add to Queue", com.applemusicktv.ui.components.Glyph.QUEUE_ADD) { playerVm.addToQueue(s); dismissMenu() })
-                add(com.applemusicktv.ui.components.AmMenuAction("Add to…", com.applemusicktv.ui.components.Glyph.ADD_TO) { addToSong = s; dismissMenu() })
-                add(com.applemusicktv.ui.components.AmMenuAction("Create Station", com.applemusicktv.ui.components.Glyph.RADIO) { playerVm.createSongStation(s); dismissMenu() })
-                add(com.applemusicktv.ui.components.AmMenuAction("Love", com.applemusicktv.ui.components.Glyph.STAR) { playerVm.rateSong(s, 1); dismissMenu() })
-                add(com.applemusicktv.ui.components.AmMenuAction("Dislike", com.applemusicktv.ui.components.Glyph.CLOSE) { playerVm.rateSong(s, -1); dismissMenu() })
-                add(com.applemusicktv.ui.components.AmMenuAction("Get Info", com.applemusicktv.ui.components.Glyph.INFO) { infoSong = s; dismissMenu() })
-                if (goArtist != null) add(com.applemusicktv.ui.components.AmMenuAction("Go to Artist", com.applemusicktv.ui.components.Glyph.ARTIST) { onArtistClick(goArtist); dismissMenu() })
-                if (goAlbum  != null) add(com.applemusicktv.ui.components.AmMenuAction("Go to Album", com.applemusicktv.ui.components.Glyph.ALBUM) { onAlbumClick(goAlbum); dismissMenu() })
+                add(com.applemusicktv.ui.components.AmMenuAction(tr("Play Next", "下一首播放"), com.applemusicktv.ui.components.Glyph.PLAY_NEXT) { playerVm.playNext(s); dismissMenu() })
+                add(com.applemusicktv.ui.components.AmMenuAction(tr("Add to Queue", "添加到待播清单"), com.applemusicktv.ui.components.Glyph.QUEUE_ADD) { playerVm.addToQueue(s); dismissMenu() })
+                add(com.applemusicktv.ui.components.AmMenuAction(tr("Add to…", "添加到…"), com.applemusicktv.ui.components.Glyph.ADD_TO) { addToSong = s; dismissMenu() })
+                add(com.applemusicktv.ui.components.AmMenuAction(tr("Create Station", "创建电台"), com.applemusicktv.ui.components.Glyph.RADIO) { playerVm.createSongStation(s); dismissMenu() })
+                add(com.applemusicktv.ui.components.AmMenuAction(tr("Love", "喜爱"), com.applemusicktv.ui.components.Glyph.STAR) { playerVm.rateSong(s, 1); dismissMenu() })
+                add(com.applemusicktv.ui.components.AmMenuAction(tr("Dislike", "减少推荐"), com.applemusicktv.ui.components.Glyph.CLOSE) { playerVm.rateSong(s, -1); dismissMenu() })
+                add(com.applemusicktv.ui.components.AmMenuAction(tr("Get Info", "查看歌曲信息"), com.applemusicktv.ui.components.Glyph.INFO) { infoSong = s; dismissMenu() })
+                if (goArtist != null) add(com.applemusicktv.ui.components.AmMenuAction(tr("Go to Artist", "前往艺人"), com.applemusicktv.ui.components.Glyph.ARTIST) { onArtistClick(goArtist); dismissMenu() })
+                if (goAlbum  != null) add(com.applemusicktv.ui.components.AmMenuAction(tr("Go to Album", "前往专辑"), com.applemusicktv.ui.components.Glyph.ALBUM) { onAlbumClick(goAlbum); dismissMenu() })
             },
         )
     }

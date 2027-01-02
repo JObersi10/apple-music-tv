@@ -34,6 +34,7 @@ import com.applemusicktv.data.datasource.RadioStation
 import com.applemusicktv.data.model.Album
 import com.applemusicktv.ui.theme.AmTokens
 import com.applemusicktv.ui.viewmodel.PlayerViewModel
+import com.applemusicktv.util.tr
 import com.applemusicktv.ui.viewmodel.RadioViewModel
 
 /**
@@ -82,9 +83,9 @@ fun RadioScreen(
         // ── Local Radio (internet-radio directory) ──────────────────────────────
         item {
             Column(Modifier.padding(top = 14.dp)) {
-                Text("Local Radio", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
+                Text(tr("Local Radio", "网络电台"), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
                     modifier = Modifier.padding(start = 8.dp, bottom = 4.dp))
-                Text("Free internet stations from around the world", fontSize = 11.sp, color = Color(0xFF777777),
+                Text(tr("Free internet stations from around the world", "来自世界各地的免费网络广播电台"), fontSize = 11.sp, color = Color(0xFF777777),
                     modifier = Modifier.padding(start = 8.dp, bottom = 12.dp))
                 // Search
                 Row(
@@ -99,16 +100,16 @@ fun RadioScreen(
                         keyboardActions = KeyboardActions(onSearch = { vm.search() }),
                         modifier = Modifier.weight(1f),
                         decorationBox = { inner ->
-                            if (state.query.isEmpty()) Text("Search stations…", color = Color(0xFF555555), fontSize = 14.sp)
+                            if (state.query.isEmpty()) Text(tr("Search stations…", "搜索电台…"), color = Color(0xFF555555), fontSize = 14.sp)
                             inner()
                         },
                     )
-                    Chip("Go") { vm.search() }
+                    Chip(tr("Go", "搜索")) { vm.search() }
                 }
                 Spacer(Modifier.height(12.dp))
                 // Country chips
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SelChip("Popular", state.activeCountry == "") { vm.selectPopular() }
+                    SelChip(tr("Popular", "热门"), state.activeCountry == "") { vm.selectPopular() }
                     state.countries.forEach { c -> SelChip(c, state.activeCountry == c) { vm.selectCountry(c) } }
                     if (adding) {
                         Row(
@@ -123,7 +124,7 @@ fun RadioScreen(
                                 keyboardActions = KeyboardActions(onDone = { vm.addCountry(addDraft); addDraft = ""; adding = false }),
                                 modifier = Modifier.width(120.dp).focusRequester(addFocus),
                                 decorationBox = { inner ->
-                                    if (addDraft.isEmpty()) Text("Country name…", color = Color(0xFF555555), fontSize = 13.sp)
+                                    if (addDraft.isEmpty()) Text(tr("Country name…", "国家/地区名称…"), color = Color(0xFF555555), fontSize = 13.sp)
                                     inner()
                                 },
                             )
@@ -139,7 +140,7 @@ fun RadioScreen(
         if (state.loading && state.stations.isEmpty()) {
             item { Box(Modifier.fillMaxWidth().height(120.dp), Alignment.Center) { CircularProgressIndicator(color = Color(0xFFFA233B)) } }
         } else if (state.stations.isEmpty()) {
-            item { Box(Modifier.fillMaxWidth().height(80.dp), Alignment.Center) { Text("No stations found", color = Color(0xFF666666), fontSize = 14.sp) } }
+            item { Box(Modifier.fillMaxWidth().height(80.dp), Alignment.Center) { Text(tr("No stations found", "未找到电台"), color = Color(0xFF666666), fontSize = 14.sp) } }
         } else {
             items(state.stations, key = { "ir-" + it.id }) { st ->
                 StationRow(st) { playerVm.playInternetRadio(st.name, st.streamUrl, st.tags.ifBlank { st.country }, st.faviconUrl) }

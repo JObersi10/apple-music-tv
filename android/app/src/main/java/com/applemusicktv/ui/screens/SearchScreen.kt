@@ -38,6 +38,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.tv.material3.*
 import com.applemusicktv.ui.components.AlbumCard
 import com.applemusicktv.ui.viewmodel.SearchViewModel
+import com.applemusicktv.util.tr
 import com.applemusicktv.data.repository.Curator
 
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -78,7 +79,7 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
     // Match Listen Now: no boxed-in 48dp margin. Header is inset 48, the content lists
     // carry their own horizontal contentPadding so rows bleed to the screen edge.
     Column(modifier = modifier.fillMaxSize().padding(top = 28.dp)) {
-        Text("Search", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
+        Text(tr("Search", "搜索"), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
             modifier = Modifier.padding(start = 24.dp))
         Spacer(Modifier.height(10.dp))
 
@@ -109,7 +110,7 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
                             else if (hasFocused && editing) editing = false
                         },
                     decorationBox = { inner ->
-                        if (state.query.isEmpty()) Text("Artists, albums, songs…", color = Color(0xFF555555), fontSize = 15.sp)
+                        if (state.query.isEmpty()) Text(tr("Artists, albums, songs…", "艺人、专辑、歌曲…"), color = Color(0xFF555555), fontSize = 15.sp)
                         inner()
                     }
                 )
@@ -140,7 +141,7 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
                 ) {
                     Box(Modifier.fillMaxSize().padding(horizontal = 14.dp), contentAlignment = Alignment.CenterStart) {
                         Text(
-                            state.query.ifEmpty { "Search — press to type…" },
+                            state.query.ifEmpty { tr("Search — press to type…", "搜索 — 按确认键输入…") },
                             color = if (state.query.isEmpty()) Color(0xFF777777) else Color.White,
                             fontSize = 15.sp,
                         )
@@ -178,15 +179,15 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
                 isVideoArt = ms.type.contains("music-video"),
                 onDismiss = { menuSong = null },
                 actions = buildList {
-                    add(com.applemusicktv.ui.components.AmMenuAction("Play Next", com.applemusicktv.ui.components.Glyph.PLAY_NEXT) { playerVm.playNext(ms); menuSong = null })
-                    add(com.applemusicktv.ui.components.AmMenuAction("Add to Queue", com.applemusicktv.ui.components.Glyph.QUEUE_ADD) { playerVm.addToQueue(ms); menuSong = null })
-                    add(com.applemusicktv.ui.components.AmMenuAction("Create Station", com.applemusicktv.ui.components.Glyph.RADIO) { playerVm.createSongStation(ms); menuSong = null })
+                    add(com.applemusicktv.ui.components.AmMenuAction(tr("Play Next", "下一首播放"), com.applemusicktv.ui.components.Glyph.PLAY_NEXT) { playerVm.playNext(ms); menuSong = null })
+                    add(com.applemusicktv.ui.components.AmMenuAction(tr("Add to Queue", "添加到待播清单"), com.applemusicktv.ui.components.Glyph.QUEUE_ADD) { playerVm.addToQueue(ms); menuSong = null })
+                    add(com.applemusicktv.ui.components.AmMenuAction(tr("Create Station", "创建电台"), com.applemusicktv.ui.components.Glyph.RADIO) { playerVm.createSongStation(ms); menuSong = null })
                     if (!ms.type.contains("music-video")) {
-                        add(com.applemusicktv.ui.components.AmMenuAction("Love", com.applemusicktv.ui.components.Glyph.STAR) { playerVm.rateSong(ms, 1); menuSong = null })
-                        add(com.applemusicktv.ui.components.AmMenuAction("Dislike", com.applemusicktv.ui.components.Glyph.CLOSE) { playerVm.rateSong(ms, -1); menuSong = null })
+                        add(com.applemusicktv.ui.components.AmMenuAction(tr("Love", "喜爱"), com.applemusicktv.ui.components.Glyph.STAR) { playerVm.rateSong(ms, 1); menuSong = null })
+                        add(com.applemusicktv.ui.components.AmMenuAction(tr("Dislike", "减少推荐"), com.applemusicktv.ui.components.Glyph.CLOSE) { playerVm.rateSong(ms, -1); menuSong = null })
                     }
-                    ms.artistId?.let { aid -> add(com.applemusicktv.ui.components.AmMenuAction("Go to Artist", com.applemusicktv.ui.components.Glyph.ARTIST) { onArtistClick(aid); menuSong = null }) }
-                    ms.albumId?.let { alid -> add(com.applemusicktv.ui.components.AmMenuAction("Go to Album", com.applemusicktv.ui.components.Glyph.ALBUM) { onAlbumClick(alid); menuSong = null }) }
+                    ms.artistId?.let { aid -> add(com.applemusicktv.ui.components.AmMenuAction(tr("Go to Artist", "前往艺人"), com.applemusicktv.ui.components.Glyph.ARTIST) { onArtistClick(aid); menuSong = null }) }
+                    ms.albumId?.let { alid -> add(com.applemusicktv.ui.components.AmMenuAction(tr("Go to Album", "前往专辑"), com.applemusicktv.ui.components.Glyph.ALBUM) { onAlbumClick(alid); menuSong = null }) }
                 },
             )
         }
@@ -207,7 +208,7 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
                     // its search page. Editorial playlists first (what the user missed), then artist,
                     // album and the #1 song, so the best match is one focus move away.
                     item {
-                        Text("Top Results", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(bottom = 10.dp))
+                        Text(tr("Top Results", "最佳结果"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(bottom = 10.dp))
                         // contentPadding (not Modifier.padding) so a focused, scaled card can scroll
                         // fully into view and its halo isn't sliced at the row edges.
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 12.dp)) {
@@ -238,7 +239,7 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
                                         }
                                         Spacer(Modifier.height(6.dp))
                                         Text(artist.name, fontSize = 12.sp, color = Color.White, maxLines = 1)
-                                        Text("Artist", fontSize = 10.sp, color = Color(0xFF999999))
+                                        Text(tr("Artist", "艺人"), fontSize = 10.sp, color = Color(0xFF999999))
                                     }
                                 }
                             }
@@ -252,7 +253,7 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
                     }
                     if (results.curators.isNotEmpty()) {
                         item {
-                            Text("Categories", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(bottom = 10.dp))
+                            Text(tr("Categories", "分类"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(bottom = 10.dp))
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp)) {
                                 items(results.curators, key = { it.id }) { cur ->
                                     CuratorCard(cur, onClick = { onCuratorClick(cur.id, cur.kind) })
@@ -262,7 +263,7 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
                     }
                     if (results.playlists.isNotEmpty()) {
                         item {
-                            Text("Playlists", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(bottom = 10.dp))
+                            Text(tr("Playlists", "播放列表"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(bottom = 10.dp))
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp)) {
                                 items(results.playlists, key = { it.id }) { pl ->
                                     AlbumCard(album = pl, size = 130, onClick = { onPlaylistClick(pl.id, pl.title, pl.artworkUrl(500) ?: "") })
@@ -272,7 +273,7 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
                     }
                     if (results.artists.isNotEmpty()) {
                         item {
-                            Text("Artists", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(bottom = 10.dp))
+                            Text(tr("Artists", "艺人"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(bottom = 10.dp))
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp)) {
                                 items(results.artists, key = { it.id }) { artist ->
                                     Column(
@@ -307,7 +308,7 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
                     // Two columns of compact rows — a TV is wide, one column wasted it.
                     if (results.songs.isNotEmpty()) {
                         item {
-                            Text("Songs", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(bottom = 8.dp))
+                            Text(tr("Songs", "歌曲"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(bottom = 8.dp))
                         }
                         val rows = results.songs.chunked(2)
                         itemsIndexed(rows, key = { _, r -> r.first().id }) { rowIdx, row ->
@@ -355,7 +356,7 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
                     }
                     if (results.albums.isNotEmpty()) {
                         item {
-                            Text("Albums", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(bottom = 10.dp))
+                            Text(tr("Albums", "专辑"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(bottom = 10.dp))
                             LazyVerticalGrid(
                                 columns = GridCells.Fixed(7),
                                 horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -387,7 +388,7 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
                         if (recents.isNotEmpty()) {
                             item {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Recent", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                                    Text(tr("Recent", "最近搜索"), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                                     Spacer(Modifier.width(12.dp))
                                     com.applemusicktv.ui.components.AmClickBox(
                                         onClick = { vm.clearRecents() },
@@ -396,7 +397,7 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
                                         focusedColor = Color(0xFF3A3A3A),
                                         focusedScale = 1.05f,
                                     ) {
-                                        Text("Clear", fontSize = 12.sp, color = Color(0xFFBBBBBB),
+                                        Text(tr("Clear", "清除"), fontSize = 12.sp, color = Color(0xFFBBBBBB),
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
                                     }
                                 }
@@ -434,17 +435,17 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
                         // "More to Explore" — the editorial link list from apple.com's Browse footer.
                         // Each opens an editorial room via the "room" curator kind.
                         item {
-                            Text("More to Explore", fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
+                            Text(tr("More to Explore", "探索更多"), fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
                                 color = Color.White, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
                             // Triple(label, id, kind): rooms open editorial rooms, grouping opens a
                             // catalog grouping (Music Videos), apple-curator opens a curator page.
                             val links = listOf(
-                                Triple("Music Videos", "34", "grouping"),
-                                Triple("Behind the Songs", "1554941247", "apple-curator"),
-                                Triple("Charts", "6503108310", "room"),
-                                Triple("Browse by Genre", "6456176470", "room"),
-                                Triple("Moods & Activities", "6456176472", "room"),
-                                Triple("Decades", "6456176471", "room"),
+                                Triple(tr("Music Videos", "音乐视频"), "34", "grouping"),
+                                Triple(tr("Behind the Songs", "歌曲背后"), "1554941247", "apple-curator"),
+                                Triple(tr("Charts", "排行榜"), "6503108310", "room"),
+                                Triple(tr("Browse by Genre", "按流派浏览"), "6456176470", "room"),
+                                Triple(tr("Moods & Activities", "心情与场景"), "6456176472", "room"),
+                                Triple(tr("Decades", "年代金曲"), "6456176471", "room"),
                             )
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 links.forEach { (label, id, kind) ->
@@ -456,7 +457,7 @@ fun SearchScreen(playerVm: PlayerViewModel, onAlbumClick: (String) -> Unit = {},
                     }
                 } else {
                     Box(Modifier.fillMaxSize(), Alignment.Center) {
-                        Text("Start typing to search Apple Music", color = Color(0xFF555555), fontSize = 16.sp)
+                        Text(tr("Start typing to search Apple Music", "输入关键词搜索 Apple Music"), color = Color(0xFF555555), fontSize = 16.sp)
                     }
                 }
             }
@@ -525,7 +526,7 @@ private fun CuratorCard(cur: Curator, size: Int = 130, onClick: () -> Unit) {
         }
         Spacer(Modifier.height(6.dp))
         Text(cur.name, fontSize = 12.sp, color = Color.White, maxLines = 2)
-        Text("Category", fontSize = 10.sp, color = Color(0xFF999999))
+        Text(tr("Category", "分类"), fontSize = 10.sp, color = Color(0xFF999999))
     }
 }
 

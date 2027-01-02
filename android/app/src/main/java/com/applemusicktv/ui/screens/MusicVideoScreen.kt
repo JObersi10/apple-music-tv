@@ -228,7 +228,7 @@ fun MusicVideoScreen(
 
         if (state.error != null) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Can't play this video", color = Color(0xFFFF453A), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text(com.applemusicktv.util.tr("Can't play this video", "无法播放该视频"), color = Color(0xFFFF453A), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
                 Text(state.error ?: "", color = Color(0xFF888888), fontSize = 12.sp)
             }
@@ -272,7 +272,7 @@ fun MusicVideoScreen(
                             Text(state.title, color = Color.White, fontSize = 36.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp)
                         }
                         if (auds.isNotEmpty()) {
-                            PillButton("Audio", focus == MvTarget.AUDIO, onTap = {
+                            PillButton(com.applemusicktv.util.tr("Audio", "纯音频"), focus == MvTarget.AUDIO, onTap = {
                                 poke(); picker = MvPicker.AUDIO; pickCursor = auds.indexOfFirst { it.index == state.audioIndex }.coerceAtLeast(0)
                             })
                             Spacer(Modifier.width(10.dp))
@@ -373,7 +373,7 @@ fun MusicVideoScreen(
                 }
                 LazyColumn(state = queueListState, contentPadding = PaddingValues(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     item {
-                        Text("Up Next", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                        Text(com.applemusicktv.util.tr("Up Next", "待播清单"), color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold,
                             letterSpacing = (-0.3).sp, modifier = Modifier.padding(bottom = 14.dp))
                     }
                     // Current track.
@@ -383,7 +383,7 @@ fun MusicVideoScreen(
                     // Playing Next (userQueue) — right under the current track, now cursor-selectable.
                     if (userQueue.isNotEmpty()) {
                         item {
-                            Text("Playing Next", color = Color(0x99FFFFFF), fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                            Text(com.applemusicktv.util.tr("Playing Next", "即将播放"), color = Color(0x99FFFFFF), fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                                 letterSpacing = 0.5.sp, modifier = Modifier.padding(top = 8.dp, bottom = 6.dp))
                         }
                         itemsIndexed(userQueue, key = { i, s -> "uq_${s.id}_$i" }) { j, song -> QueueRow(song, nowPlaying = false, selected = selTarget == -(j + 1), onTap = { onPickUserQueue(j); vm.hideQueue(); poke() }) }

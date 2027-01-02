@@ -33,12 +33,20 @@ import com.applemusicktv.data.network.PlaylistDto
 import com.applemusicktv.ui.components.AlbumCard
 import com.applemusicktv.ui.components.AmClickBox
 import androidx.compose.foundation.clickable
+import com.applemusicktv.util.tr
 import com.applemusicktv.ui.viewmodel.LibraryViewModel
 import com.applemusicktv.ui.viewmodel.PlayerViewModel
 import com.applemusicktv.ui.viewmodel.SortField
 
-private enum class LibrarySection(val label: String) {
-    Pins("Pins"), Playlists("Playlists"), Albums("Albums"), Artists("Artists"), Songs("Songs"), Videos("Videos"),
+private enum class LibrarySection(private val enLabel: String, private val zhLabel: String) {
+    Pins("Pins", "置顶"),
+    Playlists("Playlists", "播放列表"),
+    Albums("Albums", "专辑"),
+    Artists("Artists", "艺人"),
+    Songs("Songs", "歌曲"),
+    Videos("Videos", "MV");
+
+    val label: String get() = tr(enLabel, zhLabel)
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -133,7 +141,7 @@ private fun SectionSidebar(selected: LibrarySection, onSelect: (LibrarySection) 
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            "Library",
+            tr("Library", "资料库"),
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
             color = Color.White,
@@ -179,12 +187,12 @@ private fun SortBar(
     onSort: (SortField, com.applemusicktv.ui.viewmodel.SortDir) -> Unit,
 ) {
     val fields = when (section) {
-        LibrarySection.Pins -> listOf(SortField.DEFAULT to "Pin Order")
-        LibrarySection.Playlists -> listOf(SortField.DEFAULT to "Playlist Order", SortField.NAME to "Name")
-        LibrarySection.Albums    -> listOf(SortField.DEFAULT to "Date Added", SortField.NAME to "Name", SortField.ARTIST to "Artist")
-        LibrarySection.Artists   -> listOf(SortField.DEFAULT to "Date Added", SortField.NAME to "Name")
-        LibrarySection.Songs     -> listOf(SortField.DEFAULT to "Date Added", SortField.NAME to "Title", SortField.ARTIST to "Artist")
-        LibrarySection.Videos    -> listOf(SortField.DEFAULT to "Date Added", SortField.NAME to "Title", SortField.ARTIST to "Artist")
+        LibrarySection.Pins -> listOf(SortField.DEFAULT to tr("Pin Order", "置顶顺序"))
+        LibrarySection.Playlists -> listOf(SortField.DEFAULT to tr("Playlist Order", "默认顺序"), SortField.NAME to tr("Name", "名称"))
+        LibrarySection.Albums    -> listOf(SortField.DEFAULT to tr("Date Added", "添加时间"), SortField.NAME to tr("Name", "名称"), SortField.ARTIST to tr("Artist", "艺人"))
+        LibrarySection.Artists   -> listOf(SortField.DEFAULT to tr("Date Added", "添加时间"), SortField.NAME to tr("Name", "名称"))
+        LibrarySection.Songs     -> listOf(SortField.DEFAULT to tr("Date Added", "添加时间"), SortField.NAME to tr("Title", "标题"), SortField.ARTIST to tr("Artist", "艺人"))
+        LibrarySection.Videos    -> listOf(SortField.DEFAULT to tr("Date Added", "添加时间"), SortField.NAME to tr("Title", "标题"), SortField.ARTIST to tr("Artist", "艺人"))
     }
     val curLabel = fields.firstOrNull { it.first == currentField }?.second ?: "Sort"
     val dirArrow = if (currentDir == com.applemusicktv.ui.viewmodel.SortDir.ASC) "↑" else "↓"
@@ -240,7 +248,7 @@ private fun SortDialog(
             modifier = Modifier.width(340.dp),
         ) {
             Column(Modifier.padding(vertical = 18.dp)) {
-                Text("Sort By", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                Text(tr("Sort By", "排序方式"), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White,
                     modifier = Modifier.padding(start = 22.dp, bottom = 10.dp))
                 fields.forEachIndexed { i, (field, label) ->
                     SortRow(
@@ -251,8 +259,8 @@ private fun SortDialog(
                 }
                 Box(Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 22.dp)
                     .height(1.dp).background(Color(0xFF3A3A3C)))
-                SortRow("Ascending", currentDir == Asc) { onPick(currentField, Asc) }
-                SortRow("Descending", currentDir == Desc) { onPick(currentField, Desc) }
+                SortRow(tr("Ascending", "升序"), currentDir == Asc) { onPick(currentField, Asc) }
+                SortRow(tr("Descending", "降序"), currentDir == Desc) { onPick(currentField, Desc) }
             }
         }
         LaunchedEffect(Unit) { firstFocus.requestFocus() }
@@ -295,7 +303,7 @@ private fun PlaylistGrid(
     onTogglePin: (PlaylistDto) -> Unit,
 ) {
     if (playlists.isEmpty()) {
-        Box(Modifier.fillMaxSize(), Alignment.Center) { Text("No playlists", color = Color(0xFF555555)) }
+        Box(Modifier.fillMaxSize(), Alignment.Center) { Text(tr("No playlists", "暂无播放列表"), color = Color(0xFF555555)) }
         return
     }
     LazyVerticalGrid(
@@ -397,7 +405,7 @@ private fun AlbumGrid(
     playerVm: PlayerViewModel,
     onArtistClick: (String) -> Unit = {},
 ) {
-    if (albums.isEmpty()) { Box(Modifier.fillMaxSize(), Alignment.Center) { Text("No albums", color = Color(0xFF555555)) }; return }
+    if (albums.isEmpty()) { Box(Modifier.fillMaxSize(), Alignment.Center) { Text(tr("No albums", "暂无专辑"), color = Color(0xFF555555)) }; return }
     var menuAlbum by remember { mutableStateOf<Album?>(null) }
     LazyVerticalGrid(
         columns = GridCells.Fixed(4),
@@ -422,7 +430,7 @@ private fun AlbumGrid(
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun VideoGrid(videos: List<Song>, onClick: (Song) -> Unit) {
-    if (videos.isEmpty()) { Box(Modifier.fillMaxSize(), Alignment.Center) { Text("No music videos", color = Color(0xFF555555)) }; return }
+    if (videos.isEmpty()) { Box(Modifier.fillMaxSize(), Alignment.Center) { Text(tr("No music videos", "暂无音乐视频"), color = Color(0xFF555555)) }; return }
     LazyVerticalGrid(
         columns = GridCells.Fixed(3),
         contentPadding = PaddingValues(start = 32.dp, end = 48.dp, top = 20.dp, bottom = 48.dp),
@@ -454,7 +462,7 @@ private fun ArtistList(
     isPinned: (Artist) -> Boolean = { false },
     onTogglePin: (Artist) -> Unit = {},
 ) {
-    if (artists.isEmpty()) { Box(Modifier.fillMaxSize(), Alignment.Center) { Text("No artists", color = Color(0xFF555555)) }; return }
+    if (artists.isEmpty()) { Box(Modifier.fillMaxSize(), Alignment.Center) { Text(tr("No artists", "暂无艺人"), color = Color(0xFF555555)) }; return }
     var menuArtist by remember { mutableStateOf<Artist?>(null) }
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 32.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         items(artists, key = { it.id }) { artist ->
@@ -477,9 +485,9 @@ private fun ArtistList(
             onDismiss = { menuArtist = null },
             actions = listOf(
                 com.applemusicktv.ui.components.AmMenuAction(
-                    if (isPinned(a)) "Unpin" else "Pin", com.applemusicktv.ui.components.Glyph.PIN,
+                    if (isPinned(a)) tr("Unpin", "取消置顶") else tr("Pin", "置顶"), com.applemusicktv.ui.components.Glyph.PIN,
                 ) { onTogglePin(a); menuArtist = null },
-                com.applemusicktv.ui.components.AmMenuAction("Open", com.applemusicktv.ui.components.Glyph.ARTIST) {
+                com.applemusicktv.ui.components.AmMenuAction(tr("Open", "打开"), com.applemusicktv.ui.components.Glyph.ARTIST) {
                     menuArtist = null; onArtistClick(a.id)
                 },
             ),
@@ -497,7 +505,7 @@ private fun SongList(
     isPinned: (String) -> Boolean = { false },
     onTogglePin: (Song) -> Unit = {},
 ) {
-    if (songs.isEmpty()) { Box(Modifier.fillMaxSize(), Alignment.Center) { Text("No songs", color = Color(0xFF555555)) }; return }
+    if (songs.isEmpty()) { Box(Modifier.fillMaxSize(), Alignment.Center) { Text(tr("No songs", "暂无歌曲"), color = Color(0xFF555555)) }; return }
     var menuSong by remember { mutableStateOf<Song?>(null) }
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 32.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         items(songs.size) { idx ->
@@ -567,15 +575,15 @@ private fun SongContextMenu(
         isVideoArt = isVideo,
         onDismiss = onDismiss,
         actions = buildList {
-            add(com.applemusicktv.ui.components.AmMenuAction("Play Next", com.applemusicktv.ui.components.Glyph.PLAY_NEXT, onClick = onPlayNext))
-            add(com.applemusicktv.ui.components.AmMenuAction("Add to Queue", com.applemusicktv.ui.components.Glyph.QUEUE_ADD, onClick = onAddToQueue))
-            if (onAddToLibrary  != null) add(com.applemusicktv.ui.components.AmMenuAction("Add to Library",  com.applemusicktv.ui.components.Glyph.PLUS, onClick = onAddToLibrary))
-            if (onAddToPlaylist != null) add(com.applemusicktv.ui.components.AmMenuAction("Add to Playlist", com.applemusicktv.ui.components.Glyph.ADD_TO, onClick = onAddToPlaylist))
-            if (onTogglePin != null) add(com.applemusicktv.ui.components.AmMenuAction(if (pinned) "Unpin" else "Pin", com.applemusicktv.ui.components.Glyph.PIN, onClick = onTogglePin))
-            if (!isVideo && onLove != null) add(com.applemusicktv.ui.components.AmMenuAction("Love", com.applemusicktv.ui.components.Glyph.STAR, onClick = onLove))
-            if (!isVideo && onDislike != null) add(com.applemusicktv.ui.components.AmMenuAction("Dislike", com.applemusicktv.ui.components.Glyph.CLOSE, onClick = onDislike))
-            if (onGoToArtist != null) add(com.applemusicktv.ui.components.AmMenuAction("Go to Artist", com.applemusicktv.ui.components.Glyph.ARTIST, onClick = onGoToArtist))
-            if (onGoToAlbum  != null) add(com.applemusicktv.ui.components.AmMenuAction("Go to Album",  com.applemusicktv.ui.components.Glyph.ALBUM, onClick = onGoToAlbum))
+            add(com.applemusicktv.ui.components.AmMenuAction(tr("Play Next", "下一首播放"), com.applemusicktv.ui.components.Glyph.PLAY_NEXT, onClick = onPlayNext))
+            add(com.applemusicktv.ui.components.AmMenuAction(tr("Add to Queue", "添加到待播清单"), com.applemusicktv.ui.components.Glyph.QUEUE_ADD, onClick = onAddToQueue))
+            if (onAddToLibrary  != null) add(com.applemusicktv.ui.components.AmMenuAction(tr("Add to Library", "添加到资料库"),  com.applemusicktv.ui.components.Glyph.PLUS, onClick = onAddToLibrary))
+            if (onAddToPlaylist != null) add(com.applemusicktv.ui.components.AmMenuAction(tr("Add to Playlist", "添加到播放列表"), com.applemusicktv.ui.components.Glyph.ADD_TO, onClick = onAddToPlaylist))
+            if (onTogglePin != null) add(com.applemusicktv.ui.components.AmMenuAction(if (pinned) tr("Unpin", "取消置顶") else tr("Pin", "置顶"), com.applemusicktv.ui.components.Glyph.PIN, onClick = onTogglePin))
+            if (!isVideo && onLove != null) add(com.applemusicktv.ui.components.AmMenuAction(tr("Love", "喜爱"), com.applemusicktv.ui.components.Glyph.STAR, onClick = onLove))
+            if (!isVideo && onDislike != null) add(com.applemusicktv.ui.components.AmMenuAction(tr("Dislike", "减少推荐"), com.applemusicktv.ui.components.Glyph.CLOSE, onClick = onDislike))
+            if (onGoToArtist != null) add(com.applemusicktv.ui.components.AmMenuAction(tr("Go to Artist", "前往艺人"), com.applemusicktv.ui.components.Glyph.ARTIST, onClick = onGoToArtist))
+            if (onGoToAlbum  != null) add(com.applemusicktv.ui.components.AmMenuAction(tr("Go to Album", "前往专辑"),  com.applemusicktv.ui.components.Glyph.ALBUM, onClick = onGoToAlbum))
         },
     )
 }
@@ -612,7 +620,7 @@ private fun PinsSection(
     if (pins.isEmpty()) {
         Box(Modifier.fillMaxSize(), Alignment.Center) {
             Text(
-                "No pins yet — hold a playlist, or use Pin in any song/album/artist menu",
+                tr("No pins yet — hold a playlist, or use Pin in any song/album/artist menu", "暂无置顶内容 — 长按播放列表，或在任意歌曲/专辑/艺人菜单中选择置顶"),
                 color = Color(0xFF666666), fontSize = 14.sp,
             )
         }
@@ -639,7 +647,7 @@ private fun PinsSection(
                 ?: liveArtist?.artworkUrl(200) ?: liveSong?.artworkUrl(300)
                 ?: pin.artworkUrl?.replace("{w}", "300")?.replace("{h}", "300")?.replace("{f}", "jpg")
             val typeLabel = when (pin.type) {
-                "playlist" -> "Playlist"; "album" -> "Album"; "artist" -> "Artist"; else -> "Song"
+                "playlist" -> tr("Playlist", "播放列表"); "album" -> tr("Album", "专辑"); "artist" -> tr("Artist", "艺人"); else -> tr("Song", "歌曲")
             }
             AmClickBox(
                 onClick = {
@@ -692,8 +700,8 @@ private fun PinsSection(
 private fun NoMutPlaceholder() {
     Box(Modifier.fillMaxSize(), Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("No Music User Token", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            Text("Open Dev tab → use web server on phone to add token", color = Color(0xFF666666), fontSize = 13.sp)
+            Text(tr("No Music User Token", "未设置 Music User Token"), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(tr("Open Dev tab → use web server on phone to add token", "请前往设置页 → 通过手机端网页添加 Token"), color = Color(0xFF666666), fontSize = 13.sp)
         }
     }
 }
@@ -731,7 +739,7 @@ private fun PlaylistPickerDialog(
                 .clip(RoundedCornerShape(16.dp)).background(Color(0xFF1C1C1E)).padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text("Add to Playlist", fontSize = 15.sp, color = Color.White, fontWeight = FontWeight.SemiBold,
+            Text(tr("Add to Playlist", "添加到播放列表"), fontSize = 15.sp, color = Color.White, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp))
             Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF2A2A2A)))
             Spacer(Modifier.height(4.dp))
@@ -740,7 +748,7 @@ private fun PlaylistPickerDialog(
                 pls == null -> Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) {
                     androidx.compose.material3.CircularProgressIndicator(color = Color(0xFFFA233B))
                 }
-                pls.isEmpty() -> Text("No editable playlists", color = Color(0xFF888888), fontSize = 13.sp,
+                pls.isEmpty() -> Text(tr("No editable playlists", "暂无可编辑的播放列表"), color = Color(0xFF888888), fontSize = 13.sp,
                     modifier = Modifier.padding(16.dp))
                 else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     items(pls.size) { i ->

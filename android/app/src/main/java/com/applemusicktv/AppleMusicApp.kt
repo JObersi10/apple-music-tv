@@ -56,6 +56,7 @@ class AppleMusicApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        com.applemusicktv.util.AppLang.init(this)
         com.applemusicktv.util.CrashReporter.install(this)
         clearStaleCaches()
         // Bound the downloaded-media scratch (standalone decrypt + music video) to the user's cap;

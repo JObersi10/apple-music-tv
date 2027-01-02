@@ -69,8 +69,8 @@ fun TopNavBar(
     val tabs = listOf(TopNavTab.ListenNow, TopNavTab.Browse, TopNavTab.Videos, TopNavTab.Radio,
                TopNavTab.Library, TopNavTab.Search, TopNavTab.NowPlaying, TopNavTab.Dev)
     fun labelFor(tab: TopNavTab): String = when (tab) {
-        TopNavTab.ListenNow -> "Home"
-        TopNavTab.Browse    -> "New"
+        TopNavTab.ListenNow -> com.applemusicktv.util.tr("Home", "主页")
+        TopNavTab.Browse    -> com.applemusicktv.util.tr("New", "新发现")
         else -> tab.label
     }
     var isFocused by remember { mutableStateOf(false) }
